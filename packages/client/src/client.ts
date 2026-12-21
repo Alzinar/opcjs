@@ -37,7 +37,11 @@ import { AttributeService } from './services/attributeService.js'
 import { ReadValueResult } from './readValueResult.js'
 import { SubscriptionHandler } from './subscription/subscriptionHandler.js'
 import { SubscriptionService } from './services/subscriptionService.js'
-import { SubscriptionOptions } from "./subscription/subscriptionOptions.js"
+import type { Subscription } from './subscription/subscription.js'
+import type {
+  EventSubscriptionOptions,
+  SubscriptionOptions,
+} from './subscription/subscriptionOptions.js'
 import { MonitoredItemService } from './services/monitoredItemService.js'
 import { UserIdentity } from './userIdentity.js'
 import { ConfigurationClient } from './configuration/configurationClient.js'
@@ -142,6 +146,7 @@ export class Client {
     this.subscriptionHandler = new SubscriptionHandler(
       new SubscriptionService(authToken, sc),
       new MonitoredItemService(authToken, sc),
+      this.methodService,
     )
     // Wire the subscription-level shutdown notification into the same reconnect path.
     this.subscriptionHandler.onShutdown = () => this.handleServerShutdownDetected()
@@ -700,12 +705,59 @@ export class Client {
     return results;
   }
 
+  /**
+   * Subscribes to value changes on the specified Variable Nodes.
+   *
+   * A single subscription is created for all supplied NodeIds, and a monitored item is
+   * created for each Node's `Value` attribute. Received values are delivered through
+   * `callback` together with the corresponding NodeId. The server may revise the requested
+   * subscription and monitoring options.
+   *
+   * Only one active subscription is currently supported per {@link Client} instance.
+   * This method monitors data changes; it does not subscribe to Events or Alarms. Event
+   * and alarm monitoring require an EventNotifier Node, the `EventNotifier` attribute,
+   * an `EventFilter`, and event notification handling.
+   *
+   * @param ids - Variable NodeIds whose `Value` attributes should be monitored.
+   * @param callback - Receives batches of changed values and their source NodeIds.
+   * @param options - Optional subscription and monitored-item settings.
+   * @returns The subscription handle with its server-assigned ID and revised settings.
+   * @throws When more than one subscription is requested for this client instance or
+   *   the server rejects subscription or monitored-item creation.
+   */
   async subscribe(
     ids: NodeId[],
     callback: (data: { id: NodeId; value: unknown }[]) => void,
     options?: SubscriptionOptions
-  ) {
-    this.subscriptionHandler?.subscribe(ids, callback, options);
+  ): Promise<Subscription> {
+    if (!this.subscriptionHandler) {
+      throw new Error('Client is not connected')
+    }
+    return this.subscriptionHandler.subscribe(ids, callback, options)
+  }
+
+  /**
+   * Subscribes to events on EventNotifier Nodes.
+   *
+   * The default filter selects EventId, EventType, SourceNode, SourceName, Time,
+   * ReceiveTime, Message, and Severity in that order. A single subscription is shared
+   * by all supplied Nodes, and event fields are delivered in the filter's select order.
+   *
+   * @param ids - EventNotifier NodeIds to monitor.
+   * @param callback - Receives event fields paired with the monitored notifier NodeId.
+   * @param options - Optional subscription, monitoring, and event filter settings.
+   * @returns The subscription handle for requesting condition refreshes and deleting the subscription.
+   * @throws When more than one subscription is requested or the server rejects creation.
+   */
+  async subscribeEvent(
+    ids: NodeId[],
+    callback: (events: { id: NodeId; eventFields: Variant[] }[]) => void,
+    options?: EventSubscriptionOptions,
+  ): Promise<Subscription> {
+    if (!this.subscriptionHandler) {
+      throw new Error('Client is not connected')
+    }
+    return this.subscriptionHandler.subscribeEvent(ids, callback, options)
   }
 
   /**

@@ -1,10 +1,10 @@
 import {
-    CreateMonitoredItemsRequest, CreateMonitoredItemsResponse,
+    ContentFilter, CreateMonitoredItemsRequest, CreateMonitoredItemsResponse, EventFilter,
     ExtensionObject, getLogger, ISecureChannel, MonitoredItemCreateRequest, MonitoringModeEnum,
-    MonitoringParameters, NodeId, QualifiedName, ReadValueId, StatusCode, StatusCodeToString,
+    MonitoringParameters, NodeId, QualifiedName, ReadValueId, SimpleAttributeOperand, StatusCode, StatusCodeToString,
     TimestampsToReturnEnum,
 } from "opcjs-base";
-import { AttrIdValue } from "./attributeServiceAttributes";
+import { AttrIdEventNotifier, AttrIdValue } from "./attributeServiceAttributes";
 import { ServiceBase } from "./serviceBase";
 import { MonitoringOptions } from "./MonitoringOptions";
 
@@ -23,18 +23,67 @@ export class MonitoredItemService extends ServiceBase {
         ids: { id: NodeId, handle: number }[],
         options: MonitoringOptions = {},
     ): Promise<void> {
-        const { samplingInterval = 1000, queueSize = 100 } = options
-        const items = ids.map(ni => {
+        await this.createItems(
+            subscriptionId,
+            ids,
+            options,
+            AttrIdValue,
+            ExtensionObject.newEmpty(),
+            1000,
+            false,
+        )
+    }
+
+    /**
+     * Creates monitored items for EventNotifier Nodes.
+     * @param subscriptionId - ID of the subscription to add monitored items to.
+     * @param ids - EventNotifier NodeIds and client handles.
+     * @param options - Monitoring and event filter options.
+     */
+    async createEventMonitoredItems(
+        subscriptionId: number,
+        ids: { id: NodeId, handle: number }[],
+        options: { samplingInterval?: number; queueSize?: number; eventFilter?: EventFilter } = {},
+    ): Promise<void> {
+        const eventFilter = options.eventFilter ?? MonitoredItemService.createDefaultEventFilter()
+        // newBinary() uses the datatype NodeId, but ExtensionObjects carry its binary encoding NodeId.
+        const filter = new ExtensionObject(
+            NodeId.newNumeric(0, eventFilter.getBinaryEncodingId()),
+            1,
+            eventFilter,
+        )
+        await this.createItems(
+            subscriptionId,
+            ids,
+            options,
+            AttrIdEventNotifier,
+            filter,
+            0,
+            true,
+        )
+    }
+
+    private async createItems(
+        subscriptionId: number,
+        ids: { id: NodeId, handle: number }[],
+        options: MonitoringOptions,
+        attributeId: number,
+        filter: ExtensionObject,
+        defaultSamplingInterval: number,
+        shouldThrowOnItemFailure: boolean,
+    ): Promise<void> {
+        const { samplingInterval = defaultSamplingInterval, queueSize = 100 } = options
+        const items = ids.map((item) => {
             const readValueId = new ReadValueId();
-            readValueId.nodeId = ni.id;
-            readValueId.attributeId = AttrIdValue;
+            readValueId.nodeId = item.id;
+            readValueId.attributeId = attributeId;
             readValueId.indexRange = '';
-            readValueId.dataEncoding = new QualifiedName(0, ''); // empty per OPC UA Part 4 §7.28 — no longer used
+            readValueId.dataEncoding = new QualifiedName(0, '');
 
             const monitoringParameters = new MonitoringParameters();
-            monitoringParameters.clientHandle = ni.handle;
+            monitoringParameters.clientHandle = item.handle;
             monitoringParameters.samplingInterval = samplingInterval;
-            monitoringParameters.filter = ExtensionObject.newEmpty();
+            monitoringParameters.filter = filter;
             monitoringParameters.queueSize = queueSize;
             monitoringParameters.discardOldest = true;
 
@@ -53,17 +102,43 @@ export class MonitoredItemService extends ServiceBase {
 
         this.logger.debug("Sending CreateMonitoredItemsRequest...");
         const response = await this.secureChannel.issueServiceRequest(request) as CreateMonitoredItemsResponse;
-
         const serviceResult = response.responseHeader?.serviceResult;
         if (serviceResult !== undefined && serviceResult !== StatusCode.Good) {
             throw new Error(`CreateMonitoredItemsRequest failed: ${StatusCodeToString(serviceResult)}`);
         }
-
         for (const result of response.results ?? []) {
             if (result.statusCode !== undefined && result.statusCode !== StatusCode.Good) {
+                const message = `CreateMonitoredItemsRequest failed: ${StatusCodeToString(result.statusCode)}`
+                if (shouldThrowOnItemFailure) {
+                    throw new Error(message)
+                }
                 this.logger.warn(`Failed to create monitored item: ${StatusCodeToString(result.statusCode)}`);
             }
         }
+    }
+
+    private static createDefaultEventFilter(): EventFilter {
+        const filter = new EventFilter()
+        filter.selectClauses = [
+            'EventId',
+            'EventType',
+            'SourceNode',
+            'SourceName',
+            'Time',
+            'ReceiveTime',
+            'Message',
+            'Severity',
+        ].map((name) => {
+            const clause = new SimpleAttributeOperand()
+            clause.typeDefinitionId = NodeId.newNumeric(0, 2041)
+            clause.browsePath = [new QualifiedName(0, name)]
+            clause.attributeId = AttrIdValue
+            clause.indexRange = ''
+            return clause
+        })
+        filter.whereClause = new ContentFilter()
+        filter.whereClause.elements = []
+        return filter
     }
 
     constructor(authToken: NodeId, secureChannel: ISecureChannel) {

@@ -104,12 +104,13 @@ const result = await client.callMethod(
 // result.diagnosticInfo — populated when returnDiagnostics > 0
 ```
 
-### `client.subscribe(ids, callback, options?): Promise<void>`
+### `client.subscribe(ids, callback, options?): Promise<Subscription>`
 
 Creates an OPC UA subscription and monitored items, then starts the Publish loop.
+The returned handle contains the server-assigned ID and the revised values accepted by the server.
 
 ```ts
-await client.subscribe(
+const subscription = await client.subscribe(
   [NodeId.newNumeric(0, 2258)],
   (notifications) => {
     for (const { id, value } of notifications) {
@@ -118,6 +119,9 @@ await client.subscribe(
   },
   { requestedPublishingInterval: 1000 },
 )
+
+// When monitoring is no longer needed:
+await subscription.delete()
 ```
 
 `SubscriptionOptions` (all optional, server may revise):
@@ -129,8 +133,68 @@ await client.subscribe(
 | `requestedMaxKeepAliveCount` | `60000` | Keep-alive count |
 | `maxNotificationsPerPublish` | `200` | `0` = no limit |
 | `priority` | `1` | Priority relative to other subscriptions |
-| `samplingInterval` | `-1` (use publishing interval) | Monitored item sampling interval |
-| `queueSize` | server default | Per-item notification queue |
+| `samplingInterval` | `1000` ms | Value monitored-item sampling interval |
+| `queueSize` | `100` | Per-item notification queue |
+
+### `client.subscribeEvent(ids, callback, options?): Promise<Subscription>`
+
+Creates one subscription for EventNotifier nodes and delivers selected event fields in the
+order specified by the event filter.
+
+```ts
+const subscription = await client.subscribeEvent(
+  [NodeId.newNumeric(0, 2253)],
+  (events) => {
+    for (const { id, eventFields } of events) {
+      console.log(id, eventFields)
+    }
+  },
+  { requestedPublishingInterval: 1000 },
+)
+
+await subscription.conditionRefresh()
+```
+
+`EventSubscriptionOptions` extends `SubscriptionOptions` with:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `eventFilter` | Standard fields | An OPC UA `EventFilter`. By default, fields are selected in this order: `EventId`, `EventType`, `SourceNode`, `SourceName`, `Time`, `ReceiveTime`, `Message`, `Severity` |
+| `samplingInterval` | `0` ms | Event monitored-item sampling interval |
+
+Only one active value or event subscription is supported per `Client` instance.
+After `subscription.delete()` resolves, another subscription can be created. Calling methods on
+a stale handle does not affect a newer subscription; `conditionRefresh()` rejects and repeated
+`delete()` calls are safe no-ops.
+
+`Subscription` is a public handle with these readonly properties:
+
+| Property | Description |
+|----------|-------------|
+| `subscriptionId` | Server-assigned subscription ID |
+| `revisedPublishingInterval` | Publishing interval accepted by the server |
+| `revisedLifetimeCount` | Lifetime count accepted by the server |
+| `revisedMaxKeepAliveCount` | Maximum keep-alive count accepted by the server |
+
+`conditionRefresh()` calls the `ConditionType.ConditionRefresh` method (`ns=0;i=3875`) through
+the current session with this subscription ID as a UInt32 input. Use it only on event
+subscriptions. The method returns when the server accepts the request; the callback receives
+`RefreshStartEventType`, any matching retained conditions, then `RefreshEndEventType`.
+
+`delete()` uses `DeleteSubscriptions`, verifies both the service status and the per-subscription
+result, and stops the Publish loop. If deletion fails, the handle remains usable and deletion can
+be retried.
+
+### Subscription limits
+
+- Only one active subscription is supported per `Client` instance.
+- A subscription is created for the batch of NodeIds supplied to either method.
+- Value and event monitoring are mutually exclusive on the same subscription.
+- The client currently does not expose modify, transfer, republish, or multiple subscriptions.
+
+> **Breaking change:** `subscribe()` and `subscribeEvent()` now resolve to `Subscription` instead
+> of `void`. Existing callers that ignore the result remain source-compatible, but callers that
+> explicitly type the returned promise as `Promise<void>` must update it.
 
 ## Authentication
 

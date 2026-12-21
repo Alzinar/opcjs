@@ -90,6 +90,28 @@ Each facet has its own folder; each conformance unit has its own document.
 |--------|-----------------|
 | ✅ | [Security User Anonymous Client](./user-token-anonymous-client/security-user-anonymous-client.md) |
 
+## Subscriptions and event monitoring
+
+Both `Client.subscribe` and `Client.subscribeEvent` return a `Subscription` with the
+server-assigned ID and revised settings from
+[CreateSubscription](https://reference.opcfoundation.org/specs/OPC-10000-4/5.14.2.2.md).
+Call `delete()` to [remove the subscription and its monitored items](https://reference.opcfoundation.org/specs/OPC-10000-4/5.14.8.1.md)
+before creating another subscription on the same client.
+
+`Client.subscribeEvent` monitors the `EventNotifier` attribute of Objects or Views.
+The callback receives the monitored NodeId and the event fields in
+[EventFilter](https://reference.opcfoundation.org/specs/OPC-10000-4/7.22.3.md)
+select-clause order, as specified by
+[EventNotificationList](https://reference.opcfoundation.org/specs/OPC-10000-4/7.25.3.md).
+
+On an event subscription, `conditionRefresh()` requests
+[retained conditions](https://reference.opcfoundation.org/specs/OPC-10000-9/5.5.7.md).
+The refresh completes when the callback receives `RefreshEndEventType`, not when
+the method call returns.
+
+The [single-subscription limit](./core-2022-client-facet/documentation-core-capacities.md)
+applies across value and event monitoring. Supporting both on the same client remains open.
+
 ## Specification References
 
 | Part | Title | URL |
@@ -101,6 +123,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | OPC 10000-5 | Information Model | https://reference.opcfoundation.org/Core/Part5/v105/docs/ |
 | OPC 10000-6 | Mappings | https://reference.opcfoundation.org/Core/Part6/v105/docs/ |
 | OPC 10000-7 | Profiles | https://reference.opcfoundation.org/Core/Part7/v105/docs/ |
+| OPC 10000-9 | Alarms and Conditions | https://reference.opcfoundation.org/Core/Part9/v105/docs/ |
 
 ## Status Legend
 

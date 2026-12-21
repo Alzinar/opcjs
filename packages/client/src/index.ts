@@ -14,4 +14,8 @@ export * from './sessions/certificateRequiredError.js'
 export * from './method/callMethodArgument.js'
 export * from './method/callMethodResult.js'
 export * from './requestOptions.js'
-export type { SubscriptionOptions } from './subscription/subscriptionOptions.js'
+export type {
+  EventSubscriptionOptions,
+  SubscriptionOptions,
+} from './subscription/subscriptionOptions.js'
+export type { Subscription } from './subscription/subscription.js'

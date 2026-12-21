@@ -1,161 +1,380 @@
 import {
+    CallMethodRequest,
     DataChangeNotification,
+    EventNotificationList,
     ExpandedNodeId,
     getLogger,
     NodeId,
     StatusChangeNotification,
     StatusCode,
+    StatusCodeToString,
     SubscriptionAcknowledgement,
+    Variant,
+    uaUint32,
+    type CreateSubscriptionResponse,
 } from 'opcjs-base'
 
-import { MonitoredItemService } from '../services/monitoredItemService'
-import { SubscriptionService } from '../services/subscriptionService'
-import { SubscriptionOptions } from "./subscriptionOptions"
-import { SubscriptionHandlerEntry } from './subscriptionHandlerEntry'
+import { MethodService } from '../services/methodService.js'
+import { MonitoredItemService } from '../services/monitoredItemService.js'
+import { SubscriptionService } from '../services/subscriptionService.js'
+import type { Subscription } from './subscription.js'
+import {
+    type EventSubscriptionCallback,
+    SubscriptionHandlerEntry,
+    type ValueSubscriptionCallback,
+} from './subscriptionHandlerEntry.js'
+import type { EventSubscriptionOptions, SubscriptionOptions } from './subscriptionOptions.js'
 
 // OPC UA Part 4, §5.14 — Subscriptions and Monitored Items
-
-/** Node type IDs for notification payloads (OPC UA Part 4, §7.21) */
 const NODE_ID_DATA_CHANGE_NOTIFICATION = 811
 const NODE_ID_STATUS_CHANGE_NOTIFICATION = 818
+const NODE_ID_EVENT_NOTIFICATION_LIST = 914
+const NODE_ID_EVENT_NOTIFICATION_LIST_BINARY = 916
+const CONDITION_TYPE_NODE_ID = NodeId.newNumeric(0, 2782)
+const CONDITION_REFRESH_METHOD_ID = NodeId.newNumeric(0, 3875)
+
+type ActiveSubscription = {
+    response: CreateSubscriptionResponse
+    isDeleting: boolean
+    publishInFlight: boolean
+    deletePromise?: Promise<void>
+}
 
 export class SubscriptionHandler {
     private logger = getLogger('SubscriptionHandler')
-    private entries = new Array<SubscriptionHandlerEntry>()
+    private entries: SubscriptionHandlerEntry[] = []
     private nextHandle = 0
-    private isRunning = false
-    /** Guards against multiple concurrent publish loops. */
-    private publishInFlight = false
+    private active?: ActiveSubscription
+    private isCreatingSubscription = false
+    private isDeletingSubscription = false
 
-    /**
-     * Optional callback invoked when the server announces a shutdown via a
-     * `StatusChangeNotification` with status `BadShutdown` or `BadServerHalted`
-     * (OPC UA Part 4, §5.13.6.2 — Session Client Detect Shutdown).
-     *
-     * Assign this before calling `subscribe()`.  The client sets it automatically
-     * in `initServices()` to trigger a reconnect.
-     */
     onShutdown?: () => void
 
-    /** Returns true when at least one subscription is active and the publish loop is running. */
+    /** Returns true when a subscription is active. */
     hasActiveSubscription(): boolean {
-        return this.isRunning && this.entries.length > 0
+        return this.active !== undefined
     }
 
+    /**
+     * Creates a data-change subscription.
+     */
     async subscribe(
-        ids: NodeId[], 
-        callback: (data: { id: NodeId; value: unknown }[]) => void, 
-        options?: SubscriptionOptions
-    ) {
-        if (this.entries.length > 0) {
+        ids: NodeId[],
+        callback: ValueSubscriptionCallback,
+        options?: SubscriptionOptions,
+    ): Promise<Subscription> {
+        return this.createSubscription(false, ids, callback, options)
+    }
+
+    /**
+     * Creates the single allowed subscription with EventNotifier monitored items.
+     */
+    async subscribeEvent(
+        ids: NodeId[],
+        callback: EventSubscriptionCallback,
+        options?: EventSubscriptionOptions,
+    ): Promise<Subscription> {
+        if (ids.length === 0) {
+            throw new Error('Cannot subscribe to events without EventNotifier NodeIds')
+        }
+        return this.createSubscription(true, ids, callback, options)
+    }
+
+    private async createSubscription(
+        isEvent: boolean,
+        ids: NodeId[],
+        callback: ValueSubscriptionCallback | EventSubscriptionCallback,
+        options?: SubscriptionOptions | EventSubscriptionOptions,
+    ): Promise<Subscription> {
+        if (this.active || this.isCreatingSubscription || this.isDeletingSubscription) {
             throw new Error('Subscribing more than once is not implemented')
         }
 
-        const subscriptionId = await this.subscriptionService.createSubscription(options)
-        const items = []
-        for (const id of ids) {
-            const entry = new SubscriptionHandlerEntry(subscriptionId, this.nextHandle++, id, callback)
-            this.entries.push(entry)
-            items.push({ id, handle: entry.handle })
-        }
-        await this.monitoredItemService.createMonitoredItems(subscriptionId, items, options)
+        this.isCreatingSubscription = true
+        let response: CreateSubscriptionResponse | undefined
+        try {
+            response = await this.subscriptionService.createSubscription(options)
+            const subscriptionId = response.subscriptionId
+            const createdEntries = ids.map((id) => new SubscriptionHandlerEntry(
+                subscriptionId,
+                this.nextHandle++,
+                id,
+                callback,
+                isEvent,
+            ))
+            this.entries = createdEntries
 
-        // Start the publish loop with no pending acknowledgements.
-        this.isRunning = true
-        void this.publishLoop([])
+            try {
+                if (isEvent) {
+                    await this.monitoredItemService.createEventMonitoredItems(
+                        subscriptionId,
+                        createdEntries.map(({ id, handle }) => ({ id, handle })),
+                        options,
+                    )
+                } else {
+                    await this.monitoredItemService.createMonitoredItems(
+                        subscriptionId,
+                        createdEntries.map(({ id, handle }) => ({ id, handle })),
+                        options,
+                    )
+                }
+            } catch (error) {
+                this.entries = []
+                try {
+                    await this.subscriptionService.deleteSubscriptions([subscriptionId])
+                } catch (cleanupError) {
+                    this.logger.warn(
+                        `Failed to clean up subscription ${subscriptionId}: ${cleanupError}`,
+                    )
+                }
+                throw error
+            }
+
+            const active = {
+                response,
+                isDeleting: false,
+                publishInFlight: false,
+            }
+            this.active = active
+            const publicSubscription = Object.freeze<Subscription>({
+                subscriptionId,
+                revisedPublishingInterval: response.revisedPublishingInterval,
+                revisedLifetimeCount: response.revisedLifetimeCount,
+                revisedMaxKeepAliveCount: response.revisedMaxKeepAliveCount,
+                conditionRefresh: () => this.conditionRefresh(active),
+                delete: () => this.deleteSubscription(active),
+            })
+            void this.publishLoop(active, [])
+            return publicSubscription
+        } finally {
+            this.isCreatingSubscription = false
+        }
     }
 
-    // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.5
-    private async publishLoop(pendingAcknowledgements: SubscriptionAcknowledgement[]): Promise<void> {
-        if (!this.isRunning) return
+    private async conditionRefresh(active: ActiveSubscription): Promise<void> {
+        this.assertActive(active)
+        if (!this.methodService) {
+            throw new Error('ConditionRefresh is unavailable')
+        }
 
-        // Prevent a second publish loop from running concurrently.  This can
-        // happen when routeFrames settles two responses back-to-back and each
-        // continuation attempts to start a new iteration.
-        if (this.publishInFlight) return
-        this.publishInFlight = true
+        const request = new CallMethodRequest()
+        request.objectId = CONDITION_TYPE_NODE_ID
+        request.methodId = CONDITION_REFRESH_METHOD_ID
+        request.inputArguments = [Variant.newFrom(uaUint32(active.response.subscriptionId))]
+        const responses = await this.methodService.call([request])
+        const result = responses[0]
+        if (result === undefined || result.statusCode !== StatusCode.Good) {
+            const status = result?.statusCode
+            throw new Error(
+                `ConditionRefresh failed: ${
+                    status === undefined ? 'missing operation result' : StatusCodeToString(status)
+                }`,
+            )
+        }
+    }
 
+    private deleteSubscription(active: ActiveSubscription): Promise<void> {
+        if (!this.isActive(active)) {
+            return Promise.resolve()
+        }
+        if (active.deletePromise) {
+            return active.deletePromise
+        }
+
+        active.isDeleting = true
+        this.isDeletingSubscription = true
+        const deletePromise = (async () => {
+            try {
+                await this.subscriptionService.deleteSubscriptions([
+                    active.response.subscriptionId,
+                ])
+                if (this.isActive(active)) {
+                    this.active = undefined
+                    this.entries = []
+                }
+            } finally {
+                active.isDeleting = false
+                active.deletePromise = undefined
+                this.isDeletingSubscription = false
+                if (this.isActive(active) && !active.publishInFlight) {
+                    void this.publishLoop(active, [])
+                }
+            }
+        })()
+        active.deletePromise = deletePromise
+        return deletePromise
+    }
+
+    private assertActive(active: ActiveSubscription): void {
+        if (!this.isActive(active)) {
+            throw new Error('Subscription is no longer active')
+        }
+    }
+
+    private isActive(active: ActiveSubscription): boolean {
+        return this.active === active
+    }
+
+    private async publishLoop(
+        active: ActiveSubscription,
+        pendingAcknowledgements: SubscriptionAcknowledgement[],
+    ): Promise<void> {
+        if (!this.isActive(active) || active.publishInFlight || active.isDeleting) {
+            return
+        }
+
+        active.publishInFlight = true
         let response
         try {
             response = await this.subscriptionService.publish(pendingAcknowledgements)
-        } catch (err) {
-            this.logger.error(`Publish failed, stopping publish loop: ${err}`)
-            this.isRunning = false
-            this.publishInFlight = false
+        } catch (error) {
+            active.publishInFlight = false
+            if (!this.isActive(active)) {
+                return
+            }
+            if (active.isDeleting) {
+                return
+            }
+            this.logger.error(`Publish failed, stopping publish loop: ${error}`)
+            this.active = undefined
+            this.entries = []
             return
         }
-        this.publishInFlight = false
+        active.publishInFlight = false
 
-        const { subscriptionId, availableSequenceNumbers, moreNotifications, notificationMessage } = response
+        if (!this.isActive(active)) {
+            return
+        }
+
+        const {
+            subscriptionId,
+            availableSequenceNumbers,
+            moreNotifications,
+            notificationMessage,
+        } = response
+        if (subscriptionId !== active.response.subscriptionId) {
+            this.logger.warn(
+                `Ignoring PublishResponse for stale subscription ${subscriptionId}.`,
+            )
+            return
+        }
+
         const notificationDatas = notificationMessage?.notificationData ?? []
         const seqNumber = notificationMessage?.sequenceNumber
-
-        // Build acknowledgements for the next publish request.
-        // Per spec: only acknowledge sequence numbers that are in availableSequenceNumbers
-        // and only for real notification messages (not keep-alive, which have empty notificationData).
         const nextAcknowledgements: SubscriptionAcknowledgement[] = []
-        const isKeepAlive = notificationDatas.length === 0
-
-        if (!isKeepAlive && seqNumber !== undefined) {
-            // Acknowledge only if the server still lists this sequence number as available.
-            const isAvailable = !availableSequenceNumbers || availableSequenceNumbers.includes(seqNumber)
+        if (notificationDatas.length > 0 && seqNumber !== undefined) {
+            const isAvailable = !availableSequenceNumbers
+                || availableSequenceNumbers.includes(seqNumber)
             if (isAvailable) {
-                const ack = new SubscriptionAcknowledgement()
-                ack.subscriptionId = subscriptionId
-                ack.sequenceNumber = seqNumber
-                nextAcknowledgements.push(ack)
+                const acknowledgement = new SubscriptionAcknowledgement()
+                acknowledgement.subscriptionId = subscriptionId
+                acknowledgement.sequenceNumber = seqNumber
+                nextAcknowledgements.push(acknowledgement)
             }
         }
 
-        // Dispatch notifications to registered callbacks.
         for (const notificationData of notificationDatas) {
             const decodedData = notificationData.data
             const rawTypeId = notificationData.typeId
-            const typeNodeId = rawTypeId instanceof ExpandedNodeId ? rawTypeId.nodeId : rawTypeId
+            const typeNodeId = rawTypeId instanceof ExpandedNodeId
+                ? rawTypeId.nodeId
+                : rawTypeId
 
-            if (typeNodeId.namespace === 0 && typeNodeId.identifier === NODE_ID_DATA_CHANGE_NOTIFICATION) {
+            if (
+                typeNodeId.namespace === 0
+                && typeNodeId.identifier === NODE_ID_DATA_CHANGE_NOTIFICATION
+            ) {
                 const dataChangeNotification = decodedData as DataChangeNotification
                 for (const item of dataChangeNotification.monitoredItems) {
-                    const entry = this.entries.find(e => e.handle === item.clientHandle)
-                    entry?.callback([{ id: entry.id, value: item.value.value?.value }])
+                    const entry = this.entries.find((candidate) =>
+                        candidate.subscriptionId === subscriptionId
+                        && candidate.handle === item.clientHandle
+                        && !candidate.isEvent,
+                    )
+                    if (entry) {
+                        ;(entry.callback as ValueSubscriptionCallback)([
+                            { id: entry.id, value: item.value.value?.value },
+                        ])
+                    }
                 }
-            } else if (typeNodeId.namespace === 0 && typeNodeId.identifier === NODE_ID_STATUS_CHANGE_NOTIFICATION) {
-                // The server notifies us the subscription state has changed (e.g. expired, closed, shutdown).
+            } else if (
+                typeNodeId.namespace === 0
+                && (
+                    typeNodeId.identifier === NODE_ID_EVENT_NOTIFICATION_LIST
+                    || typeNodeId.identifier === NODE_ID_EVENT_NOTIFICATION_LIST_BINARY
+                )
+            ) {
+                const eventNotificationList = decodedData as EventNotificationList
+                const batches = new Map<
+                    EventSubscriptionCallback,
+                    { id: NodeId; eventFields: Variant[] }[]
+                >()
+                for (const item of eventNotificationList.events) {
+                    const entry = this.entries.find((candidate) =>
+                        candidate.subscriptionId === subscriptionId
+                        && candidate.handle === item.clientHandle
+                        && candidate.isEvent,
+                    )
+                    if (entry) {
+                        const callback = entry.callback as EventSubscriptionCallback
+                        const batch = batches.get(callback) ?? []
+                        batch.push({ id: entry.id, eventFields: item.eventFields })
+                        batches.set(callback, batch)
+                    }
+                }
+                for (const [callback, events] of batches) {
+                    try {
+                        callback(events)
+                    } catch (error) {
+                        this.logger.error(`Event subscription callback failed: ${error}`)
+                    }
+                }
+            } else if (
+                typeNodeId.namespace === 0
+                && typeNodeId.identifier === NODE_ID_STATUS_CHANGE_NOTIFICATION
+            ) {
                 const statusChange = decodedData as StatusChangeNotification
                 this.logger.warn(
-                    `Subscription ${subscriptionId} status changed: 0x${statusChange.status?.toString(16).toUpperCase()}`,
+                    `Subscription ${subscriptionId} status changed: `
+                    + `0x${statusChange.status?.toString(16).toUpperCase()}`,
                 )
-                this.isRunning = false
-                // OPC UA Part 4, §5.13.6.2: BadShutdown / BadServerHalted indicates the server is
-                // shutting down.  Notify the client so it can schedule a reconnect.
-                const status = statusChange.status
+                this.active = undefined
+                this.entries = []
                 if (
-                    status === StatusCode.BadShutdown ||
-                    status === StatusCode.BadServerHalted
+                    statusChange.status === StatusCode.BadShutdown
+                    || statusChange.status === StatusCode.BadServerHalted
                 ) {
-                    this.logger.warn('Server shutdown announced via StatusChangeNotification — triggering reconnect.')
+                    this.logger.warn(
+                        'Server shutdown announced via StatusChangeNotification — '
+                        + 'triggering reconnect.',
+                    )
                     this.onShutdown?.()
                 }
                 return
             } else {
                 this.logger.warn(
-                    `Notification data type ${typeNodeId.namespace}:${typeNodeId.identifier} is not supported.`,
+                    `Notification data type ${typeNodeId.namespace}:${typeNodeId.identifier} `
+                    + 'is not supported.',
                 )
             }
         }
 
-        // Per spec: if moreNotifications is true the server has more queued data — re-publish immediately
-        // without delay so the server's queue drains before its lifetime counter expires.
-        // Otherwise, schedule the next publish after a short yield to avoid a tight synchronous loop.
+        if (active.isDeleting) {
+            return
+        }
         if (moreNotifications) {
-            void this.publishLoop(nextAcknowledgements)
+            void this.publishLoop(active, nextAcknowledgements)
         } else {
-            setTimeout(() => void this.publishLoop(nextAcknowledgements), 0)
+            setTimeout(
+                () => void this.publishLoop(active, nextAcknowledgements),
+                0,
+            )
         }
     }
 
     constructor(
         private subscriptionService: SubscriptionService,
         private monitoredItemService: MonitoredItemService,
+        private methodService?: MethodService,
     ) {}
 }
