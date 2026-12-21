@@ -199,12 +199,18 @@ export class SubscriptionHandler {
                 }
             },
             delete: async () => {
-                if (!isActive()) return
                 if (deletion) return deletion
+                if (!isActive()) return
+                this.removeSubscription(subscriptionId)
                 deletion = this.subscriptionService.deleteSubscriptions([subscriptionId])
                 try {
                     await deletion
-                    if (isActive()) this.removeSubscription(subscriptionId)
+                } catch (error) {
+                    if (!this.subscriptions.has(subscriptionId)) {
+                        this.subscriptions.set(subscriptionId, entries)
+                        this.restartPublishLoop()
+                    }
+                    throw error
                 } finally {
                     deletion = undefined
                 }

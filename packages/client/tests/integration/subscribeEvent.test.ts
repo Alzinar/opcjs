@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { NodeId, Variant } from 'opcjs-base'
 
 import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
 import { UserIdentity } from '../../src/userIdentity.js'
+import { getIntegrationConfiguration } from './configuration.js'
 
 const ENDPOINT_URL =
   process.env.OPCUA_ENDPOINT_URL ?? 'wss://localhost:62542/Test/ReferenceServer/'
@@ -51,7 +51,7 @@ describe('subscribeEvent', () => {
   it('receives ordered condition refresh events with default fields', async () => {
     const client = new Client(
       ENDPOINT_URL,
-      ConfigurationClient.getSimple('OpcjsEventIntegrationTest', 'eos'),
+      getIntegrationConfiguration('OpcjsEventIntegrationTest'),
       UserIdentity.newAnonymous(),
     )
     await client.connect()

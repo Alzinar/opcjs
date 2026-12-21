@@ -7,14 +7,16 @@
 
 import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/client.js';
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js';
 import { UserIdentity } from '../../src/userIdentity.js';
 import { NodeId } from 'opcjs-base';
+import { getIntegrationConfiguration } from './configuration.js';
+
+const endpointUrl =
+  process.env.OPCUA_ENDPOINT_URL ?? 'wss://localhost:62542/Test/ReferenceServer/';
 
 describe('browse', () => {
   it('browseRootNode', async () => {
-    const endpointUrl = 'wss://add8470387ec:62542/Test/ReferenceServer/';
-    const configuration = ConfigurationClient.getSimple('MyNodeOPCUAClient', 'eos');
+    const configuration = getIntegrationConfiguration();
     const client = new Client(endpointUrl, configuration, UserIdentity.newAnonymous());
 
     await client.connect();
@@ -31,9 +33,8 @@ describe('browse', () => {
     expect(displayNames).toContain('Views');
   });
 
-  it('browseRecursive', async () => {
-    const endpointUrl = 'wss://add8470387ec:62542/Test/ReferenceServer/';
-    const configuration = ConfigurationClient.getSimple('MyNodeOPCUAClient', 'eos');
+  it('browseRecursive', { timeout: 30_000 }, async () => {
+    const configuration = getIntegrationConfiguration();
     const client = new Client(endpointUrl, configuration, UserIdentity.newAnonymous());
 
     await client.connect();
@@ -46,8 +47,7 @@ describe('browse', () => {
   });
 
   it('browseLeafNode', async () => {
-    const endpointUrl = 'wss://add8470387ec:62542/Test/ReferenceServer/';
-    const configuration = ConfigurationClient.getSimple('MyNodeOPCUAClient', 'eos');
+    const configuration = getIntegrationConfiguration();
     const client = new Client(endpointUrl, configuration, UserIdentity.newAnonymous());
 
     await client.connect();

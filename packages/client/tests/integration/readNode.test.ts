@@ -7,14 +7,16 @@
 
 import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/client.js';
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js';
 import { UserIdentity } from '../../src/userIdentity.js';
 import { NodeId, StatusCode } from 'opcjs-base';
+import { getIntegrationConfiguration } from './configuration.js';
+
+const endpointUrl =
+  process.env.OPCUA_ENDPOINT_URL ?? 'wss://localhost:62542/Test/ReferenceServer/';
 
 describe('readNode', () => {
     it('readNode', async () => {
-        const endpointUrl = 'wss://add8470387ec:62542/Test/ReferenceServer/';
-        const configuration = ConfigurationClient.getSimple('MyNodeOPCUAClient', 'eos');
+        const configuration = getIntegrationConfiguration();
         const client = new Client(endpointUrl, configuration, UserIdentity.newAnonymous());
 
         try {
@@ -37,8 +39,7 @@ describe('readNode', () => {
     });
 
     it('subscribe', async () => {
-        const endpointUrl = 'wss://add8470387ec:62542/Test/ReferenceServer/';
-        const configuration = ConfigurationClient.getSimple('MyNodeOPCUAClient', 'eos');
+        const configuration = getIntegrationConfiguration();
         const client = new Client(endpointUrl, configuration, UserIdentity.newAnonymous());
 
         await client.connect();

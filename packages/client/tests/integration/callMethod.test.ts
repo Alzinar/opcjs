@@ -7,15 +7,16 @@
 
 import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/client.js';
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js';
 import { UserIdentity } from '../../src/userIdentity.js';
 import { LocalizedText, NodeId, StatusCode, uaDouble, uaFloat, uaUint32 } from 'opcjs-base';
+import { getIntegrationConfiguration } from './configuration.js';
 
-const endpointUrl = 'wss://add8470387ec:62542/Test/ReferenceServer/';
+const endpointUrl =
+  process.env.OPCUA_ENDPOINT_URL ?? 'wss://localhost:62542/Test/ReferenceServer/';
 const methodsObject = NodeId.newString(2, "Methods");
 
 function makeClient(): Client {
-    return new Client(endpointUrl, ConfigurationClient.getSimple('MyNodeOPCUAClient', 'eos'), UserIdentity.newAnonymous());
+    return new Client(endpointUrl, getIntegrationConfiguration(), UserIdentity.newAnonymous());
 }
 
 describe('callMethod', () => {

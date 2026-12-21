@@ -4,6 +4,7 @@ export default defineConfig({
     test: {
         globals: true,
         environment: 'node',
+        fileParallelism: false,
         include: ['tests/**/*.test.ts'],
         globalSetup: ['tests/globalSetup.ts'],
         // The RefServer uses a self-signed OPC UA application certificate.
