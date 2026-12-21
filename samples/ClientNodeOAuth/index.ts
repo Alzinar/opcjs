@@ -1,12 +1,18 @@
 
 
-import { Client, ConfigurationClient, Id, IssuerConfiguration, IssuerToken, UserIdentity } from 'opcuajs';
 import http from 'http';
+import type { AddressInfo } from 'net';
 import open from 'open';
 import * as openidClient from 'openid-client';
-import { AddressInfo } from 'net';
-import { json } from 'stream/consumers';
 
+import { NodeId } from 'opcjs-base';
+import {
+  Client,
+  ConfigurationClient,
+  type IssuerConfiguration,
+  IssuerToken,
+  UserIdentity,
+} from 'opcjs-client';
 
 const endpointUrl = 'wss://050756e302aa:62542/Test/ReferenceServer/';
 
@@ -113,12 +119,13 @@ async function main(): Promise<void> {
     await client.connect();
     console.log('Connected successfully!');
 
-    const results = await client.read([Id.newId(2, 'Scalar_Simulation_Double')])
+    const id = NodeId.newString(2, 'Scalar_Simulation_Double');
+    const results = await client.read([id])
     for (let r of results) {
-      console.log(r.status, r.value)
+      console.log(r.statusCode, r.value)
     }
 
-    client.subscribe([Id.newId(2, 'Scalar_Simulation_Double')], (datas) => {
+    client.subscribe([id], (datas) => {
       for (let data of datas) {
         console.log('Subscription value received: ', data.id.toString(), data.value);
       }

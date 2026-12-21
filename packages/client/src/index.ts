@@ -4,6 +4,8 @@
 
 export * from './client.js'
 export * from './configuration/configurationClient.js'
+export * from './configuration/issuerConfiguration.js'
+export * from './issuerToken.js'
 export * from './securityConfiguration.js'
 export * from './userIdentity.js'
 export * from './browseNodeResult.js'
