@@ -10,7 +10,7 @@
 import { describe, it } from 'vitest';
 import { Client } from 'opcjs-client';
 import { createClientFor, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber } from './shared.js';
-import { sendControlCommandTcp, setServerStateTcp } from './platform.js';
+import { referenceCredentials, sendControlCommandTcp, setServerStateTcp } from './platform.js';
 
 const endpointUrl = 'wss://127.0.0.1:62546/RefServer';
 // Test-only, localhost-only control listener (see controlServerThread in
@@ -25,8 +25,8 @@ async function createClient(): Promise<Client> {
   return createClientFor(endpointUrl);
 }
 
-const refUserName = process.env.OPCUA_REF_USERNAME;
-const refPassword = process.env.OPCUA_REF_PASSWORD;
+const refUserName = referenceCredentials.userName;
+const refPassword = referenceCredentials.password;
 
 
 // Runs first: DropConnections also severs connections lingering from earlier tests of this file,

@@ -23,6 +23,11 @@ export const certificateStoreOptions: CreateDefaultCertificateStoreOptions = {
     databaseName: 'RefClientWeb-pki',
 };
 
+export const referenceCredentials = {
+    userName: undefined,
+    password: undefined,
+};
+
 // The browser can't open raw TCP sockets, so the control channels are driven from the
 // Vitest (Node) side via browser commands defined in ../vitest.config.ts.
 export async function sendControlCommandTcp(port: number, line: string): Promise<string> {

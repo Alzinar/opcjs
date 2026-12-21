@@ -19,6 +19,11 @@ export const certificateStoreOptions: CreateDefaultCertificateStoreOptions = {
     pkiBaseDir: path.resolve(__dirname, '../../../..', 'tmp', 'ref', 'opcjs', 'RefClientNode', 'pki'),
 };
 
+export const referenceCredentials = {
+    userName: process.env.OPCUA_REF_USERNAME,
+    password: process.env.OPCUA_REF_PASSWORD,
+};
+
 /**
  * `opcjs-client`'s `WebSocketFascade` always dials `wss://` (see
  * packages/base/src/transports/ws/webSocketFascade.ts), but `opcjs-server`

@@ -36,6 +36,7 @@ export default defineConfig({
     test: {
         dir: sharedTestsDir,
         include: ['**/*.test.ts'],
+        fileParallelism: false,
         globalSetup: [path.join(sharedTestsDir, 'globalSetup.ts')],
         browser: {
             enabled: true,
