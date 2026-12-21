@@ -1,3 +1,5 @@
+import type { EventFilter } from 'opcjs-base'
+
 /** Options for creating a subscription. All fields are optional; server will revise requested values. */
 
 export interface SubscriptionOptions {
@@ -15,4 +17,10 @@ export interface SubscriptionOptions {
     samplingInterval?: number;
     /** Requested queue size for each monitored item. */
     queueSize?: number;
+}
+
+/** Options for creating an event subscription. */
+export interface EventSubscriptionOptions extends SubscriptionOptions {
+    /** Selects the event fields returned by the server. */
+    eventFilter?: EventFilter;
 }

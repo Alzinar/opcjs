@@ -42,7 +42,7 @@ describe('SubscriptionHandler – publish error callback', () => {
   it('fires onPublishError when publish rejects', async () => {
     const publish = vi.fn().mockRejectedValue(new Error('Bad_NoCommunication'))
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
     )
 
@@ -62,7 +62,7 @@ describe('SubscriptionHandler – publish error callback', () => {
     // reconnect path — the connection is just as unusable either way.
     const publish = vi.fn().mockRejectedValue(new ChannelClosedError('SecureChannel connection closed'))
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
     )
 
@@ -89,7 +89,7 @@ describe('SubscriptionHandler – publish error callback', () => {
       return new Promise(() => { /* never resolves */ })
     })
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       1,
     )
@@ -106,7 +106,7 @@ describe('SubscriptionHandler – publish error callback', () => {
   it('hasEntries returns true after subscribe', async () => {
     const publish = vi.fn().mockReturnValue(new Promise(() => { /* never resolves */ }))
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       1,
     )
@@ -128,7 +128,7 @@ describe('SubscriptionHandler – publish error callback', () => {
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPublish = reject }))
 
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       1,
     )
@@ -163,7 +163,7 @@ describe('SubscriptionHandler – publish error callback', () => {
     })
 
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       1,
     )

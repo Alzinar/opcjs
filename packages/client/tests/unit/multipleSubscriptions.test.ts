@@ -47,7 +47,7 @@ function makeNotification(subscriptionId: number, seqNumber: number, clientHandl
 describe('SubscriptionHandler – multiple subscriptions', () => {
   it('creates independent subscriptions instead of throwing on a second subscribe() call', async () => {
     let nextId = 1
-    const createSubscription = vi.fn().mockImplementation(async () => nextId++)
+    const createSubscription = vi.fn().mockImplementation(async () => ({ subscriptionId: nextId++ }))
     const createMonitoredItems = vi.fn().mockResolvedValue(undefined)
     const publish = vi.fn().mockReturnValue(new Promise(() => { /* never resolves */ }))
 
@@ -60,8 +60,8 @@ describe('SubscriptionHandler – multiple subscriptions', () => {
     const id1 = await handler.subscribe([NodeId.newNumeric(0, 1)], vi.fn(), { requestedPublishingInterval: 100 })
     const id2 = await handler.subscribe([NodeId.newNumeric(0, 2)], vi.fn(), { requestedPublishingInterval: 5000 })
 
-    expect(id1).toBe(1)
-    expect(id2).toBe(2)
+    expect(id1.subscriptionId).toBe(1)
+    expect(id2.subscriptionId).toBe(2)
     expect(createSubscription).toHaveBeenCalledTimes(2)
     expect(createSubscription).toHaveBeenNthCalledWith(1, { requestedPublishingInterval: 100 })
     expect(createSubscription).toHaveBeenNthCalledWith(2, { requestedPublishingInterval: 5000 })
@@ -70,7 +70,7 @@ describe('SubscriptionHandler – multiple subscriptions', () => {
 
   it('routes each PublishResponse to the callback of the matching subscriptionId', async () => {
     let nextId = 1
-    const createSubscription = vi.fn().mockImplementation(async () => nextId++)
+    const createSubscription = vi.fn().mockImplementation(async () => ({ subscriptionId: nextId++ }))
     const createMonitoredItems = vi.fn().mockResolvedValue(undefined)
 
     const pending: Deferred<unknown>[] = []
@@ -111,7 +111,7 @@ describe('SubscriptionHandler – concurrent publish pipeline', () => {
   it('keeps the configured number of Publish requests outstanding at once', async () => {
     const publish = vi.fn().mockReturnValue(new Promise(() => { /* never resolves */ }))
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       3,
     )
@@ -131,7 +131,7 @@ describe('SubscriptionHandler – concurrent publish pipeline', () => {
     })
 
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       2,
     )
@@ -161,7 +161,7 @@ describe('SubscriptionHandler – concurrent publish pipeline', () => {
     })
 
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       1,
     )
@@ -180,7 +180,7 @@ describe('SubscriptionHandler – concurrent publish pipeline', () => {
   it('only reports onPublishError once when multiple pipeline workers fail together', async () => {
     const publish = vi.fn().mockRejectedValue(new Error('Bad_NoCommunication'))
     const handler = new SubscriptionHandler(
-      { createSubscription: vi.fn().mockResolvedValue(1), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
       2,
     )

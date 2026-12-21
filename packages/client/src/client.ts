@@ -42,7 +42,8 @@ import { AttributeService } from './services/attributeService.js'
 import { ReadValueResult } from './readValueResult.js'
 import { SubscriptionHandler } from './subscription/subscriptionHandler.js'
 import { SubscriptionService } from './services/subscriptionService.js'
-import { SubscriptionOptions } from "./subscription/subscriptionOptions.js"
+import type { Subscription } from './subscription/subscription.js'
+import type { EventSubscriptionOptions, SubscriptionOptions } from './subscription/subscriptionOptions.js'
 import { MonitoredItemService } from './services/monitoredItemService.js'
 import { UserIdentity } from './userIdentity.js'
 import { ConfigurationClient } from './configuration/configurationClient.js'
@@ -192,9 +193,9 @@ export class Client {
       // Reuse the existing handler so registered callbacks, server-assigned subscription IDs,
       // and monitored-item handles are preserved across a channel reconnect.  Only replace
       // the underlying service objects that are bound to the (now-dead) old channel.
-      this.subscriptionHandler.updateServices(newSubService, newMonService)
+      this.subscriptionHandler.updateServices(newSubService, newMonService, this.methodService)
     } else {
-      this.subscriptionHandler = new SubscriptionHandler(newSubService, newMonService)
+      this.subscriptionHandler = new SubscriptionHandler(newSubService, newMonService, undefined, this.methodService)
     }
 
     // Wire callbacks on the handler (fresh or reused).
@@ -940,17 +941,29 @@ export class Client {
    * Client Multiple conformance unit). All Subscriptions on a session share a single
    * Publish pipeline (Publish is a per-Session service, not per-Subscription).
    *
-   * @returns The server-assigned `subscriptionId` for the newly created Subscription.
+   * @returns A handle with the server-assigned ID and revised settings.
    */
   async subscribe(
     ids: NodeId[],
     callback: (data: { id: NodeId; value: unknown }[]) => void,
     options?: SubscriptionOptions
-  ): Promise<number> {
+  ): Promise<Subscription> {
     if (!this.subscriptionHandler) {
       throw new Error('Not connected: call connect() before subscribe()')
     }
-    return this.subscriptionHandler.subscribe(ids, callback, options);
+    return this.subscriptionHandler.subscribe(ids, callback, options)
+  }
+
+  /** Monitors EventNotifier nodes and delivers event fields in filter select order. */
+  async subscribeEvent(
+    ids: NodeId[],
+    callback: (events: { id: NodeId; eventFields: Variant[] }[]) => void,
+    options?: EventSubscriptionOptions,
+  ): Promise<Subscription> {
+    if (!this.subscriptionHandler) {
+      throw new Error('Client is not connected')
+    }
+    return this.subscriptionHandler.subscribeEvent(ids, callback, options)
   }
 
   /**

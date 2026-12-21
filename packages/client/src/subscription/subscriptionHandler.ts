@@ -1,25 +1,34 @@
 import {
+    CallMethodRequest,
     ChannelClosedError,
     DataChangeNotification,
+    EventNotificationList,
     ExpandedNodeId,
     getLogger,
     NodeId,
     PublishResponse,
     StatusChangeNotification,
     StatusCode,
+    StatusCodeToString,
     SubscriptionAcknowledgement,
+    Variant,
+    uaUint32,
 } from 'opcjs-base'
 
+import type { MethodService } from '../services/methodService.js'
 import { MonitoredItemService } from '../services/monitoredItemService'
 import { SubscriptionService } from '../services/subscriptionService'
-import { SubscriptionOptions } from "./subscriptionOptions"
-import { SubscriptionHandlerEntry } from './subscriptionHandlerEntry'
+import type { Subscription } from './subscription.js'
+import type { EventSubscriptionOptions, SubscriptionOptions } from './subscriptionOptions.js'
+import { SubscriptionHandlerEntry, type EventSubscriptionCallback, type ValueSubscriptionCallback } from './subscriptionHandlerEntry.js'
 
 // OPC UA Part 4, §5.14 — Subscriptions and Monitored Items
 
 /** Node type IDs for notification payloads (OPC UA Part 4, §7.21) */
 const NODE_ID_DATA_CHANGE_NOTIFICATION = 811
 const NODE_ID_STATUS_CHANGE_NOTIFICATION = 818
+const NODE_ID_EVENT_NOTIFICATION_LIST = 914
+const NODE_ID_EVENT_NOTIFICATION_LIST_BINARY = 916
 
 /**
  * Default number of `Publish` requests kept outstanding on the server at all times
@@ -29,7 +38,7 @@ const DEFAULT_PUBLISH_PIPELINE_DEPTH = 2
 
 export class SubscriptionHandler {
     private logger = getLogger('SubscriptionHandler')
-    private entries = new Array<SubscriptionHandlerEntry>()
+    private subscriptions = new Map<number, SubscriptionHandlerEntry[]>()
     private nextHandle = 0
     private isRunning = false
     /**
@@ -68,12 +77,12 @@ export class SubscriptionHandler {
 
     /** Returns true when at least one subscription is active and the publish loop is running. */
     hasActiveSubscription(): boolean {
-        return this.isRunning && this.entries.length > 0
+        return this.isRunning && this.hasEntries()
     }
 
     /** Returns true when there are registered subscription entries (even if the loop is not running). */
     hasEntries(): boolean {
-        return this.entries.length > 0
+        return this.subscriptions.size > 0
     }
 
     /**
@@ -87,6 +96,8 @@ export class SubscriptionHandler {
     stop(): void {
         this.isRunning = false
         this.generation++
+        this.subscriptions.clear()
+        this.acknowledgementQueue = []
         this.onShutdown = undefined
         this.onPublishError = undefined
     }
@@ -96,9 +107,10 @@ export class SubscriptionHandler {
      * Call this when the secure channel has been re-established but the subscription
      * entries (callbacks, node IDs, server-side IDs) should be preserved.
      */
-    updateServices(subscriptionService: SubscriptionService, monitoredItemService: MonitoredItemService): void {
+    updateServices(subscriptionService: SubscriptionService, monitoredItemService: MonitoredItemService, methodService?: MethodService): void {
         this.subscriptionService = subscriptionService
         this.monitoredItemService = monitoredItemService
+        this.methodService = methodService
     }
 
     /**
@@ -107,7 +119,7 @@ export class SubscriptionHandler {
      * where the server-side subscriptions are still alive (session reactivation path).
      */
     restartPublishLoop(): void {
-        if (this.isRunning || this.entries.length === 0) return
+        if (this.isRunning || !this.hasEntries()) return
         this.isRunning = true
         this.startPublishPipeline()
     }
@@ -120,30 +132,93 @@ export class SubscriptionHandler {
      * than throwing (Subscription Client Multiple conformance unit). All Subscriptions
      * created on this handler share the single Publish pipeline started on the first call.
      *
-     * @returns The server-assigned `subscriptionId` for the new Subscription.
+     * @returns The new subscription handle.
      */
     async subscribe(
         ids: NodeId[],
         callback: (data: { id: NodeId; value: unknown }[]) => void,
         options?: SubscriptionOptions
-    ): Promise<number> {
-        const subscriptionId = await this.subscriptionService.createSubscription(options)
-        const items = []
-        for (const id of ids) {
-            const entry = new SubscriptionHandlerEntry(subscriptionId, this.nextHandle++, id, callback)
-            this.entries.push(entry)
-            items.push({ id, handle: entry.handle })
-        }
-        await this.monitoredItemService.createMonitoredItems(subscriptionId, items, options)
+    ): Promise<Subscription> {
+        return this.createSubscription(false, ids, callback, options)
+    }
 
-        // Start the shared publish pipeline on the first subscription; later calls reuse it
-        // since Publish is a per-Session service, not per-Subscription.
-        if (!this.isRunning) {
-            this.isRunning = true
-            this.startPublishPipeline()
+    /** Creates an independent subscription for EventNotifier monitored items. */
+    async subscribeEvent(ids: NodeId[], callback: EventSubscriptionCallback, options?: EventSubscriptionOptions): Promise<Subscription> {
+        if (!ids.length) throw new Error('Cannot subscribe to events without EventNotifier NodeIds')
+        return this.createSubscription(true, ids, callback, options)
+    }
+
+    private async createSubscription(
+        isEvent: boolean,
+        ids: NodeId[],
+        callback: ValueSubscriptionCallback | EventSubscriptionCallback,
+        options?: EventSubscriptionOptions,
+    ): Promise<Subscription> {
+        const response = await this.subscriptionService.createSubscription(options)
+        const { subscriptionId } = response
+        const entries = ids.map(id => new SubscriptionHandlerEntry(
+            subscriptionId, this.nextHandle++, id, callback, isEvent,
+        ))
+        this.subscriptions.set(subscriptionId, entries)
+        try {
+            if (isEvent) {
+                await this.monitoredItemService.createEventMonitoredItems(subscriptionId, entries, options)
+            } else {
+                await this.monitoredItemService.createMonitoredItems(subscriptionId, entries, options)
+            }
+        } catch (error) {
+            this.removeSubscription(subscriptionId)
+            try {
+                await this.subscriptionService.deleteSubscriptions([subscriptionId])
+            } catch (cleanupError) {
+                this.logger.warn(`Failed to clean up subscription ${subscriptionId}: ${cleanupError}`)
+            }
+            throw error
         }
 
-        return subscriptionId
+        this.restartPublishLoop()
+        // The server may reuse the ID after deletion. Match the original entries as well.
+        const isActive = () => this.subscriptions.get(subscriptionId) === entries
+        let deletion: Promise<void> | undefined
+        return Object.freeze<Subscription>({
+            subscriptionId,
+            revisedPublishingInterval: response.revisedPublishingInterval,
+            revisedLifetimeCount: response.revisedLifetimeCount,
+            revisedMaxKeepAliveCount: response.revisedMaxKeepAliveCount,
+            conditionRefresh: async () => {
+                if (!isActive()) throw new Error('Subscription is no longer active')
+                if (!this.methodService) throw new Error('ConditionRefresh is unavailable')
+                const request = new CallMethodRequest()
+                request.objectId = NodeId.newNumeric(0, 2782)
+                request.methodId = NodeId.newNumeric(0, 3875)
+                request.inputArguments = [Variant.newFrom(uaUint32(subscriptionId))]
+                const [result] = await this.methodService.call([request])
+                if (!result || result.statusCode !== StatusCode.Good) {
+                    const reason = result ? StatusCodeToString(result.statusCode) : 'missing operation result'
+                    throw new Error(`ConditionRefresh failed: ${reason}`)
+                }
+            },
+            delete: async () => {
+                if (!isActive()) return
+                if (deletion) return deletion
+                deletion = this.subscriptionService.deleteSubscriptions([subscriptionId])
+                try {
+                    await deletion
+                    if (isActive()) this.removeSubscription(subscriptionId)
+                } finally {
+                    deletion = undefined
+                }
+            },
+        })
+    }
+
+    private removeSubscription(subscriptionId: number): void {
+        this.subscriptions.delete(subscriptionId)
+        this.acknowledgementQueue = this.acknowledgementQueue.filter(ack => ack.subscriptionId !== subscriptionId)
+        if (!this.hasEntries()) {
+            this.isRunning = false
+            this.generation++
+        }
     }
 
     /**
@@ -197,6 +272,8 @@ export class SubscriptionHandler {
     // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.5
     private handlePublishResponse(response: PublishResponse): void {
         const { subscriptionId, availableSequenceNumbers, notificationMessage } = response
+        const entries = this.subscriptions.get(subscriptionId)
+        if (!entries) return
         const notificationDatas = notificationMessage?.notificationData ?? []
         const seqNumber = notificationMessage?.sequenceNumber
 
@@ -225,10 +302,28 @@ export class SubscriptionHandler {
             if (typeNodeId.namespace === 0 && typeNodeId.identifier === NODE_ID_DATA_CHANGE_NOTIFICATION) {
                 const dataChangeNotification = decodedData as DataChangeNotification
                 for (const item of dataChangeNotification.monitoredItems) {
-                    const entry = this.entries.find(
-                        e => e.subscriptionId === subscriptionId && e.handle === item.clientHandle,
-                    )
-                    entry?.callback([{ id: entry.id, value: item.value.value?.value }])
+                    const entry = entries.find(e => !e.isEvent && e.handle === item.clientHandle)
+                    if (entry) {
+                        const callback = entry.callback as ValueSubscriptionCallback
+                        callback([{ id: entry.id, value: item.value.value?.value }])
+                    }
+                }
+            } else if (typeNodeId.namespace === 0 && (
+                typeNodeId.identifier === NODE_ID_EVENT_NOTIFICATION_LIST ||
+                typeNodeId.identifier === NODE_ID_EVENT_NOTIFICATION_LIST_BINARY
+            )) {
+                const events = []
+                for (const item of (decodedData as EventNotificationList).events) {
+                    const entry = entries.find(e => e.isEvent && e.handle === item.clientHandle)
+                    if (entry) events.push({ id: entry.id, eventFields: item.eventFields })
+                }
+                if (events.length) {
+                    const callback = entries[0].callback as EventSubscriptionCallback
+                    try {
+                        callback(events)
+                    } catch (error) {
+                        this.logger.error(`Event subscription callback failed: ${error}`)
+                    }
                 }
             } else if (typeNodeId.namespace === 0 && typeNodeId.identifier === NODE_ID_STATUS_CHANGE_NOTIFICATION) {
                 // The server notifies us the subscription state has changed (e.g. expired, closed, shutdown).
@@ -236,7 +331,7 @@ export class SubscriptionHandler {
                 this.logger.warn(
                     `Subscription ${subscriptionId} status changed: 0x${statusChange.status?.toString(16).toUpperCase()}`,
                 )
-                this.isRunning = false
+                this.removeSubscription(subscriptionId)
                 // OPC UA Part 4, §5.13.6.2: BadShutdown / BadServerHalted indicates the server is
                 // shutting down.  Notify the client so it can schedule a reconnect.
                 const status = statusChange.status
@@ -260,5 +355,6 @@ export class SubscriptionHandler {
         private subscriptionService: SubscriptionService,
         private monitoredItemService: MonitoredItemService,
         private readonly publishPipelineDepth: number = DEFAULT_PUBLISH_PIPELINE_DEPTH,
+        private methodService?: MethodService,
     ) {}
 }
