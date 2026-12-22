@@ -80,9 +80,9 @@ cd pkg/client && npm run prepublish
 ### 3.6 Verify samples compile
 
 ```bash
-cd samples/ClientNode      && npx tsc --noEmit
-cd samples/ClientNodeOAuth && npx tsc --noEmit
-cd samples/ClientWeb       && npx tsc --noEmit
+cd pkg/client/samples/ClientNode      && npx tsc --noEmit
+cd pkg/client/samples/ClientNodeOAuth && npx tsc --noEmit
+cd pkg/client/samples/ClientWeb       && npx tsc --noEmit
 ```
 
 Fix any type errors introduced by the changes before declaring the feature complete.
