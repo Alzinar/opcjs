@@ -81,7 +81,7 @@ application.ApplicationConfiguration.ServerConfiguration.MinSessionTimeout = 100
 var refServerHost = new RefServerHost(userName, password);
 await application.StartAsync(refServerHost);
 
-// Test-only control channel for ref/opcjs/RefClientNode/tests/uaNet.test.ts (Session Client Detect
+// Test-only control channel for tst/node/tests/uaNet.test.ts (Session Client Detect
 // Shutdown conformance unit) — see ControlServer.cs.
 const int controlPort = 62549;
 using var controlServerCts = new CancellationTokenSource();

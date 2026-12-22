@@ -23,16 +23,15 @@ the available `EndpointDescription` entries before connecting. `Client.connect(e
 an optional pre-selected `EndpointDescription`, whose `endpointUrl` is then used to open the
 SecureChannel, bypassing an internal `GetEndpoints` round-trip entirely. See
 [client.ts](../../../packages/client/src/client.ts) and
-[discoveryConnect.test.ts](../../../packages/client/tests/unit/discoveryConnect.test.ts) /
-[discoveryService.test.ts](../../../packages/client/tests/unit/discoveryService.test.ts).
+[discoveryConnect.test.ts](../../../packages/client/tests/discoveryConnect.test.ts) /
+[discoveryService.test.ts](../../../packages/client/tests/discoveryService.test.ts).
 
 Cross-SDK interop coverage:
-[uaNet.test.ts](../../../ref/opcjs/RefClientNode/tests/uaNet.test.ts),
-[open62541.test.ts](../../../ref/opcjs/RefClientNode/tests/open62541.test.ts) and
-[opcjs.test.ts](../../../ref/opcjs/RefClientNode/tests/opcjs.test.ts) each call
-`Client.getEndpoints()` against a real reference server (uaNet, open62541, opcjs) and assert the
+[uaNet.test.ts](../../../tst/node/tests/uaNet.test.ts) and
+[opcjs.test.ts](../../../tst/node/tests/opcjs.test.ts) each call
+`Client.getEndpoints()` against a real reference server (uaNet, opcjs) and assert the
 returned `EndpointDescription[]` is well-formed (run both in Node.js and, via
-`ref/opcjs/RefClientWeb`, in headless Chromium).
+`tst/web`, in headless Chromium).
 
 ## Specification References
 

@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 
 import { NodeId } from 'opcjs-base'
 
-import { NamespaceTable } from '../../src/namespaceTable.js'
+import { NamespaceTable } from '../src/namespaceTable.js'
 
 const BASE_NS = 'http://opcfoundation.org/UA/'
 const MY_NS = 'urn:my-server:model'

@@ -60,7 +60,7 @@ Online: https://reference.opcfoundation.org/NodeSets/ (namespace 0, `SelectionLi
    - `packages/client/src/selectionList.ts` (`SelectionList` type)
    - `packages/client/src/index.ts` export
 - Unit tests:
-   - `packages/client/tests/unit/selectionList.test.ts`
+   - `packages/client/tests/selectionList.test.ts`
 
 ## Related Conformance Units
 

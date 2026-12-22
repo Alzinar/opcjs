@@ -25,6 +25,11 @@ internal sealed class RefServerHost : StandardServer
     {
         base.OnServerStarted(server);
 
+        // The SDK fills SourceNode of the RefreshStart/RefreshEnd events of a ConditionRefresh with the
+        // subscription's diagnostics node, which only exists while server diagnostics are enabled
+        // (they are off by default). Without it SourceNode would be null, which clients reject.
+        server.DiagnosticsNodeManager.SetDiagnosticsEnabled(server.DefaultSystemContext, true);
+
         if (userName is null || password is null)
         {
             return;
@@ -64,7 +69,7 @@ internal sealed class RefServerHost : StandardServer
 
     /// <summary>
     /// Test-only hook for the Session Client Detect Shutdown conformance unit's ref test
-    /// (see ref/opcjs/RefClientNode/tests/uaNet.test.ts): flips the real, standard
+    /// (see tst/node/tests/uaNet.test.ts): flips the real, standard
     /// <c>Server/ServerStatus/State</c> to <see cref="ServerState.Shutdown"/> using the SDK's
     /// own <see cref="StandardServer.SetServerState"/> — not part of the OPC UA protocol itself.
     /// </summary>

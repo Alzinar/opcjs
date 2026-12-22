@@ -14,9 +14,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 // OPC UA MinDateTime decoded as a JS epoch timestamp.
 const OPC_UA_MIN_DATE_TIME_MS = -11_644_473_600_000

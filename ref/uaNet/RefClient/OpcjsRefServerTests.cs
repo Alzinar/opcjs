@@ -4,7 +4,7 @@ using Opc.Ua.Client;
 namespace RefClient;
 
 /// <summary>
-/// The same interop checks as ref/opcjs/RefClientNode/tests/opcjs.test.ts, but driven by the
+/// The same interop checks as tst/node/tests/opcjs.test.ts, but driven by the
 /// OPC Foundation UA-.NETStandard client against the opcjs RefServer.
 /// </summary>
 [Collection(OpcjsServerCollection.Name)]

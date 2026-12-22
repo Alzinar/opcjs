@@ -30,8 +30,7 @@
     "verify": "npm run lint && npm run tsc && npm run tsc:test && npm run build && npm run test:unit",
     "dev": "tsup --watch",
     "test": "vitest run",
-    "test:unit": "vitest run --config vitest.unit.config.ts",
-    "test:int": "vitest run tests/integration",
+    "test:unit": "vitest run",
     "test:dev": "vitest"
   },
   "keywords": [

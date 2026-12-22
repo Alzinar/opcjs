@@ -31,7 +31,6 @@
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:unit": "vitest run",
-    "test:int": "vitest run tests/integration",
     "test:dev": "vitest",
     "generate": "node ../generator/dist/cli.js ../../../ext/UA-NodeSet/Schema/Opc.Ua.NodeSet2.Services.xml -o src/schema"
   },

@@ -5,24 +5,22 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 - [`uaNet/RefServer`](uaNet/README.md) — a minimal OPC UA server built from scratch with
   the OPC Foundation UA-.NETStandard NuGet packages, exposing the [common address space](#common-address-space)
   over both `opc.tcp://` and `opc.wss://`.
-- [`open62541/RefServer`](open62541/README.md) — the same address space,
-  built from scratch with the open62541 C library, over both `opc.tcp://` and `opc.wss://`.
 - [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space (minus the `Methods`
   object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet).
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
-  `opcjs-client`, running in Node.js, used to exercise all RefServers (and, over time, other
-  3rd-party reference servers/clients).
-- [`opcjs/RefClientWeb`](opcjs/README.md#refclientweb) — runs the very same test specs as
-  `RefClientNode`, but inside a headless Chromium (Vitest browser mode + Playwright).
+  `opcjs-client`, running in Node.js, to try out by hand against RefServer.
+- [`tst/node`](../tst/node) — the test package: runs the specs against both RefServers in Node.js.
+- [`tst/web`](../tst/web/README.md) — runs the very same test specs as
+  `tst/node`, but inside a headless Chromium (Vitest browser mode + Playwright).
 - [`uaNet/RefClient`](uaNet/README.md#refclient) — a UA-.NETStandard (xUnit) client running the
-  same checks as `RefClientNode`'s `opcjs.test.ts`, against `opcjs/RefServer`.
+  same checks as `tst/node`'s `opcjs.test.ts`, against `opcjs/RefServer`.
 
 ## Common address space
 
-All three RefServers expose the same nodes in the custom namespace `http://opcjs.dev/UA/RefServer/`
+Both RefServers expose the same nodes in the custom namespace `http://opcjs.dev/UA/RefServer/`
 (ns=2, string NodeIds equal to the browse name unless noted). Everything is writable unless noted.
 The expected initial values are encoded in
-[`opcjs/RefClientNode/tests/commonAddressSpace.ts`](opcjs/RefClientNode/tests/commonAddressSpace.ts),
+[`tst/node/tests/commonAddressSpace.ts`](../tst/node/tests/commonAddressSpace.ts),
 which every server is verified against (`common address space` test in each `*.test.ts`).
 
 | Node(s) | Notes |
@@ -39,7 +37,7 @@ which every server is verified against (`common address space` test in each `*.t
 | `Temperature` + `EngineeringUnits` (`EUInformation`, °C) + `EURange` (0–100) | Properties of the variable (`s=Temperature.EngineeringUnits`, …). |
 | `Price` + `CurrencyUnit` (`CurrencyUnitType`, EUR) | |
 | `Mode` + `Selections`, `SelectionDescriptions`, `RestrictToList` | Selection list (Base Info Selection List). |
-| `Methods` object with `Add(a, b) → sum` and `Slow(ms)` | uaNet and open62541 only: `opcjs-server` has no Call service yet. `Slow` waits `ms` milliseconds, asynchronously, for Cancel tests. |
+| `Methods` object with `Add(a: Int32, b: Int32) → Int32`, `Slow(ms)`, `HashStringToMd5(String) → ByteString`, `Md5HashToHex(ByteString) → String` (lowercase), `HexToBytes(String) → ByteString`, `EchoByteString(ByteString) → ByteString`, `EchoLocalizedText(LocalizedText) → LocalizedText`, `EchoLocalizedTextArray(LocalizedText[]) → LocalizedText[]`, `SumDoubleArray(Double[]) → Double` | uaNet only: `opcjs-server` has no Call service yet. Method NodeIds are `ns=2;s=Methods.<Name>`. `Slow` waits `ms` milliseconds, asynchronously, for Cancel tests. |
 
 Server-facet–only nodes (`PiConstant`, `StatusFlags`, `TrafficLight`, `Locations`, `Namespaces`,
 interface types, AddIn reference, …) are built into `opcjs-server`'s own address space (ns=1) and are
@@ -55,7 +53,6 @@ tests manipulate the running server. The protocol is one command line per reques
 |--------|-----------|------|
 | `opcjs/RefServer` | HTTP `POST /control` with the line as body (reply payload is the response body); `POST /server-state` takes JSON `{ state, estimatedReturnTime? }` | 62548 |
 | `uaNet/RefServer` | raw TCP | 62549 |
-| `open62541/RefServer` | raw TCP | 62551 |
 
 | Command | Effect | Reply payload |
 |---------|--------|---------------|
@@ -75,50 +72,85 @@ runs first in each test file. The tests use `sendControlCommandTcp`/`sendControl
 
 Every reference implementation generates/receives its certificates under a single
 gitignored `/tmp/` folder at the repository root (see `.gitignore`), mirroring the source
-tree: e.g. `tmp/ref/uaNet/RefServer/pki`, `tmp/ref/opcjs/RefClientNode/pki`. Delete `/tmp/` at
-any time to reset every implementation's PKI state. `RefClientWeb` keeps its OPC UA application
+tree: e.g. `tmp/ref/uaNet/RefServer/pki`, `tmp/tst/node/pki`. Delete `/tmp/` at
+any time to reset every implementation's PKI state. `tst/web` keeps its OPC UA application
 certificate in the browser's IndexedDB instead (a fresh, empty profile per run).
 
 ## Running the test suite
 
-The tests live in `ref/opcjs/RefClientNode/tests` (Vitest) and are executed twice: once in
-Node.js by `RefClientNode` and once in headless Chromium by `RefClientWeb`. A `globalSetup.ts`
+The tests live in `tst/node/tests` (Vitest) and are executed twice: once in
+Node.js by `tst/node` and once in headless Chromium by `tst/web`. A `globalSetup.ts`
 (shared by both) automatically
-starts `uaNet/RefServer` (`dotnet run`), the prebuilt `open62541/RefServer` binary, and the
-built `opcjs/RefServer` (`node dist/index.js`) before the suite and stops them afterward —
+starts `uaNet/RefServer` (`dotnet run`), and the built
+`opcjs/RefServer` (`node dist/index.js`) before the suite and stops them afterward —
 no manual server setup is required.
+
+### What the specs cover
+
+`uaNet.test.ts` and `opcjs.test.ts` call the same `verify*` helpers from
+`tests/shared.ts` with identical test names, so every RefServer is exercised the same way:
+
+| Suite | Helper(s) | Covers |
+|---|---|---|
+| drop connections | `verifyDropConnections` | `DropConnections` control command severs open connections |
+| getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
+| impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`; uaNet only) |
+| session | `verifySessionLifecycle`, `verifyIndependentSessions` | Create/activate/close a session, concurrent sessions |
+| attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
+| publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
+| write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
+| subscribe | `verifySubscribeChangingNumber` | Data-change subscription on `Integer` |
+| detect shutdown | `verifyDetectShutdown` | ServerStatus shutdown announcement and reconnect |
+| common address space | `verifyCommonAddressSpaceOf` | Every node of the table above |
+| control channel | `verifyControlChannel`, `verifySessionLimit`, `verifySessionTimeout` | Session tracking, namespaces, session limit and timeout |
+| browse | `verifyBrowse` | Browse Root, recursive browse of Types (`i=86`), browse of the leaf `Scalar_Double` |
+| callMethod | `verifyCallAdd`, `verifyHashStringToMd5`, `verifyMd5HashToHex`, `verifyHexToBytes`, `verifyHashRoundTrip`, `verifyEchoLargeByteString` (70 000 bytes, multi-chunk), `verifyEchoLocalizedText`, `verifyEchoLocalizedTextArray`, `verifySumDoubleArray` | Call service with the `Methods` object |
+| subscribeEvent | `verifyConditionRefreshEvents` | Event subscription on the Server object, ConditionRefresh with ordered RefreshStart/RefreshEnd events and the 8 default fields |
+
+The session, attribute read and publish suites use `tests/rawClient.ts`, a minimal protocol client that
+exposes requests and responses the public `opcjs-client` API hides.
+
+`certificateStore.test.ts` needs no server: it round-trips certificate management through the default
+`ICertificateStore` (file system in Node.js, IndexedDB in Chromium).
+
+Skipped suites:
+
+| Suite | uaNet | opcjs |
+|---|---|---|
+| impersonate | runs if credentials are set | `describe.skip`: `opcjs-server` has no user authentication |
+| callMethod | runs | `describe.skip`: `opcjs-server` has no Call service |
+| subscribeEvent | runs | `describe.skip`: `opcjs-server` has no event support |
 
 ### One-shot: build + run everything + clean up
 
 From the repository root:
 
 ```bash
-npm run test:ref
+npm run test:int
 ```
 
-Runs [`ref/test.sh`](test.sh), which builds `opcjs-base`/`opcjs-client`/`opcjs-server`
+Runs [`tst/test.sh`](../tst/test.sh), which builds `opcjs-base`/`opcjs-client`/`opcjs-server`
 (via Nx, so a step is skipped when already up to date), builds `uaNet/RefServer`
-(`dotnet build`), `open62541/RefServer` (`cmake`/`ninja`, skipped once already configured),
-and `opcjs/RefServer` (`npm install && npm run build`), installs `RefClientNode`'s and
-`RefClientWeb`'s dependencies (plus Playwright's headless Chromium), and runs both test
+(`dotnet build`), and `opcjs/RefServer` (`npm install && npm run build`), installs `tst/node`'s and
+`tst/web`'s dependencies (plus Playwright's headless Chromium), and runs all three test
 suites one after the other — then always stops any leftover server process and deletes the
 generated-certificates folder (`/tmp/`) afterward, whether the tests passed or failed. The
-script fails if any suite fails (the three Node/browser/.NET runs: `RefClientNode`, `RefClientWeb`, `uaNet/RefClient`).
+script fails if any suite fails (the three Node/browser/.NET runs: `tst/node`, `tst/web`, `uaNet/RefClient`).
 
 Headless Chromium needs a few system libraries. If the browser fails to launch, install them
 once with (requires root):
 
 ```bash
-cd ref/opcjs/RefClientWeb
+cd tst/web
 sudo npx playwright install-deps chromium
 ```
 
 ### Run all tests
 
 ```bash
-cd ref/opcjs/RefClientNode   # or ref/opcjs/RefClientWeb
+cd tst/node   # or tst/web
 npm install   # first time only
-npm run install:browser       # RefClientWeb only, first time only
+npm run install:browser       # tst/web only, first time only
 npm test
 ```
 
@@ -127,7 +159,7 @@ npm test
 Pass a path (or a substring of it) to `vitest run` to only run matching test files:
 
 ```bash
-cd ref/opcjs/RefClientNode   # or ref/opcjs/RefClientWeb
+cd tst/node   # or tst/web
 npm test -- tests/uaNet.test.ts
 ```
 
@@ -156,7 +188,7 @@ dotnet run
 and run the tests against it in another, skipping the automatic start/stop:
 
 ```bash
-cd ref/opcjs/RefClientNode   # or ref/opcjs/RefClientWeb
+cd tst/node   # or tst/web
 OPCUA_EXTERNAL_SERVER=1 npm test
 ```
 

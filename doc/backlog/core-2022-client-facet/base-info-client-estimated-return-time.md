@@ -73,7 +73,7 @@ restart. The application layer is responsible for deciding whether to re-use or 
 
 ### Tests
 
-`tests/unit/estimatedReturnTime.test.ts` — 11 tests covering `computeReconnectDelayMs` and the
+`tests/estimatedReturnTime.test.ts` — 11 tests covering `computeReconnectDelayMs` and the
 full `handleServerShutdownDetected` integration path.
 
 ## Related Conformance Units

@@ -1,5 +1,5 @@
 /**
- * Vitest global setup for the RefClientNode and RefClientWeb integration tests.
+ * Vitest global setup for the integration tests in Node.js (this package) and Chromium (tst/web).
  *
  * Starts the RefServer (ref/uaNet/RefServer) via `dotnet run` before any test
  * runs and shuts it down once all tests have completed. No test is allowed to
@@ -19,7 +19,6 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let serverProcess: ChildProcess | null = null;
-let open62541ServerProcess: ChildProcess | null = null;
 let opcjsServerProcess: ChildProcess | null = null;
 
 const serverLogging = process.env.OPCUA_SERVER_LOGGING === '1';
@@ -120,27 +119,20 @@ export async function setup(): Promise<void> {
         return;
     }
 
-    const serverDir = path.resolve(__dirname, '../../../uaNet/RefServer');
-    const open62541ServerDir = path.resolve(__dirname, '../../../open62541/RefServer');
-    const opcjsServerDir = path.resolve(__dirname, '../../../opcjs/RefServer');
+    const serverDir = path.resolve(__dirname, '../../../ref/uaNet/RefServer');
+    const opcjsServerDir = path.resolve(__dirname, '../../../ref/opcjs/RefServer');
 
     log('DEBUG', 'globalSetup', 'Killing any leftover server processes...');
     // Kill any leftover server processes from a previous (interrupted) run.
     // `dotnet run` produces an apphost binary at bin/<Config>/<tfm>/RefServer, while a
     // published/copied build is invoked as `dotnet RefServer.dll` — match both.
     await killLeftovers('uaNet/RefServer/bin/.*/RefServer$|RefServer\\.dll');
-    await killLeftovers('open62541/RefServer/build/RefServer$');
     await killLeftovers('opcjs/RefServer/dist/index\\.js');
     // Give the OS a moment to release the ports.
     await new Promise<void>((resolve) => setTimeout(resolve, 500));
 
     log('DEBUG', 'globalSetup', 'Starting RefServer...');
     serverProcess = await startServer('RefServer', 'dotnet', ['run'], serverDir, 'Server started.');
-
-    log('DEBUG', 'globalSetup', 'Starting open62541 RefServer...');
-    open62541ServerProcess = await startServer(
-        'open62541RefServer', path.join(open62541ServerDir, 'build', 'RefServer'), [], open62541ServerDir, 'Server started.',
-    );
 
     log('DEBUG', 'globalSetup', 'Starting opcjs RefServer...');
     opcjsServerProcess = await startServer(
@@ -165,17 +157,6 @@ export async function teardown(): Promise<void> {
         // terminated by killing the `dotnet run` process itself — clean it up too.
         await killLeftovers('uaNet/RefServer/bin/.*/RefServer$');
         log('DEBUG', 'globalSetup', 'RefServer stopped.');
-    }
-
-    if (open62541ServerProcess) {
-        log('DEBUG', 'globalSetup', 'Stopping open62541 RefServer...');
-        const proc = open62541ServerProcess;
-        open62541ServerProcess = null;
-        await new Promise<void>((resolve) => {
-            proc.on('exit', () => resolve());
-            proc.kill('SIGKILL');
-        });
-        log('DEBUG', 'globalSetup', 'open62541 RefServer stopped.');
     }
 
     if (opcjsServerProcess) {

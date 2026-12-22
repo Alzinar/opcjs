@@ -21,10 +21,17 @@ export const OBJECTS_FOLDER_CHILDREN = [
     'Temperature', 'Price', 'Mode',
 ];
 
-/** Present on uaNet and open62541 only: opcjs-server has no Call service yet. */
+/** Present on uaNet only: opcjs-server has no Call service yet. */
 export const METHODS_OBJECT = id('Methods');
 export const ADD_METHOD = id('Methods.Add');
 export const SLOW_METHOD = id('Methods.Slow');
+export const HASH_STRING_TO_MD5_METHOD = id('Methods.HashStringToMd5');
+export const MD5_HASH_TO_HEX_METHOD = id('Methods.Md5HashToHex');
+export const HEX_TO_BYTES_METHOD = id('Methods.HexToBytes');
+export const ECHO_BYTE_STRING_METHOD = id('Methods.EchoByteString');
+export const ECHO_LOCALIZED_TEXT_METHOD = id('Methods.EchoLocalizedText');
+export const ECHO_LOCALIZED_TEXT_ARRAY_METHOD = id('Methods.EchoLocalizedTextArray');
+export const SUM_DOUBLE_ARRAY_METHOD = id('Methods.SumDoubleArray');
 
 type Guid = string;
 const GUID_VALUES: [Guid, Guid] = ['72962b91-fa75-4ae6-8d28-b404dc7daf63', '1b4e28ba-2fa1-11d2-883f-b9a761bde3fb'];
@@ -62,7 +69,7 @@ export function project(value: unknown): unknown {
     if (value instanceof ExpandedNodeId) return value.nodeId.toString();
     if (value instanceof QualifiedName) return `${value.namespaceIndex}:${value.name}`;
     if (value instanceof LocalizedText) return `${value.locale ?? ''}|${value.text}`;
-    if (value instanceof XmlElement) return value.content;
+    if (value instanceof XmlElement) return value.toString();
     if (value instanceof DiagnosticInfo) return { symbolicId: value.symbolicId, additionalInfo: value.additionalInfo };
     if (value instanceof ExtensionObject) return project(value.data);
     if (value instanceof DataValue) return { value: project(value.value?.value), statusCode: value.statusCode };

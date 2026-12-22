@@ -30,8 +30,9 @@
     "prepare": "git config core.hooksPath .githooks",
     "build": "npx nx run-many -t build",
     "verify": "npx nx run-many -t verify",
-    "test": "npx nx run-many -t test:unit",
-    "test:ref": "bash ref/test.sh",
+    "test": "npm run test:unit && npm run test:int",
+    "test:unit": "npx nx run-many -t test:unit",
+    "test:int": "bash tst/test.sh",
     "graph": "npx nx graph",
     "generate:services": "node ./src/generators/runServicesGenerator.js"
   },

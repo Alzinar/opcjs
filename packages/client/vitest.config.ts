@@ -6,7 +6,6 @@ export default defineConfig({
         environment: 'node',
         fileParallelism: false,
         include: ['tests/**/*.test.ts'],
-        globalSetup: ['tests/globalSetup.ts'],
         // The RefServer uses a self-signed OPC UA application certificate.
         // NODE_TLS_REJECT_UNAUTHORIZED=0 disables chain verification so the
         // test workers can open wss:// connections to it without needing the

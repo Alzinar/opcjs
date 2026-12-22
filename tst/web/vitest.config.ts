@@ -3,14 +3,14 @@ import type { BrowserCommand } from 'vitest/node';
 import { playwright } from '@vitest/browser-playwright';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from '../RefClientNode/tests/serverControl.js';
+import { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from '../node/tests/serverControl.js';
 import { loadTlsClientCertificate } from './tlsClientCertificate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// The test specs are shared with RefClientNode; only the platform module differs.
-const sharedTestsDir = path.resolve(here, '../RefClientNode/tests');
+// The test specs are shared with ../node; only the platform module differs.
+const sharedTestsDir = path.resolve(here, '../node/tests');
 // Shared, gitignored location for every ref/ implementation's generated certificates.
-const tlsPkiBaseDir = path.resolve(here, '../../..', 'tmp', 'ref', 'opcjs', 'RefClientWeb', 'tls-pki');
+const tlsPkiBaseDir = path.resolve(here, '../..', 'tmp', 'tst', 'web', 'tls-pki');
 
 const tlsClientCertificate = await loadTlsClientCertificate(tlsPkiBaseDir);
 
@@ -31,7 +31,7 @@ export default defineConfig({
             { find: /^\.\/platform\.js$/, replacement: path.resolve(here, 'tests/platform.ts') },
         ],
         // The shared specs live outside this project; resolve their bare imports from here.
-        dedupe: ['vitest', 'opcjs-base', 'opcjs-client'],
+        dedupe: ['vitest', 'opcjs-base', 'opcjs-client', '@peculiar/x509', 'reflect-metadata'],
     },
     test: {
         dir: sharedTestsDir,

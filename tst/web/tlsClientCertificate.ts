@@ -17,8 +17,8 @@ export async function loadTlsClientCertificate(pkiBaseDir: string): Promise<{ ce
     const store = await createDefaultCertificateStore({ pkiBaseDir });
     if (!(await store.getOwn())) {
         await store.generateOwn({
-            applicationUri: 'urn:localhost:opcjs:RefClientWeb',
-            commonName: 'RefClientWeb',
+            applicationUri: 'urn:localhost:opcjs:tst-web',
+            commonName: 'tst-web',
             organization: 'opcjs',
             dnsNames: ['localhost'],
         });

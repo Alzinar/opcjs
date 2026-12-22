@@ -20,13 +20,13 @@ import {
   type ISecureChannel,
 } from 'opcjs-base'
 
-import { MonitoredItemService } from '../../src/services/monitoredItemService.js'
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import type { Subscription } from '../../src/subscription/subscription.js'
-import { SubscriptionService } from '../../src/services/subscriptionService.js'
-import { SubscriptionHandler } from '../../src/subscription/subscriptionHandler.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { MonitoredItemService } from '../src/services/monitoredItemService.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import type { Subscription } from '../src/subscription/subscription.js'
+import { SubscriptionService } from '../src/services/subscriptionService.js'
+import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 const good = 0
 

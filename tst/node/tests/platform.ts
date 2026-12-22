@@ -2,22 +2,33 @@
  * Node.js implementation of the platform-specific helpers used by the shared ref tests.
  *
  * The *.test.ts files and shared.ts in this folder are also executed in a headless
- * browser by ref/opcjs/RefClientWeb, whose vitest.config.ts aliases `./platform.js`
- * to ref/opcjs/RefClientWeb/tests/platform.ts. Both modules must export the same API.
+ * browser by tst/web, whose vitest.config.ts aliases `./platform.js`
+ * to tst/web/tests/platform.ts. Both modules must export the same API.
  */
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocket as WsWebSocket } from 'ws';
-import type { CreateDefaultCertificateStoreOptions } from 'opcjs-base';
+import { createDefaultCertificateStore, type CreateDefaultCertificateStoreOptions, type ICertificateStore } from 'opcjs-base';
 
 export { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from './serverControl.js';
 
 // Shared, easily-gitignored location for every ref/ implementation's generated/received
-// certificates (see /tmp/ in .gitignore). __dirname is tests/, one level deeper than
-// the repo-root-relative path expects, hence the extra '..'.
+// certificates (see /tmp/ in .gitignore).
 export const certificateStoreOptions: CreateDefaultCertificateStoreOptions = {
-    pkiBaseDir: path.resolve(__dirname, '../../../..', 'tmp', 'ref', 'opcjs', 'RefClientNode', 'pki'),
+    pkiBaseDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..', 'tmp', 'tst', 'node', 'pki'),
 };
+
+/** Creates an empty certificate store in a temporary directory; `dispose` deletes it. */
+export async function createTemporaryCertificateStore(): Promise<{ store: ICertificateStore; dispose: () => Promise<void> }> {
+    const pkiBaseDir = await mkdtemp(path.join(tmpdir(), 'opcjs-cert-store-'));
+    return {
+        store: await createDefaultCertificateStore({ pkiBaseDir }),
+        dispose: () => rm(pkiBaseDir, { recursive: true, force: true }),
+    };
+}
 
 export const referenceCredentials = {
     userName: process.env.OPCUA_REF_USERNAME,
@@ -43,5 +54,5 @@ export function downgradeWssToWs(): void {
         }
     }
 
-    (globalThis as unknown as { WebSocket: typeof WsWebSocket }).WebSocket = TestWebSocket;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = TestWebSocket;
 }

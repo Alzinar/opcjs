@@ -20,10 +20,10 @@ import {
   type ISecureChannel,
 } from 'opcjs-base'
 
-import { MethodService } from '../../src/services/methodService.js'
-import { MonitoredItemService } from '../../src/services/monitoredItemService.js'
-import { SubscriptionService } from '../../src/services/subscriptionService.js'
-import { SubscriptionHandler } from '../../src/subscription/subscriptionHandler.js'
+import { MethodService } from '../src/services/methodService.js'
+import { MonitoredItemService } from '../src/services/monitoredItemService.js'
+import { SubscriptionService } from '../src/services/subscriptionService.js'
+import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
 
 type ChannelSetup = {
   channel: ISecureChannel

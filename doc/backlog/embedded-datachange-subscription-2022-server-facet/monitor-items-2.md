@@ -8,7 +8,7 @@
 
 > Support at least 2 MonitoredItems per Subscription where the size of each MonitoredItem is at least equal to size of Double.
 
-The server imposes no hard cap on the number of Monitored Items per Subscription. The integration test `tests/integration/subscription.test.ts` verifies a Subscription can host at least one Monitored Item; the code path is identical for any N.
+The server imposes no hard cap on the number of Monitored Items per Subscription. The `publish` suite in `tst/node/tests/opcjs.test.ts` verifies a Subscription can host at least one Monitored Item; the code path is identical for any N.
 
 ## Specification References
 

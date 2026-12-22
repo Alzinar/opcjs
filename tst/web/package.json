@@ -1,18 +1,21 @@
 {
-  "name": "ref-client-web",
+  "name": "opcjs-tests-web",
   "version": "1.0.0",
   "private": true,
-  "description": "Runs the RefClientNode interop tests against the reference OPC UA servers inside a headless browser",
+  "description": "Runs the tst/node integration tests against the reference OPC UA servers inside a headless browser",
   "type": "module",
   "scripts": {
     "test": "vitest run",
     "test:dev": "vitest",
-    "install:browser": "playwright install chromium"
+    "install:browser": "playwright install chromium",
+    "tsc": "tsc"
   },
   "license": "MIT",
   "dependencies": {
-    "opcjs-base": "file:../../../packages/base",
-    "opcjs-client": "file:../../../packages/client"
+    "@peculiar/x509": "^2.1.0",
+    "opcjs-base": "file:../../packages/base",
+    "opcjs-client": "file:../../packages/client",
+    "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

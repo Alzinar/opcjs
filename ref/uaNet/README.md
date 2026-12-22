@@ -45,7 +45,7 @@ The server accepts anonymous sessions with security policy `None` or
 `Basic256Sha256` (Sign / SignAndEncrypt), on both endpoints.
 
 For opt-in username/password impersonation tests, set both `OPCUA_REF_USERNAME` and
-`OPCUA_REF_PASSWORD` before starting the server or running `RefClientNode` tests. The server then
+`OPCUA_REF_PASSWORD` before starting the server or running the `tst/node` tests. The server then
 advertises a `UserName` token policy using `SecurityPolicy#None` and retains anonymous access.
 This is test-only configuration; do not expose these endpoints on an untrusted network.
 
@@ -54,7 +54,7 @@ This is test-only configuration; do not expose these endpoints on an untrusted n
 An xUnit test project that uses the same NuGet packages as `RefServer`
 (`OPCFoundation.NetStandard.Opc.Ua.*` plus `UA.NETStandard.WebSocket`, with
 `Opc.Ua.Client` added) to run the same checks as
-[`ref/opcjs/RefClientNode/tests/opcjs.test.ts`](../opcjs/RefClientNode/tests/opcjs.test.ts)
+[`tst/node/tests/opcjs.test.ts`](../../tst/node/tests/opcjs.test.ts)
 — get endpoints, read `Integer`, subscribe to the changing `Integer`, detect a shutdown
 announcement — against [`ref/opcjs/RefServer`](../opcjs/README.md#refserver).
 

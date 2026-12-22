@@ -11,10 +11,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { NamespaceTable } from '../../src/namespaceTable.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { NamespaceTable } from '../src/namespaceTable.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 const BASE_NS = 'http://opcfoundation.org/UA/'
 const MY_NS = 'urn:my-server:model'

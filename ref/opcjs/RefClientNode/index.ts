@@ -18,11 +18,6 @@ export const endpointUrl = 'wss://localhost:62544/RefServer/';
 // RefServer namespace index for its custom "http://opcjs.dev/UA/RefServer/" namespace.
 export const integerNodeId = NodeId.newString(2, 'Integer');
 
-// ref/open62541/RefServer's wss:// endpoint (libwebsockets binds directly to a
-// numeric IP, "localhost" is rejected — see ref/open62541/RefServer/src/main.c).
-export const open62541EndpointUrl = 'wss://127.0.0.1:62546/RefServer';
-export const open62541IntegerNodeId = NodeId.newString(2, 'Integer');
-
 // ref/opcjs/RefServer's endpoint. opcjs-server only implements the WebSocket
 // transport without TLS (see packages/server/src/transport/webSocketListener.ts),
 // so this is really served over unencrypted ws://; downgradeWssToWs() in tests/platform.ts
@@ -58,10 +53,6 @@ async function createClientFor(endpoint: string): Promise<Client> {
 
 export async function createClient(): Promise<Client> {
   return createClientFor(endpointUrl);
-}
-
-export async function createOpen62541Client(): Promise<Client> {
-  return createClientFor(open62541EndpointUrl);
 }
 
 export async function createOpcjsClient(): Promise<Client> {

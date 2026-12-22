@@ -10,8 +10,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ISecureChannel } from 'opcjs-base'
 import { MessageSecurityModeEnum, NodeId, StatusCode } from 'opcjs-base'
 
-import { ServiceBase } from '../../src/services/serviceBase.js'
-import { SessionInvalidError } from '../../src/sessions/sessionInvalidError.js'
+import { ServiceBase } from '../src/services/serviceBase.js'
+import { SessionInvalidError } from '../src/sessions/sessionInvalidError.js'
 
 /** Minimal subclass that exposes the protected helper under test. */
 class TestService extends ServiceBase {

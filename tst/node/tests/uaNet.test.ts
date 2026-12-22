@@ -9,7 +9,8 @@
 
 import { describe, it } from 'vitest';
 import { Client } from 'opcjs-client';
-import { createClientFor, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber } from './shared.js';
+import { TimestampsToReturnEnum } from 'opcjs-base';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { referenceCredentials, sendControlCommandTcp, setServerStateTcp } from './platform.js';
 
 const endpointUrl = 'wss://localhost:62544/RefServer/';
@@ -56,6 +57,61 @@ describe('impersonate', () => {
     }
     await verifyImpersonate(await createClient(), refUserName, refPassword);
   });
+});
+
+describe('session', () => {
+  it('creates, activates and closes an anonymous session', async () => {
+    await verifySessionLifecycle(endpointUrl, control);
+  });
+
+  it('serves multiple independent sessions', async () => {
+    await verifyIndependentSessions(endpointUrl);
+  });
+});
+
+describe('attribute read', () => {
+  it('reads NamespaceArray', async () => {
+    await verifyReadNamespaceArray(endpointUrl);
+  });
+
+  it('reads ServerArray', async () => {
+    await verifyReadServerArray(endpointUrl);
+  });
+
+  it('returns BadNodeIdUnknown for an absent node', async () => {
+    await verifyReadUnknownNode(endpointUrl);
+  });
+
+  it('reads multiple nodes in a single request', async () => {
+    await verifyReadMultipleNodes(endpointUrl);
+  });
+
+  it.each([
+    ['Neither', TimestampsToReturnEnum.Neither],
+    ['Server', TimestampsToReturnEnum.Server],
+    ['Source', TimestampsToReturnEnum.Source],
+    ['Both', TimestampsToReturnEnum.Both],
+  ])('honours timestampsToReturn %s', async (_name, timestampsToReturn) => {
+    await verifyTimestampsToReturn(endpointUrl, timestampsToReturn);
+  });
+});
+
+describe('publish', () => {
+  it('delivers the initial value and changes of a monitored item', async () => {
+    await verifyPublishDataChanges(endpointUrl);
+  }, 20_000);
+
+  it('returns BadSubscriptionIdInvalid when monitoring on an unknown subscription', async () => {
+    await verifyMonitorUnknownSubscription(endpointUrl);
+  });
+
+  it('returns BadNoSubscription when publishing without a subscription', async () => {
+    await verifyPublishWithoutSubscription(endpointUrl);
+  });
+
+  it('delivers a keep-alive when no data changed', async () => {
+    await verifyKeepAlive(endpointUrl);
+  }, 20_000);
 });
 
 describe('write', () => {
@@ -115,4 +171,56 @@ describe('control channel', () => {
 
     await verifySessionTimeout(client, control);
   }, 40_000);
+});
+
+describe('browse', () => {
+  it('browses Root, Types recursively and a leaf variable on the uaNet RefServer', async () => {
+    await verifyBrowse(await createClient());
+  }, 30_000);
+});
+
+
+describe('callMethod', () => {
+  it('Add returns the sum of two Int32 arguments', async () => {
+    await verifyCallAdd(await createClient());
+  });
+
+  it('HashStringToMd5 returns MD5 hash of input string as ByteString', async () => {
+    await verifyHashStringToMd5(await createClient());
+  });
+
+  it('Md5HashToHex converts MD5 ByteString to lowercase hex string', async () => {
+    await verifyMd5HashToHex(await createClient());
+  });
+
+  it('HexToBytes converts hex string back to ByteString', async () => {
+    await verifyHexToBytes(await createClient());
+  });
+
+  it('round-trip: HashStringToMd5 -> Md5HashToHex -> HexToBytes reproduces original hash', async () => {
+    await verifyHashRoundTrip(await createClient());
+  });
+
+  it('EchoByteString round-trips a large payload (> 66000 bytes) correctly', async () => {
+    await verifyEchoLargeByteString(await createClient());
+  }, 30_000);
+
+  it('EchoLocalizedText round-trips a LocalizedText with locale and text', async () => {
+    await verifyEchoLocalizedText(await createClient());
+  });
+
+  it('SumDoubleArray sums an array of doubles passed as a single array argument', async () => {
+    await verifySumDoubleArray(await createClient());
+  });
+
+  it('EchoLocalizedTextArray round-trips an array of LocalizedText values', async () => {
+    await verifyEchoLocalizedTextArray(await createClient());
+  });
+});
+
+
+describe('subscribeEvent', () => {
+  it('receives ordered condition refresh events with default fields', async () => {
+    await verifyConditionRefreshEvents(await createClient());
+  }, 15_000);
 });

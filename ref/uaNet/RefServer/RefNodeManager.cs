@@ -7,7 +7,7 @@ namespace RefServer;
 /// <summary>
 /// Node manager that exposes the address space shared by all RefServers (see "Common address
 /// space" in ref/README.md) in the custom namespace <c>http://opcjs.dev/UA/RefServer/</c>.
-/// Expected values are verified by ref/opcjs/RefClientNode/tests/commonAddressSpace.ts.
+/// Expected values are verified by tst/node/tests/commonAddressSpace.ts.
 /// </summary>
 internal sealed class RefNodeManager : CustomNodeManager2
 {
@@ -201,7 +201,79 @@ internal sealed class RefNodeManager : CustomNodeManager2
             }
         };
 
+        AddMethods2(methods);
         AddToObjectsFolder(methods);
+    }
+
+    private static Argument Arg(string name, NodeId type, int rank = ValueRanks.Scalar) =>
+        new Argument { Name = name, DataType = type, ValueRank = rank };
+
+    private void AddMethods2(NodeState methods)
+    {
+        CreateMethod(methods, "HashStringToMd5", new[] { Arg("input", DataTypeIds.String) }, new[] { Arg("hash", DataTypeIds.ByteString) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            output[0] = System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes((string?)input[0] ?? string.Empty));
+            return ServiceResult.Good;
+        };
+
+        CreateMethod(methods, "Md5HashToHex", new[] { Arg("hash", DataTypeIds.ByteString) }, new[] { Arg("hex", DataTypeIds.String) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            output[0] = Convert.ToHexString((byte[]?)input[0] ?? Array.Empty<byte>()).ToLowerInvariant();
+            return ServiceResult.Good;
+        };
+
+        CreateMethod(methods, "HexToBytes", new[] { Arg("hex", DataTypeIds.String) }, new[] { Arg("bytes", DataTypeIds.ByteString) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            try
+            {
+                output[0] = Convert.FromHexString((string?)input[0] ?? string.Empty);
+                return ServiceResult.Good;
+            }
+            catch (FormatException)
+            {
+                return new ServiceResult(StatusCodes.BadInvalidArgument);
+            }
+        };
+
+        CreateMethod(methods, "EchoByteString", new[] { Arg("input", DataTypeIds.ByteString) }, new[] { Arg("output", DataTypeIds.ByteString) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            output[0] = input[0];
+            return ServiceResult.Good;
+        };
+
+        CreateMethod(methods, "EchoLocalizedText", new[] { Arg("input", DataTypeIds.LocalizedText) }, new[] { Arg("output", DataTypeIds.LocalizedText) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            output[0] = input[0];
+            return ServiceResult.Good;
+        };
+
+        CreateMethod(methods, "EchoLocalizedTextArray",
+            new[] { Arg("input", DataTypeIds.LocalizedText, ValueRanks.OneDimension) },
+            new[] { Arg("output", DataTypeIds.LocalizedText, ValueRanks.OneDimension) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            output[0] = input[0];
+            return ServiceResult.Good;
+        };
+
+        CreateMethod(methods, "SumDoubleArray",
+            new[] { Arg("values", DataTypeIds.Double, ValueRanks.OneDimension) },
+            new[] { Arg("sum", DataTypeIds.Double) })
+            .OnCallMethod = (_, _, input, output) =>
+        {
+            double sum = 0;
+            foreach (double v in (double[]?)input[0] ?? Array.Empty<double>())
+            {
+                sum += v;
+            }
+            output[0] = sum;
+            return ServiceResult.Good;
+        };
     }
 
     private MethodState CreateMethod(NodeState parent, string name, Argument[] inputs, Argument[] outputs)

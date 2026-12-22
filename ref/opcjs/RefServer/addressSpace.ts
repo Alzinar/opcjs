@@ -3,7 +3,7 @@
  *
  * Everything lives in the custom namespace `http://opcjs.dev/UA/RefServer/` (ns=2) with string
  * NodeIds, except where a numeric/GUID/opaque identifier is the point of the node. Expected
- * values are verified by ref/opcjs/RefClientNode/tests/commonAddressSpace.ts.
+ * values are verified by tst/node/tests/commonAddressSpace.ts.
  *
  * The `Methods` object (Add/Slow) is intentionally absent: opcjs-server has no Call service yet.
  */

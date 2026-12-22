@@ -18,10 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ServerStateEnum } from 'opcjs-base'
 
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { SubscriptionHandler } from '../../src/subscription/subscriptionHandler.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 // ---------------------------------------------------------------------------
 // Constants

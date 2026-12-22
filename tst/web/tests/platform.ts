@@ -1,11 +1,11 @@
 /**
  * Browser implementation of the platform-specific helpers used by the shared ref tests
- * in ref/opcjs/RefClientNode/tests. Swapped in for RefClientNode's `./platform.js` via
+ * in tst/node/tests. Swapped in for that folder's `./platform.js` via
  * the alias in ../vitest.config.ts; must export the same API.
  */
 
 import { commands } from 'vitest/browser';
-import type { CreateDefaultCertificateStoreOptions } from 'opcjs-base';
+import { createDefaultCertificateStore, type CreateDefaultCertificateStoreOptions, type ICertificateStore } from 'opcjs-base';
 
 export type ServerState = 'Running' | 'Shutdown';
 
@@ -20,8 +20,22 @@ declare module 'vitest/browser' {
 
 // The browser store lives in IndexedDB; a fresh Playwright context starts with an empty one.
 export const certificateStoreOptions: CreateDefaultCertificateStoreOptions = {
-    databaseName: 'RefClientWeb-pki',
+    databaseName: 'tst-web-pki',
 };
+
+let temporaryStoreCount = 0;
+
+/**
+ * Creates an empty certificate store in its own IndexedDB database. The store never closes its
+ * connection, which would block deleting the database; it vanishes with the browser context.
+ */
+export async function createTemporaryCertificateStore(): Promise<{ store: ICertificateStore; dispose: () => Promise<void> }> {
+    const databaseName = `tst-web-temporary-pki-${temporaryStoreCount++}`;
+    return {
+        store: await createDefaultCertificateStore({ databaseName }),
+        dispose: async () => { /* nothing to clean up, see above */ },
+    };
+}
 
 export const referenceCredentials = {
     userName: undefined,

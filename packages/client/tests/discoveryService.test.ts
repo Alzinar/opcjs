@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { EndpointDescription, GetEndpointsRequest, GetEndpointsResponse, StatusCode } from 'opcjs-base'
 
-import { DiscoveryService } from '../../src/services/discoveryService.js'
+import { DiscoveryService } from '../src/services/discoveryService.js'
 
 function makeChannel(endpoints: EndpointDescription[]) {
   const response = new GetEndpointsResponse()

@@ -7,9 +7,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { EndpointDescription, GetEndpointsResponse, StatusCode } from 'opcjs-base'
 
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 function makeClient(): Client {
   const config = ConfigurationClient.getSimple('discovery-test', 'test')

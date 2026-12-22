@@ -1,20 +1,19 @@
 /**
- * Minimal OPC UA test client for Node.js integration tests.
+ * Minimal OPC UA protocol client for the ref tests.
  *
- * Uses the `ws` npm package (unencrypted `ws://`) to connect to the opcjs-server
- * running in the same process.  Bypasses the browser-only `WebSocketFascade`
- * (which always upgrades to `wss://`) so tests can run without TLS.
+ * Gives tests direct access to service requests and responses that the public `opcjs-client` API
+ * hides (e.g. `timestampsToReturn`, or individual Publish requests and acknowledgements).
+ * Uses the same transport as `opcjs-client` (`WebSocketFascade` on the global `WebSocket`), so it
+ * works against every RefServer, in Node.js and in the browser.
  *
- * Pipeline (mirrors the browser client but uses ws instead of WebSocketFascade):
- *   ws.WebSocket → NodeWebSocketAdapter
+ * Pipeline:
+ *   WebSocketFascade
  *     → WebSocketReadableStream / WebSocketWritableStream
  *     → TcpMessageDecoupler → TcpConnectionHandler (Hello/Ack)
  *     → SecureChannel decode/encode stack
  *     → SecureChannelFacade (issueServiceRequest)
  */
 
-import WebSocket from 'ws'
-import type { WebSocket as WsWebSocket } from 'ws'
 import {
   AnonymousIdentityToken,
   ActivateSessionRequest,
@@ -61,6 +60,8 @@ import {
   TcpConnectionHandler,
   TcpMessageDecoupler,
   TcpMessageInjector,
+  UserTokenTypeEnum,
+  WebSocketFascade,
   WebSocketReadableStream,
   WebSocketWritableStream,
   registerBinaryDecoders,
@@ -69,8 +70,6 @@ import {
   ApplicationDescription,
   ApplicationTypeEnum,
 } from 'opcjs-base'
-
-import { NodeWebSocketAdapter } from '../../src/transport/nodeWebSocketAdapter.js'
 
 // ── codec registration ────────────────────────────────────────────────────────
 
@@ -101,11 +100,11 @@ function makeRequestHeader(authToken?: NodeId): RequestHeader {
   return h
 }
 
-// ── NodeClient ────────────────────────────────────────────────────────────────
+// ── RawClient ────────────────────────────────────────────────────────────────
 
-export class NodeClient {
+export class RawClient {
   private sc?: SecureChannelFacade
-  private ws?: WsWebSocket
+  private ws?: WebSocketFascade
   private authToken?: NodeId
 
   /**
@@ -113,22 +112,14 @@ export class NodeClient {
    * opens a SecureChannel, then creates and activates an anonymous session.
    */
   async connect(endpointUrl: string): Promise<void> {
-    // opc.wss://host:port/path → ws://host:port/path (no TLS in tests)
-    const wsUrl = endpointUrl.replace(/^opc\.wss?:\/\//, 'ws://')
     const { encoder, decoder } = makeCodecs()
 
     // ── 1. WebSocket transport ─────────────────────────────────────────────
-    const rawWs = new WebSocket(wsUrl, 'opcua+uacp') as unknown as WsWebSocket
-    this.ws = rawWs
-
-    await new Promise<void>((resolve, reject) => {
-      rawWs.on('open', resolve)
-      rawWs.on('error', (err: Error) => reject(err))
-    })
-
-    const adapter = new NodeWebSocketAdapter(rawWs)
-    const readable = new WebSocketReadableStream(adapter, 1000)
-    const writable = new WebSocketWritableStream(adapter)
+    const ws = new WebSocketFascade({ endpoint: endpointUrl })
+    this.ws = ws
+    const readable = new WebSocketReadableStream(ws, 1000)
+    const writable = new WebSocketWritableStream(ws)
+    await ws.connect()
 
     // ── 2. SecureChannel pipeline ─────────────────────────────────────────
     const scContext = new SecureChannelContext(endpointUrl)
@@ -202,7 +193,10 @@ export class NodeClient {
     this.authToken = createResp.authenticationToken as NodeId
 
     const anonToken = new AnonymousIdentityToken()
-    anonToken.policyId = 'anonymous'
+    // The policyId is chosen by the server, so take it from the endpoints it advertises.
+    anonToken.policyId = createResp.serverEndpoints
+      .flatMap(endpoint => endpoint.userIdentityTokens ?? [])
+      .find(policy => policy.tokenType === UserTokenTypeEnum.Anonymous)?.policyId ?? 'anonymous'
 
     // For SecurityPolicy None, clientSignature and userTokenSignature are empty (no crypto).
     const emptySignature = new SignatureData()

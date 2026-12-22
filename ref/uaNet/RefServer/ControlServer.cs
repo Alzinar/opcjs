@@ -6,7 +6,7 @@ namespace RefServer;
 
 /// <summary>
 /// Minimal, localhost-only, raw-TCP control listener used exclusively by the ref test suite
-/// (ref/opcjs/RefClientNode/tests/uaNet.test.ts). Not part of the OPC UA protocol: a client
+/// (tst/node/tests/uaNet.test.ts). Not part of the OPC UA protocol: a client
 /// connects, sends a single line (<c>"Shutdown &lt;estimatedReturnTimeEpochMs&gt;"</c>, <c>"Running"</c>,
 /// <c>"DropConnections"</c>, <c>"CloseSessions"</c>, <c>"SessionCount"</c>, <c>"AddNamespace &lt;uri&gt;"</c>,
 /// <c>"SetMaxSessions &lt;n&gt;"</c> or <c>"SetMaxSessionTimeout &lt;ms&gt;"</c>),
@@ -14,7 +14,7 @@ namespace RefServer;
 /// <c>"ERROR ..."</c>. The shutdown commands simulate a server shutdown announcement for the Session
 /// Client Detect Shutdown conformance unit.
 ///
-/// Unlike the (purely cosmetic) opcjs/open62541 RefServer simulations, the real SDK's
+/// Unlike the (purely cosmetic) opcjs RefServer simulation, the real SDK's
 /// <see cref="RefServerHost.SimulateShutdown"/> makes the server genuinely reject every
 /// in-flight service request with Bad_ServerHalted (OPC UA Part 4, §5.13.5) — matching real
 /// spec-conformant behaviour. So that the ref test can still observe a successful reconnect

@@ -1,31 +1,49 @@
 /**
- * Integration test: round-trips certificate management through
- * `FileSystemCertificateStore` end-to-end (real filesystem, real WebCrypto —
- * no mocking), covering the Security Admin – Certificate Management
- * conformance unit (OPC 10000-6 §6.2).
+ * Integration test: round-trips certificate management through the platform's default
+ * `ICertificateStore` end-to-end (no mocking), covering the Security Admin – Certificate
+ * Management conformance unit (OPC 10000-6 §6.2). Real filesystem and WebCrypto in Node.js,
+ * real IndexedDB and WebCrypto in the browser (tst/web).
+ *
+ * Needs no RefServer.
  */
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ICertificateStore } from 'opcjs-base'
 
-import { FileSystemCertificateStore } from '../../src/certificates/fileSystemCertificateStore.js'
-import { generateSelfSignedCertificate, getThumbprintHex, parseCertificate } from '../../src/certificates/certificateCrypto.js'
+import 'reflect-metadata' // required by @peculiar/x509
+import { X509Certificate } from '@peculiar/x509'
+import { createTemporaryCertificateStore } from './platform.js'
 
-let baseDir: string
-let store: FileSystemCertificateStore
+let store: ICertificateStore
+let dispose: () => Promise<void>
 
 beforeEach(async () => {
-  baseDir = await mkdtemp(join(tmpdir(), 'opcjs-cert-store-'))
-  store = new FileSystemCertificateStore(baseDir)
+  ({ store, dispose } = await createTemporaryCertificateStore())
 })
 
 afterEach(async () => {
-  await rm(baseDir, { recursive: true, force: true })
+  await dispose()
 })
 
-describe('FileSystemCertificateStore', () => {
+/** Creates a self-signed certificate of some other application, using a store of its own. */
+async function createPeerCertificate(applicationUri: string, commonName: string): Promise<Uint8Array> {
+  const peer = await createTemporaryCertificateStore()
+  try {
+    await peer.store.generateOwn({ applicationUri, commonName })
+    return (await peer.store.getOwn())!.certificate
+  } finally {
+    await peer.dispose()
+  }
+}
+
+const parseCertificate = (der: Uint8Array): X509Certificate => new X509Certificate(new Uint8Array(der))
+
+/** SHA-1 thumbprint as lowercase hex, as expected by `removeTrusted()`. */
+async function thumbprintOf(der: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-1', new Uint8Array(der))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+describe('certificate store', () => {
   it('generateOwn() then getOwn() returns a certificate and a non-null private key', async () => {
     await store.generateOwn({ applicationUri: 'urn:test:client', commonName: 'Test Client' })
 
@@ -38,23 +56,17 @@ describe('FileSystemCertificateStore', () => {
   })
 
   it('addTrusted() then listTrusted() contains the added certificate', async () => {
-    const { certificateDer: caCert } = await generateSelfSignedCertificate({
-      applicationUri: 'urn:test:ca',
-      commonName: 'Test CA',
-    })
+    const caCert = await createPeerCertificate('urn:test:ca', 'Test CA')
 
     await store.addTrusted(caCert)
     const trusted = await store.listTrusted()
 
     expect(trusted).toHaveLength(1)
-    expect(Buffer.from(trusted[0])).toEqual(Buffer.from(caCert))
+    expect(new Uint8Array(trusted[0])).toEqual(new Uint8Array(caCert))
   })
 
   it('validate() returns "trusted" for a certificate added directly to the trust list', async () => {
-    const { certificateDer: peerCert } = await generateSelfSignedCertificate({
-      applicationUri: 'urn:test:peer',
-      commonName: 'Test Peer',
-    })
+    const peerCert = await createPeerCertificate('urn:test:peer', 'Test Peer')
 
     await store.addTrusted(peerCert)
     const result = await store.validate(peerCert, 'urn:test:peer')
@@ -63,10 +75,7 @@ describe('FileSystemCertificateStore', () => {
   })
 
   it('validate() returns "rejected" for a certificate that is not in the trust list', async () => {
-    const { certificateDer: strangerCert } = await generateSelfSignedCertificate({
-      applicationUri: 'urn:test:stranger',
-      commonName: 'Stranger',
-    })
+    const strangerCert = await createPeerCertificate('urn:test:stranger', 'Stranger')
 
     const result = await store.validate(strangerCert, 'urn:test:stranger')
 
@@ -75,28 +84,22 @@ describe('FileSystemCertificateStore', () => {
   })
 
   it('reject() moves a certificate into the rejected store and listRejected() reflects it', async () => {
-    const { certificateDer: strangerCert } = await generateSelfSignedCertificate({
-      applicationUri: 'urn:test:stranger',
-      commonName: 'Stranger',
-    })
+    const strangerCert = await createPeerCertificate('urn:test:stranger', 'Stranger')
 
     await store.reject(strangerCert)
     const rejected = await store.listRejected()
 
     expect(rejected).toHaveLength(1)
-    expect(Buffer.from(rejected[0])).toEqual(Buffer.from(strangerCert))
+    expect(new Uint8Array(rejected[0])).toEqual(new Uint8Array(strangerCert))
   })
 
   it('removeTrusted() removes a previously-trusted certificate, after which validate() rejects it', async () => {
-    const { certificateDer: peerCert } = await generateSelfSignedCertificate({
-      applicationUri: 'urn:test:peer',
-      commonName: 'Test Peer',
-    })
+    const peerCert = await createPeerCertificate('urn:test:peer', 'Test Peer')
 
     await store.addTrusted(peerCert)
     expect((await store.validate(peerCert, 'urn:test:peer')).status).toBe('trusted')
 
-    const thumbprint = await getThumbprintHex(parseCertificate(peerCert))
+    const thumbprint = await thumbprintOf(peerCert)
     await store.removeTrusted(thumbprint)
 
     const result = await store.validate(peerCert, 'urn:test:peer')
@@ -111,7 +114,7 @@ describe('FileSystemCertificateStore', () => {
     const after = await store.getOwn()
 
     expect(after).not.toBeNull()
-    expect(Buffer.from(after!.certificate)).not.toEqual(Buffer.from(before!.certificate))
+    expect(new Uint8Array(after!.certificate)).not.toEqual(new Uint8Array(before!.certificate))
 
     const beforeCert = parseCertificate(before!.certificate)
     const afterCert = parseCertificate(after!.certificate)

@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { NodeId } from 'opcjs-base'
 
-import { SubscriptionHandler } from '../../src/subscription/subscriptionHandler.js'
+import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
 
 type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void }
 function deferred<T>(): Deferred<T> {

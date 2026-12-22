@@ -1,0 +1,26 @@
+{
+  "name": "opcjs-tests-node",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Integration tests of the opcjs stack against the reference OPC UA servers",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:dev": "vitest",
+    "tsc": "tsc"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@peculiar/x509": "^2.1.0",
+    "opcjs-base": "file:../../packages/base",
+    "opcjs-client": "file:../../packages/client",
+    "ws": "^8.18.0",
+    "reflect-metadata": "^0.2.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.11"
+  }
+}

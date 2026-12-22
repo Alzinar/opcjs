@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest'
 
 import { ExpandedNodeId, LocalizedText, NodeClassEnum, NodeId, QualifiedName } from 'opcjs-base'
 
-import { BrowseNodeResult } from '../../src/browseNodeResult.js'
-import { isRemoteNode, resolveLocalNodeId, RemoteNodeError } from '../../src/remoteNode.js'
+import { BrowseNodeResult } from '../src/browseNodeResult.js'
+import { isRemoteNode, resolveLocalNodeId, RemoteNodeError } from '../src/remoteNode.js'
 
 function makeBrowseResult(nodeId: ExpandedNodeId, typeDefinition = new ExpandedNodeId(NodeId.newNumeric(0, 0))): BrowseNodeResult {
   return new BrowseNodeResult(

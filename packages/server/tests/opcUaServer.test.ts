@@ -24,4 +24,12 @@ describe('OpcUaServer', () => {
     const server = new OpcUaServer({ productName: 'MyServer', company: 'myco' })
     expect(server.applicationUri).toBe('urn:myco:MyServer')
   })
+
+  it('reports isRunning only between start() and stop()', async () => {
+    const server = new OpcUaServer({ productName: 'TestServer', company: 'test', port: 0 })
+    await server.start()
+    expect(server.isRunning).toBe(true)
+    await server.stop()
+    expect(server.isRunning).toBe(false)
+  })
 })

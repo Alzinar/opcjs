@@ -3,9 +3,7 @@
 # Steps:
 #   1. Install dependencies.
 #   2. Run "verify" (lint + type-check + build + unit tests) across all packages via Nx.
-#      Nx respects inter-package build order and caches results automatically.
-#      Unit tests run with OPCUA_EXTERNAL_SERVER=1 (embedded in each package's test script)
-#      so no live OPC UA server is needed in CI.
+#      Unit tests need no live OPC UA server.
 #
 # Versions in package.json are always 0.0.0 in git.
 # To publish a release, trigger the Release workflow manually.

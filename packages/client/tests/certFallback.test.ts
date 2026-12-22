@@ -30,11 +30,11 @@ import {
   UserTokenTypeEnum,
 } from 'opcjs-base'
 
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { CertificateRequiredError, CERTIFICATE_REQUIRED_STATUS_CODES } from '../../src/sessions/certificateRequiredError.js'
-import { SessionHandler } from '../../src/sessions/sessionHandler.js'
-import { UserIdentity } from '../../src/userIdentity.js'
-import { SECURITY_POLICY_NONE_URI } from '../../src/securityConfiguration.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { CertificateRequiredError, CERTIFICATE_REQUIRED_STATUS_CODES } from '../src/sessions/certificateRequiredError.js'
+import { SessionHandler } from '../src/sessions/sessionHandler.js'
+import { UserIdentity } from '../src/userIdentity.js'
+import { SECURITY_POLICY_NONE_URI } from '../src/securityConfiguration.js'
 
 // ---------------------------------------------------------------------------
 // Helpers

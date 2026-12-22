@@ -1,8 +1,13 @@
 import { expect, vi } from 'vitest';
 import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
-import { createDefaultCertificateStore, NodeId, StatusCode, Variant, uaInt64 } from 'opcjs-base';
+import { createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
-import { verifyCommonAddressSpace } from './commonAddressSpace.js';
+import {
+    ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
+    HASH_STRING_TO_MD5_METHOD, HEX_TO_BYTES_METHOD, MD5_HASH_TO_HEX_METHOD, METHODS_OBJECT,
+    SUM_DOUBLE_ARRAY_METHOD, verifyCommonAddressSpace,
+} from './commonAddressSpace.js';
+import { RawClient } from './rawClient.js';
 
 export async function createClientFor(endpoint: string, configure?: (configuration: ConfigurationClient) => void): Promise<Client> {
     const configuration = ConfigurationClient.getSimple('RefClient', 'opcjs');
@@ -163,7 +168,7 @@ export async function verifyGetEndpoints(client: Client, endpointUrl: string): P
 
 /**
  * Session Client Detect Shutdown conformance unit (OPC UA Part 5, §12.6; Part 4, §5.13.5),
- * shared across all three RefServers: connects `client`, triggers a shutdown announcement via
+ * shared across both RefServers: connects `client`, triggers a shutdown announcement via
  * `setServerState` (each RefServer exposes its own test-only, non-OPC-UA control channel — see
  * the per-server test files), and asserts the real client, over the wire, fires
  * `onServerShutdown` and can read again once reconnected.
@@ -363,4 +368,472 @@ function buildOpenSecureChannelMessage(): Uint8Array {
     u32(3_600_000); // RequestedLifetime
     view.setUint32(4, offset, true);
     return message.subarray(0, offset);
+}
+
+
+/** Connects `client` and asserts browsing the Root folder, a recursive browse and a leaf variable work. */
+export async function verifyBrowse(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        // Root (i=84) has Objects (i=85), Types (i=86) and Views (i=87).
+        const rootChildren = await client.browse(NodeId.newNumeric(0, 84));
+        expect(rootChildren.length).toBeGreaterThanOrEqual(3);
+        const displayNames = rootChildren.map(r => r.displayName.text);
+        expect(displayNames).toContain('Objects');
+        expect(displayNames).toContain('Types');
+        expect(displayNames).toContain('Views');
+
+        // A recursive browse returns many more nodes than the direct children.
+        const recursive = await client.browse(NodeId.newNumeric(0, 86), true);
+        expect(recursive.length).toBeGreaterThan(10);
+
+        // A variable may have children (e.g. properties) but browsing it must not fail.
+        const leaf = await client.browse(NodeId.newString(2, 'Scalar_Double'));
+        expect(Array.isArray(leaf)).toBe(true);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** MD5("hello") */
+const HELLO_MD5_BYTES = new Uint8Array([93, 65, 64, 42, 188, 75, 42, 118, 185, 113, 157, 145, 16, 23, 197, 146]);
+const HELLO_MD5_HEX = '5d41402abc4b2a76b9719d911017c592';
+
+/** Calls `Methods.Add` with two Int32 arguments. */
+export async function verifyCallAdd(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const result = await client.callMethod(METHODS_OBJECT, ADD_METHOD, [uaInt32(1), uaInt32(2)]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBe(3);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Calls `HashStringToMd5("hello")` and expects the MD5 digest as ByteString. */
+export async function verifyHashStringToMd5(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const result = await client.callMethod(METHODS_OBJECT, HASH_STRING_TO_MD5_METHOD, ['hello']);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBeInstanceOf(Uint8Array);
+        expect(result.values[0]).toEqual(HELLO_MD5_BYTES);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Calls `Md5HashToHex` and expects a lowercase hex string. */
+export async function verifyMd5HashToHex(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const result = await client.callMethod(METHODS_OBJECT, MD5_HASH_TO_HEX_METHOD, [HELLO_MD5_BYTES]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBe(HELLO_MD5_HEX);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Calls `HexToBytes` and expects the decoded ByteString. */
+export async function verifyHexToBytes(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const result = await client.callMethod(METHODS_OBJECT, HEX_TO_BYTES_METHOD, [HELLO_MD5_HEX]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBeInstanceOf(Uint8Array);
+        expect(result.values[0]).toEqual(HELLO_MD5_BYTES);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Chains HashStringToMd5, Md5HashToHex and HexToBytes and expects the original digest back. */
+export async function verifyHashRoundTrip(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const hashResult = await client.callMethod(METHODS_OBJECT, HASH_STRING_TO_MD5_METHOD, ['hello']);
+        expect(hashResult.statusCode).toBe(StatusCode.Good);
+        const md5Bytes = hashResult.values[0] as Uint8Array;
+
+        const hexResult = await client.callMethod(METHODS_OBJECT, MD5_HASH_TO_HEX_METHOD, [md5Bytes]);
+        expect(hexResult.statusCode).toBe(StatusCode.Good);
+        const hexString = hexResult.values[0] as string;
+        expect(hexString).toBe(HELLO_MD5_HEX);
+
+        const backResult = await client.callMethod(METHODS_OBJECT, HEX_TO_BYTES_METHOD, [hexString]);
+        expect(backResult.statusCode).toBe(StatusCode.Good);
+        expect(backResult.values[0]).toEqual(md5Bytes);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/**
+ * Echoes a 70 000-byte ByteString. A payload this size forces the secure channel to split the
+ * message into multiple MSG chunks, covering chunking on the write path and reassembly on the read path.
+ */
+export async function verifyEchoLargeByteString(client: Client): Promise<void> {
+    const size = 70_000;
+    try {
+        await client.connect();
+
+        const payload = new Uint8Array(size);
+        for (let i = 0; i < size; i++) {
+            payload[i] = i & 0xff;
+        }
+
+        const result = await client.callMethod(METHODS_OBJECT, ECHO_BYTE_STRING_METHOD, [payload]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBeInstanceOf(Uint8Array);
+        expect((result.values[0] as Uint8Array).byteLength).toBe(size);
+        expect(result.values[0]).toEqual(payload);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Echoes a LocalizedText including its locale. */
+export async function verifyEchoLocalizedText(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const result = await client.callMethod(
+            METHODS_OBJECT, ECHO_LOCALIZED_TEXT_METHOD, [new LocalizedText('en-US', 'Hello World')]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBeInstanceOf(LocalizedText);
+        const output = result.values[0] as LocalizedText;
+        expect(output.locale).toBe('en-US');
+        expect(output.text).toBe('Hello World');
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Sums a Double array passed as a single array argument. */
+export async function verifySumDoubleArray(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const result = await client.callMethod(
+            METHODS_OBJECT, SUM_DOUBLE_ARRAY_METHOD, [[uaDouble(1.5), uaDouble(2.5), uaDouble(3.0)]]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        expect(result.values[0]).toBeCloseTo(7.0);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** Echoes a LocalizedText array. */
+export async function verifyEchoLocalizedTextArray(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const inputs = [new LocalizedText('en-US', 'Hello'), new LocalizedText('de-DE', 'Hallo')];
+        const result = await client.callMethod(METHODS_OBJECT, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, [inputs]);
+
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.values.length).toBe(1);
+        const output = result.values[0] as LocalizedText[];
+        expect(output).toHaveLength(2);
+        expect(output[0].locale).toBe('en-US');
+        expect(output[0].text).toBe('Hello');
+        expect(output[1].locale).toBe('de-DE');
+        expect(output[1].text).toBe('Hallo');
+    } finally {
+        await client.disconnect();
+    }
+}
+
+const SERVER_OBJECT_NOTIFIER = NodeId.newNumeric(0, 2253);
+const REFRESH_START_TYPE_ID = 2787;
+const REFRESH_END_TYPE_ID = 2788;
+const EVENT_TIMEOUT_MS = 10_000;
+
+type EventNotification = { id: NodeId; eventFields: Variant[] };
+
+function eventTypeIdentifier(event: EventNotification): unknown {
+    const typeId = event.eventFields[1]?.value;
+    return typeId instanceof NodeId && typeId.namespace === 0 ? typeId.identifier : undefined;
+}
+
+/** Collects events until a RefreshStart..RefreshEnd sequence arrived; resolves with what was received on timeout. */
+function waitForRefreshEvents(): { callback: (batch: EventNotification[]) => void; result: Promise<EventNotification[]> } {
+    const events: EventNotification[] = [];
+    let resolveEvents: (events: EventNotification[]) => void = () => undefined;
+    const result = new Promise<EventNotification[]>((resolve) => {
+        resolveEvents = resolve;
+    });
+
+    const timeout = setTimeout(() => resolveEvents([]), EVENT_TIMEOUT_MS);
+    const callback = (batch: EventNotification[]): void => {
+        events.push(...batch);
+        const typeIds = events.map(eventTypeIdentifier);
+        const startIndex = typeIds.indexOf(REFRESH_START_TYPE_ID);
+        const endIndex = typeIds.indexOf(REFRESH_END_TYPE_ID);
+        if (startIndex >= 0 && endIndex > startIndex) {
+            clearTimeout(timeout);
+            resolveEvents(events.slice(startIndex, endIndex + 1));
+        }
+    };
+
+    return { callback, result };
+}
+
+/** Subscribes to events on the Server object, requests a ConditionRefresh and asserts the ordered refresh events and default fields. */
+export async function verifyConditionRefreshEvents(client: Client): Promise<void> {
+    try {
+        await client.connect();
+
+        const received = waitForRefreshEvents();
+        const subscription = await client.subscribeEvent([SERVER_OBJECT_NOTIFIER], received.callback, {
+            requestedPublishingInterval: 100,
+        });
+
+        try {
+            expect(subscription.subscriptionId).toEqual(expect.any(Number));
+            expect(subscription.subscriptionId).toBeGreaterThan(0);
+
+            await subscription.conditionRefresh();
+            const events = await received.result;
+
+            expect(events.length, 'condition refresh did not complete within the event timeout').toBeGreaterThan(0);
+            const refreshEvents = events.filter((event) =>
+                [REFRESH_START_TYPE_ID, REFRESH_END_TYPE_ID].includes(eventTypeIdentifier(event) as number));
+            expect(refreshEvents.map(eventTypeIdentifier)).toEqual([REFRESH_START_TYPE_ID, REFRESH_END_TYPE_ID]);
+
+            for (const event of events) {
+                expect(event.id).toEqual(SERVER_OBJECT_NOTIFIER);
+                expect(event.eventFields).toHaveLength(8);
+                expect(event.eventFields.every((field) => field instanceof Variant)).toBe(true);
+                expect(event.eventFields.map((field) => field.type)).toEqual([15, 17, 17, 12, 13, 13, 21, 5]);
+                expect(event.eventFields[0].value).toBeInstanceOf(Uint8Array);
+                expect(event.eventFields[2].value).toBeInstanceOf(NodeId);
+                expect(event.eventFields[3].value).toEqual(expect.stringMatching(/.+/));
+                expect(event.eventFields[4].value).toBeInstanceOf(Date);
+                expect(event.eventFields[5].value).toBeInstanceOf(Date);
+                expect(event.eventFields[6].value).toHaveProperty('text', expect.any(String));
+                expect(event.eventFields[7].value).toEqual(expect.any(Number));
+            }
+        } finally {
+            await subscription.delete();
+        }
+    } finally {
+        await client.disconnect();
+    }
+}
+
+const INTEGER = NodeId.newString(2, 'Integer');
+const UNKNOWN_NODE = NodeId.newString(2, 'DoesNotExist');
+const SERVER_ARRAY = NodeId.newNumeric(0, 2254);
+const NAMESPACE_ARRAY = NodeId.newNumeric(0, 2255);
+
+/** Runs `action` with a connected {@link RawClient} and disconnects it afterwards. */
+async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
+    const client = new RawClient();
+    try {
+        await client.connect(endpointUrl);
+        await action(client);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/**
+ * Returns the service result of a request. A failed service may be answered with a ServiceFault
+ * (uaNet; `issueServiceRequest` rejects) or with the regular response type (opcjs-server).
+ */
+async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResult?: number } }>): Promise<number | undefined> {
+    try {
+        return (await request).responseHeader?.serviceResult;
+    } catch (error) {
+        const serviceResult = /"serviceResult":(\d+)/.exec((error as Error).message)?.[1];
+        if (serviceResult === undefined) throw error;
+        return Number(serviceResult);
+    }
+}
+
+/** Creates, activates and closes an anonymous session, checking the server's session count via `control`. */
+export async function verifySessionLifecycle(endpointUrl: string, control: ControlCommand): Promise<void> {
+    const sessionsBefore = Number(await control('SessionCount'));
+
+    await withRawClient(endpointUrl, async () => {
+        expect(Number(await control('SessionCount'))).toBe(sessionsBefore + 1);
+    });
+
+    expect(Number(await control('SessionCount'))).toBe(sessionsBefore);
+}
+
+/** Opens two sessions and reads from both concurrently. */
+export async function verifyIndependentSessions(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (first) => {
+        await withRawClient(endpointUrl, async (second) => {
+            const [firstResults, secondResults] = await Promise.all([
+                first.read([NAMESPACE_ARRAY]),
+                second.read([NAMESPACE_ARRAY]),
+            ]);
+            expect(firstResults[0].statusCode).toBe(StatusCode.Good);
+            expect(secondResults[0].statusCode).toBe(StatusCode.Good);
+        });
+    });
+}
+
+/** Reads `Server/NamespaceArray`, which must contain the OPC UA namespace. */
+export async function verifyReadNamespaceArray(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const results = await client.read([NAMESPACE_ARRAY]);
+        expect(results).toHaveLength(1);
+        expect(results[0].statusCode).toBe(StatusCode.Good);
+        expect(results[0].value?.value).toContain('http://opcfoundation.org/UA/');
+    });
+}
+
+/** Reads `Server/ServerArray`, which must not be empty. */
+export async function verifyReadServerArray(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const results = await client.read([SERVER_ARRAY]);
+        expect(results).toHaveLength(1);
+        expect(results[0].statusCode).toBe(StatusCode.Good);
+        const uris = results[0].value?.value as string[];
+        expect(Array.isArray(uris)).toBe(true);
+        expect(uris.length).toBeGreaterThan(0);
+    });
+}
+
+/** Reads an absent node. */
+export async function verifyReadUnknownNode(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const results = await client.read([UNKNOWN_NODE]);
+        expect(results[0].statusCode).toBe(StatusCode.BadNodeIdUnknown);
+    });
+}
+
+/** Reads an existing and an absent node in one request: each gets its own status. */
+export async function verifyReadMultipleNodes(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const results = await client.read([SERVER_ARRAY, UNKNOWN_NODE]);
+        expect(results).toHaveLength(2);
+        expect(results[0].statusCode).toBe(StatusCode.Good);
+        expect(results[1].statusCode).toBe(StatusCode.BadNodeIdUnknown);
+    });
+}
+
+/** Reads `ServerArray` with `timestampsToReturn` and asserts which timestamps are (not) returned. */
+export async function verifyTimestampsToReturn(endpointUrl: string, timestampsToReturn: TimestampsToReturnEnum): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [result] = await client.read([SERVER_ARRAY], timestampsToReturn);
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.value?.value).toBeDefined();
+
+        // A source timestamp is optional even if requested: the node may not carry one.
+        if (timestampsToReturn === TimestampsToReturnEnum.Neither || timestampsToReturn === TimestampsToReturnEnum.Server) {
+            expect(result.sourceTimestamp).toBeUndefined();
+        }
+        if (timestampsToReturn === TimestampsToReturnEnum.Server || timestampsToReturn === TimestampsToReturnEnum.Both) {
+            expect(result.serverTimestamp).toBeInstanceOf(Date);
+        } else {
+            expect(result.serverTimestamp).toBeUndefined();
+        }
+    });
+}
+
+function dataChangeOf(notification: ExtensionObject): DataChangeNotification {
+    const typeId = notification.typeId instanceof ExpandedNodeId ? notification.typeId.nodeId : notification.typeId;
+    expect(typeId.namespace).toBe(0);
+    expect(typeId.identifier).toBe(811); // DataChangeNotification_Encoding_DefaultBinary
+    return notification.data as DataChangeNotification;
+}
+
+/**
+ * Subscription lifecycle (OPC UA Part 4, §§5.13 & 5.14): monitors `Integer`, receives its initial
+ * value, acknowledges it, receives a server-side change and deletes the subscription.
+ */
+export async function verifyPublishDataChanges(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const subscriptionId = await client.createSubscription({
+            requestedPublishingInterval: 100,
+            requestedMaxKeepAliveCount: 20,
+            requestedLifetimeCount: 100,
+        });
+        expect(subscriptionId).toBeGreaterThan(0);
+
+        const created = await client.createMonitoredItems(subscriptionId, [{ nodeId: INTEGER, clientHandle: 42 }]);
+        expect(created.responseHeader?.serviceResult).toBe(StatusCode.Good);
+        expect(created.results).toHaveLength(1);
+        expect(created.results[0].statusCode).toBe(StatusCode.Good);
+        expect(created.results[0].monitoredItemId).toBeGreaterThan(0);
+
+        const nextValue = async (acknowledge: number[]): Promise<{ value: number; sequenceNumber: number }> => {
+            const response = await client.publish(acknowledge.map((sequenceNumber) => ({ subscriptionId, sequenceNumber })));
+            expect(response.subscriptionId).toBe(subscriptionId);
+            expect(response.results ?? []).toEqual(acknowledge.map(() => StatusCode.Good));
+            expect(response.notificationMessage.notificationData).toHaveLength(1);
+            const { monitoredItems } = dataChangeOf(response.notificationMessage.notificationData[0]);
+            expect(monitoredItems).toHaveLength(1);
+            expect(monitoredItems[0].clientHandle).toBe(42);
+            const value = monitoredItems[0].value.value?.value;
+            expect(typeof value).toBe('number');
+            return { value: value as number, sequenceNumber: response.notificationMessage.sequenceNumber };
+        };
+
+        const initial = await nextValue([]);
+        // The RefServers increment Integer every 200 ms.
+        const changed = await nextValue([initial.sequenceNumber]);
+        expect(changed.value).toBeGreaterThan(initial.value);
+
+        const deleted = await client.deleteSubscriptions([subscriptionId]);
+        expect(deleted.responseHeader?.serviceResult).toBe(StatusCode.Good);
+        expect(deleted.results[0]).toBe(StatusCode.Good);
+    });
+}
+
+/** Creating monitored items on an unknown subscription fails with Bad_SubscriptionIdInvalid. */
+export async function verifyMonitorUnknownSubscription(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const result = await serviceResultOf(client.createMonitoredItems(99999, [{ nodeId: INTEGER, clientHandle: 1 }]));
+        expect(result).toBe(StatusCode.BadSubscriptionIdInvalid);
+    });
+}
+
+/** Publishing without any subscription fails with Bad_NoSubscription. */
+export async function verifyPublishWithoutSubscription(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        expect(await serviceResultOf(client.publish())).toBe(StatusCode.BadNoSubscription);
+    });
+}
+
+/** A subscription without monitored items delivers a keep-alive (an empty NotificationMessage). */
+export async function verifyKeepAlive(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const subscriptionId = await client.createSubscription({
+            requestedPublishingInterval: 80,
+            requestedMaxKeepAliveCount: 2,
+            requestedLifetimeCount: 50,
+        });
+        const response = await client.publish();
+        expect(response.subscriptionId).toBe(subscriptionId);
+        expect(response.notificationMessage.notificationData ?? []).toHaveLength(0);
+        await client.deleteSubscriptions([subscriptionId]);
+    });
 }

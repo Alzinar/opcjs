@@ -19,11 +19,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { CancelResponse, type IOpcType, NodeId, StatusCode } from 'opcjs-base'
 
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { lastAssignedHandle } from '../../src/services/serviceBase.js'
-import { SECURITY_POLICY_NONE_URI } from '../../src/securityConfiguration.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { lastAssignedHandle } from '../src/services/serviceBase.js'
+import { SECURITY_POLICY_NONE_URI } from '../src/securityConfiguration.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -66,7 +66,7 @@ describe('ServiceBase – requestHandle auto-increment', () => {
     cancelResponse.cancelCount = 0
 
     const channel = makeChannel(() => Promise.resolve(cancelResponse as IOpcType))
-    const { SessionService } = await import('../../src/services/sessionService.js')
+    const { SessionService } = await import('../src/services/sessionService.js')
     const { NodeId } = await import('opcjs-base')
     const svc = new SessionService(NodeId.newTwoByte(0), channel as ReturnType<typeof makeChannel>, makeConfig())
 
@@ -84,7 +84,7 @@ describe('ServiceBase – requestHandle auto-increment', () => {
 
 describe('SessionService.cancel()', () => {
   async function makeService(channelResponse: () => Promise<IOpcType>) {
-    const { SessionService } = await import('../../src/services/sessionService.js')
+    const { SessionService } = await import('../src/services/sessionService.js')
     const { NodeId } = await import('opcjs-base')
     return new SessionService(
       NodeId.newTwoByte(0),

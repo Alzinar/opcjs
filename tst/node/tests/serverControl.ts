@@ -2,10 +2,10 @@
  * Node.js helpers that drive the RefServers' test-only, non-OPC-UA control channels.
  *
  * Used directly by the Node tests (via platform.ts) and, as Vitest browser commands,
- * by ref/opcjs/RefClientWeb (see its vitest.config.ts) — the browser can't open raw TCP
+ * by tst/web (see its vitest.config.ts) — the browser can't open raw TCP
  * sockets and the HTTP control endpoint doesn't send CORS headers.
  *
- * Only depends on Node built-ins so RefClientWeb can import it without RefClientNode's
+ * Only depends on Node built-ins so tst/web can import it without tst/node's
  * node_modules being installed.
  */
 
@@ -18,8 +18,7 @@ export type ServerState = 'Running' | 'Shutdown';
  * ref/README.md) over a raw-TCP, line-based test-only control listener: connects to `port`,
  * sends `line`, and expects a reply starting with `OK`. Resolves with whatever follows `OK`
  * (the command's payload, possibly empty). Used by servers whose control channel is a plain
- * TCP listener (ref/uaNet/RefServer's ControlServer.cs, ref/open62541/RefServer's
- * controlServerThread) rather than HTTP.
+ * TCP listener (ref/uaNet/RefServer's ControlServer.cs) rather than HTTP.
  */
 export async function sendControlCommandTcp(port: number, line: string): Promise<string> {
     return new Promise((resolve, reject) => {

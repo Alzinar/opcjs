@@ -9,9 +9,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { ICertificateStore } from 'opcjs-base'
 
-import { Client } from '../../src/client.js'
-import { ConfigurationClient } from '../../src/configuration/configurationClient.js'
-import { UserIdentity } from '../../src/userIdentity.js'
+import { Client } from '../src/client.js'
+import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import { UserIdentity } from '../src/userIdentity.js'
 
 function makeFakeCertificateStore(own: { certificate: Uint8Array; privateKey: CryptoKey } | null): ICertificateStore & {
   generateOwn: ReturnType<typeof vi.fn>

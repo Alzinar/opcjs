@@ -907,10 +907,12 @@ src/
 
 **Separate test directory** (for integration tests):
 ```
-src/__tests__/
-├── integration/
-│   └── OpcUaClient.integration.test.ts
+packages/<name>/tests/
+├── unit/
+└── integration/        # in-process only (packages/base, packages/server)
 ```
+
+Tests that need a real server in another framework live in `tst/node/tests` (see the Testing section of the root README).
 
 ### Test Structure
 

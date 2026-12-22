@@ -4,33 +4,33 @@ Tests needed to cover every implemented facet (see [`doc/backlog/README.md`](../
 
 Legend: `[x]` covered today, `[ ]` missing.
 
-**Client-facet tests** run in `RefClientNode` + `RefClientWeb` against all three RefServers (uaNet, open62541, opcjs).
-**Server-facet tests** run against `opcjs/RefServer` from `RefClientNode`/`RefClientWeb` (opcjs-client) and from `uaNet/RefClient` (3rd-party client).
-New shared test bodies go into `ref/opcjs/RefClientNode/tests/shared.ts`; the .NET equivalents into `ref/uaNet/RefClient/`.
+**Client-facet tests** run in `tst/node` + `tst/web` against both RefServers (uaNet, opcjs).
+**Server-facet tests** run against `opcjs/RefServer` from `tst/node`/`tst/web` (opcjs-client) and from `uaNet/RefClient` (3rd-party client).
+New shared test bodies go into `tst/node/tests/shared.ts`; the .NET equivalents into `ref/uaNet/RefClient/`.
 
 ## 0. Prerequisites (shared infrastructure)
 
-- [x] Extend the common address space — see [Common address space](README.md#common-address-space); verified on all three servers by the `common address space` tests
+- [x] Extend the common address space — see [Common address space](README.md#common-address-space); verified on both servers by the `common address space` tests
   - [x] `Integer` (Int32, auto-incrementing), `Int64Array`
   - [x] One scalar and one array variable per BuiltInType (incl. Variant, DiagnosticInfo, DataValue, ExtensionObject) and a >1-chunk `LargeDoubleArray`
   - [x] Nodes with Numeric / String / Guid / Opaque NodeId identifiers
   - [x] Read-only, write-only, timestamp/status-writable and historizing variables
   - [x] Folder with 150 children (continuation points / `BrowseNext`)
-  - [x] Method `Add(Int32, Int32) -> Int32` and asynchronous `Slow(ms)` (for Cancel) — uaNet and open62541 only (`opcjs-server` has no Call service)
+  - [x] Method `Add(Int32, Int32) -> Int32` and asynchronous `Slow(ms)` (for Cancel) — uaNet only (`opcjs-server` has no Call service)
   - [x] `Temperature` (`EngineeringUnits`, `EURange`), `Price` (`CurrencyUnit`), `Mode` (`Selections`, `SelectionDescriptions`, `RestrictToList`)
   - [x] Server-facet nodes (OptionSet, ValueAsText, constants, AddIn/interfaces, `Locations`, namespace metadata): already built into `opcjs-server` (ns=1), no ref-server work needed
   - [x] Timer-driven `Triangle` wave (and `Static_Int32` as a never-changing variable)
-- [x] Server control channel — see [Control channel](README.md#control-channel): `DropConnections`, `CloseSessions`, `SessionCount`, `AddNamespace <uri>`, `SetMaxSessions <n>`, `SetMaxSessionTimeout <ms>` on all three servers, each smoke-tested (the client always requests a 60 s session timeout, so the server-side maximum is lowered instead; `opcjs` and `uaNet` also have a 1 s minimum)
-- [x] Optional: configurable user tokens (username/password) on uaNet + open62541 for impersonate tests (`OPCUA_REF_USERNAME` / `OPCUA_REF_PASSWORD`).
+- [x] Server control channel — see [Control channel](README.md#control-channel): `DropConnections`, `CloseSessions`, `SessionCount`, `AddNamespace <uri>`, `SetMaxSessions <n>`, `SetMaxSessionTimeout <ms>` on both servers, each smoke-tested (the client always requests a 60 s session timeout, so the server-side maximum is lowered instead; `opcjs` and `uaNet` also have a 1 s minimum)
+- [x] Optional: configurable user tokens (username/password) on uaNet for impersonate tests (`OPCUA_REF_USERNAME` / `OPCUA_REF_PASSWORD`).
 - [ ] Optional: opcjs RefServer with TLS (`wss://`) so security policies can be tested beyond None.
 - [ ] Update `doc/spec/interop-testing.md` "Tested features" list as items below are completed.
 
 Findings while building the prerequisites (to fix or work around in the tests below):
 - `opcjs-client` raises unhandled rejections (`WebSocket is not open`) when its connection is dropped underneath it (e.g. `DropConnections`, or an earlier test's lingering client). `DropConnections` is therefore verified with a bare WebSocket and runs first in each test file. Needed for the Auto Reconnect test.
 - `opcjs-server`: `CreateSession` over the session limit used to throw instead of returning a `ServiceFault` with `BadTooManySessions` (client hung); fixed in `ServiceDispatcher` together with a unit test.
-- `opcjs-server` has no Call/Cancel service: the `Methods` object, Browse/Call and Cancel tests only run against uaNet and open62541.
+- `opcjs-server` has no Call/Cancel service: the `Methods` object, Browse/Call and Cancel tests only run against uaNet.
 
-## 1. Client facets (opcjs-client vs uaNet / open62541 / opcjs RefServer)
+## 1. Client facets (opcjs-client vs uaNet / opcjs RefServer)
 
 ### UA-TCP UA-SC UA-Binary
 - [ ] Binary encoding round-trip: read + write every BuiltInType scalar and array (incl. LocalizedText, QualifiedName, ByteString, Guid, DateTime, ExtensionObject, Variant, StatusCode)
@@ -52,14 +52,14 @@ Findings while building the prerequisites (to fix or work around in the tests be
 - [ ] Session Client Auto Reconnect: drop connection via control channel, next `read` succeeds; subscription continues delivering data
 
 ### Core 2022 Client Facet – optional
-- [x] Session Client Detect Shutdown (`verifyDetectShutdown`, all 3 servers)
+- [x] Session Client Detect Shutdown (`verifyDetectShutdown`, both servers)
 - [ ] Base Info Client Estimated Return Time: assert reconnect delay from `SecondsTillShutdown` (blocked on the spec-compliance fix in `session-client-detect-shutdown.md`)
 - [ ] Base Info Client Currency: read `CurrencyUnit` property (note: unfixed ExtensionObject typeId 23498 bug on opcjs-server)
 - [ ] Base Info Client Selection List: `getSelectionList()` on the selection-list node
 - [ ] Base Services Client Diagnostics: `returnDiagnostics` on a read of a bad node, assert `diagnosticInfo` populated (where server supports it)
 - [ ] Security Admin – Certificate Management: unknown server cert rejected by default, trusted after `addTrusted`, trust-on-first-use policy, `validateServerCertificate` callback
 - [ ] Session Client Cancel: call slow method, `client.cancel(requestHandle)`, assert `cancelCount` / `BadRequestCancelledByClient`
-- [x] Session Client Impersonate: anonymous → username (uaNet/open62541 only), verify the new identity is used after reconnect (opt-in credentials: `OPCUA_REF_USERNAME` / `OPCUA_REF_PASSWORD`)
+- [x] Session Client Impersonate: anonymous → username (uaNet only), verify the new identity is used after reconnect (opt-in credentials: `OPCUA_REF_USERNAME` / `OPCUA_REF_PASSWORD`)
 - [ ] Session Client Renew NodeIds: add namespace via control channel, assert `onNamespaceTableChanged` and `remapNodeId`
 
 ### Minimum UA 2025 Client Facet
@@ -78,7 +78,7 @@ Findings while building the prerequisites (to fix or work around in the tests be
 
 ## 2. Server facets (opcjs RefServer vs opcjs-client and uaNet/RefClient)
 
-Each test should exist in both `RefClientNode/tests/opcjs.test.ts` and `uaNet/RefClient/OpcjsRefServerTests.cs`.
+Each test should exist in both `tst/node/tests/opcjs.test.ts` and `uaNet/RefClient/OpcjsRefServerTests.cs`.
 
 ### User Token Anonymous Server / SecurityPolicy None
 - [x] Anonymous session established, read `Integer`
@@ -125,11 +125,10 @@ Each test should exist in both `RefClientNode/tests/opcjs.test.ts` and `uaNet/Re
 
 ## 3. Cross-SDK matrix (acceptance, `doc/spec/interop-testing.md`)
 
-- [x] opcjs-client vs uaNet / open62541 / opcjs RefServer (Node + Chromium)
+- [x] opcjs-client vs uaNet / opcjs RefServer (Node + Chromium)
 - [x] uaNet client vs opcjs RefServer
-- [ ] open62541 client vs opcjs RefServer
-- [ ] All new shared tests wired for `RefClientWeb` (same specs, headless Chromium)
-- [ ] Every new test executed from `npm run test:ref`
+- [ ] All new shared tests wired for `tst/web` (same specs, headless Chromium)
+- [ ] Every new test executed from `npm run test:int`
 
 ## Not testable in the ref suite (unit tests only)
 
