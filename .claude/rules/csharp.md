@@ -1,6 +1,7 @@
 ---
 description: 'Guidelines for building C# applications'
-applyTo: '**/*.cs'
+paths:
+  - '**/*.cs'
 ---
 
 # C# Development
@@ -26,7 +27,7 @@ applyTo: '**/*.cs'
 
 ## Formatting
 
-- Apply code-formatting style defined in `.editorconfig`.
+- Follow the formatting of the surrounding code.
 - Prefer file-scoped namespace declarations and single-line using directives.
 - Insert a newline before the opening curly brace of any code block (e.g., after `if`, `for`, `while`, `foreach`, `using`, `try`, etc.).
 - Ensure that the final return statement of a method is on its own line.
