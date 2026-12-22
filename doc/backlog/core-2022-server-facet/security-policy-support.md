@@ -31,7 +31,7 @@ The server must support at least one Security Policy. Support of `SecurityPolicy
 ## Implementation
 
 **Files**:
-- `packages/server/src/services/constants.ts` — `SECURITY_POLICY_NONE` URI
-- `packages/server/src/services/discoveryService.ts` — advertises `SecurityPolicy#None` in every `EndpointDescription`
+- `pkg/server/src/services/constants.ts` — `SECURITY_POLICY_NONE` URI
+- `pkg/server/src/services/discoveryService.ts` — advertises `SecurityPolicy#None` in every `EndpointDescription`
 
 Only `SecurityPolicy#None` is supported — this is explicitly recommended as sufficient by the spec, but no encrypted/signed policy (`Basic256Sha256`, ECC, etc.) is implemented yet.

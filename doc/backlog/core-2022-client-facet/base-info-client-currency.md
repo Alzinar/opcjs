@@ -38,14 +38,14 @@ Online: https://reference.opcfoundation.org/NodeSets/ (namespace index 0, `Curre
 
 | Item | Location | Details |
 |------|----------|---------|
-| Class definition | `packages/base/src/schema/types.ts` | `CurrencyUnitType` with all four ISO 4217 fields |
-| Binary decoder | `packages/base/src/schema/decoders.ts` | `decodeCurrencyUnitType` |
-| Binary encoder | `packages/base/src/schema/encoders.ts` | `encodeCurrencyUnitType` |
-| Type decoder registration | `packages/base/src/schema/decoderRegistrations.ts` | `registerTypeDecoders`: typeId `23498` |
-| Encoding-ID registration | `packages/base/src/schema/decoderRegistrations.ts` | `registerBinaryDecoders`: encodingId `23507` → typeId `23498` |
-| Encoder registration | `packages/base/src/schema/encoderRegistrations.ts` | `registerEncoders`: typeId `23498` |
-| Public export | `packages/base/src/index.ts` | via `export * from './schema/types.js'` |
-| Unit tests | `packages/base/tests/types/currencyUnitType.test.ts` | 22 tests covering node IDs, round-trips (EUR/USD/JPY), edge cases, and known-byte decode |
+| Class definition | `pkg/base/src/schema/types.ts` | `CurrencyUnitType` with all four ISO 4217 fields |
+| Binary decoder | `pkg/base/src/schema/decoders.ts` | `decodeCurrencyUnitType` |
+| Binary encoder | `pkg/base/src/schema/encoders.ts` | `encodeCurrencyUnitType` |
+| Type decoder registration | `pkg/base/src/schema/decoderRegistrations.ts` | `registerTypeDecoders`: typeId `23498` |
+| Encoding-ID registration | `pkg/base/src/schema/decoderRegistrations.ts` | `registerBinaryDecoders`: encodingId `23507` → typeId `23498` |
+| Encoder registration | `pkg/base/src/schema/encoderRegistrations.ts` | `registerEncoders`: typeId `23498` |
+| Public export | `pkg/base/src/index.ts` | via `export * from './schema/types.js'` |
+| Unit tests | `pkg/base/tests/types/currencyUnitType.test.ts` | 22 tests covering node IDs, round-trips (EUR/USD/JPY), edge cases, and known-byte decode |
 
 `ConfigurationClient.getSimple()` calls both `registerTypeDecoders` and `registerBinaryDecoders`, so any `ExtensionObject` whose binary-encoding NodeId equals `i=23507` is automatically decoded to a `CurrencyUnitType` instance by `AttributeService.ReadValue()`.
 

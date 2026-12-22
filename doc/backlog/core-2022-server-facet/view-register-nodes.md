@@ -33,5 +33,5 @@ The server must support the `RegisterNodes` and `UnregisterNodes` Services as a 
 ## Implementation
 
 **Files**:
-- `packages/server/src/services/viewService.ts` — `registerNodes()`/`unregisterNodes()` implement the minimal-compliant form described in the CU: NodeIds are tracked in `Session.registeredNodes` (a session-scoped `Set<string>`) and returned unchanged; unregistering an unknown NodeId is a no-op.
-- `packages/server/src/sessions/session.ts` — `registeredNodes` is cleared when the session ends.
+- `pkg/server/src/services/viewService.ts` — `registerNodes()`/`unregisterNodes()` implement the minimal-compliant form described in the CU: NodeIds are tracked in `Session.registeredNodes` (a session-scoped `Set<string>`) and returned unchanged; unregistering an unknown NodeId is a no-op.
+- `pkg/server/src/sessions/session.ts` — `registeredNodes` is cleared when the session ends.

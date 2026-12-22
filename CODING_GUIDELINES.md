@@ -907,9 +907,7 @@ src/
 
 **Separate test directory** (for integration tests):
 ```
-packages/<name>/tests/
-├── unit/
-└── integration/        # in-process only (packages/base, packages/server)
+pkg/<name>/tests/        # unit tests; integration tests live in tst/
 ```
 
 Tests that need a real server in another framework live in `tst/node/tests` (see the Testing section of the root README).

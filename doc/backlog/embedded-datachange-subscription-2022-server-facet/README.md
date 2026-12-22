@@ -38,7 +38,7 @@ It includes functionality to create, modify, and delete Subscriptions and to add
 
 ## Implementation Notes
 
-- Implementation lives under `packages/server/src/subscription/` and `packages/server/src/services/`:
+- Implementation lives under `pkg/server/src/subscription/` and `pkg/server/src/services/`:
   - `subscription.ts` — per-Subscription state machine: publishing timer, keep-alive counter, lifetime counter, sequence number management, acknowledge handling, `ModifyMonitoredItems`/`SetMonitoringMode`/semantic-change dispatch.
   - `monitoredItem.ts` — per-item sampling, change detection via `Variant.equals()`, `IndexRange` application, `SemanticsChanged` StatusCode bit, support for `MonitoringMode.Disabled/Sampling/Reporting`.
   - `publishRequestQueue.ts` — session-scoped (shared by every Subscription of one session) FIFO queue of parked Publish requests, capped at 10; overflow resolves the oldest with `Bad_TooManyPublishRequests`.

@@ -87,7 +87,7 @@ jobs:
         id: packages
         run: |
           DIRS=()
-          for pkg in packages/*/; do
+          for pkg in pkg/*/; do
             name=$(basename "$pkg")
             if echo " $EXCLUDED_PACKAGES " | grep -qw "$name"; then
               echo "Skipping excluded package: $name"
@@ -116,7 +116,7 @@ jobs:
           > "$VERSIONS_FILE"
 
           for pkg in ${{ steps.packages.outputs.list }}; do
-            PKG_NAME=$(node -p "require('./packages/${pkg}/package.json').name")
+            PKG_NAME=$(node -p "require('./pkg/${pkg}/package.json').name")
             echo "Querying npmjs for ${PKG_NAME} versions..."
 
             # Fetch all published versions; fall back to empty array if package is unpublished.
@@ -158,8 +158,8 @@ jobs:
           for pkg in ${{ steps.packages.outputs.list }}; do
             ver_key="${pkg}_version"
             new_ver="${!ver_key}"
-            echo "Setting packages/${pkg} version to ${new_ver}"
-            npm version "${new_ver}" --no-git-tag-version --prefix "packages/${pkg}"
+            echo "Setting pkg/${pkg} version to ${new_ver}"
+            npm version "${new_ver}" --no-git-tag-version --prefix "pkg/${pkg}"
           done
 
       - name: Build all packages
@@ -170,8 +170,8 @@ jobs:
           NPM_TAG="${{ steps.ver.outputs.npm_tag }}"
           echo "=== Dry-run publish to verify all packages before any real publish ==="
           for pkg in ${{ steps.packages.outputs.list }}; do
-            echo "--- dry-run: packages/${pkg} ---"
-            (cd "packages/${pkg}" && npm publish --dry-run --tag "${NPM_TAG}")
+            echo "--- dry-run: pkg/${pkg} ---"
+            (cd "pkg/${pkg}" && npm publish --dry-run --tag "${NPM_TAG}")
           done
           echo "=== Dry-run completed successfully for all packages ==="
         env:
@@ -181,8 +181,8 @@ jobs:
         run: |
           NPM_TAG="${{ steps.ver.outputs.npm_tag }}"
           for pkg in ${{ steps.packages.outputs.list }}; do
-            echo "=== publishing: packages/${pkg} ==="
-            (cd "packages/${pkg}" && npm publish --tag "${NPM_TAG}")
+            echo "=== publishing: pkg/${pkg} ==="
+            (cd "pkg/${pkg}" && npm publish --tag "${NPM_TAG}")
           done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -190,7 +190,7 @@ jobs:
       - name: Determine release tag
         id: meta
         run: |
-          BASE_VER=$(node -p "require('./packages/base/package.json').version")
+          BASE_VER=$(node -p "require('./pkg/base/package.json').version")
           echo "release_tag=v${BASE_VER}" >> "$GITHUB_OUTPUT"
 
       - name: Build release body
@@ -198,8 +198,8 @@ jobs:
         run: |
           BODY="## Packages"$'\n'
           for pkg in ${{ steps.packages.outputs.list }}; do
-            name=$(node -p "require('./packages/${pkg}/package.json').name")
-            version=$(node -p "require('./packages/${pkg}/package.json').version")
+            name=$(node -p "require('./pkg/${pkg}/package.json').name")
+            version=$(node -p "require('./pkg/${pkg}/package.json').version")
             BODY+="- \`${name}@${version}\`"$'\n'
           done
           {

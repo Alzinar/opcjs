@@ -50,7 +50,7 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14
 
 ## Implementation
 
-- `packages/server/src/subscription/subscription.ts` — `Subscription` class, publishing timer, sequence numbers, acknowledgement processing.
-- `packages/server/src/subscription/subscriptionManager.ts` — owns Subscriptions, indexed by session.
-- `packages/server/src/services/subscriptionService.ts` — service dispatcher entry points.
+- `pkg/server/src/subscription/subscription.ts` — `Subscription` class, publishing timer, sequence numbers, acknowledgement processing.
+- `pkg/server/src/subscription/subscriptionManager.ts` — owns Subscriptions, indexed by session.
+- `pkg/server/src/services/subscriptionService.ts` — service dispatcher entry points.
 - Session close with `deleteSubscriptions=true` removes all Subscriptions owned by that session.

@@ -20,7 +20,7 @@ This ensures that every deployed instance has a unique, valid certificate identi
 ## Implementation
 
 `Client.connect()` resolves the certificate store on first use (`resolveCertificateStore()` in
-[client.ts](../../../packages/client/src/client.ts)) and calls the new
+[client.ts](../../../pkg/client/src/client.ts)) and calls the new
 `ensureDefaultOwnCertificate()` step: if `ICertificateStore.getOwn()` reports no own certificate
 yet, a self-signed `ApplicationInstanceCertificate` + RSA key pair is generated automatically via
 `ICertificateStore.generateOwn()`, using `ConfigurationClient.applicationUri` /

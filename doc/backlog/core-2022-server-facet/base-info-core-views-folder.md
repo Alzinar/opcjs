@@ -23,4 +23,4 @@ The server must expose the `Views` folder as the standard entry point into View 
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateCoreStructure()` creates `Views` (i=87) typed `FolderType`, `Organizes`-linked from `Root`, and organises a representative `ServerView` (`ns=1;i=1`, `ViewNode`) as its child.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateCoreStructure()` creates `Views` (i=87) typed `FolderType`, `Organizes`-linked from `Root`, and organises a representative `ServerView` (`ns=1;i=1`, `ViewNode`) as its child.

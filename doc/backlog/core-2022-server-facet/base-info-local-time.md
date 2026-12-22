@@ -26,5 +26,5 @@ The server must expose local time zone information by providing the `LocalTime` 
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` registers the `TimeZoneDataType` DataType node (`ns=0;i=8912`, subtype of `BaseDataType`) and creates `Server.LocalTime` (`ns=0;i=3711`) as a `HasProperty` child of `Server`, valued as an `ExtensionObject`-encoded `TimeZoneDataType` (`offset = 0`, `daylightSavingInOffset = false`).
-- `packages/base` — `TimeZoneDataType` class plus its binary/XML/JSON encoders/decoders already existed in the generated schema and required no changes.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` registers the `TimeZoneDataType` DataType node (`ns=0;i=8912`, subtype of `BaseDataType`) and creates `Server.LocalTime` (`ns=0;i=3711`) as a `HasProperty` child of `Server`, valued as an `ExtensionObject`-encoded `TimeZoneDataType` (`offset = 0`, `daylightSavingInOffset = false`).
+- `pkg/base` — `TimeZoneDataType` class plus its binary/XML/JSON encoders/decoders already existed in the generated schema and required no changes.

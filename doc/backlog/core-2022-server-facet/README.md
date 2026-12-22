@@ -85,7 +85,7 @@ A server claiming conformance to this facet must also conform to all **mandatory
 
 ## Implementation Notes
 
-- Implementation lives under `packages/server/src/`:
+- Implementation lives under `pkg/server/src/`:
   - `services/discoveryService.ts` — `GetEndpoints` / `FindServers` (SecurityPolicy None, anonymous token policy, single WS endpoint).
   - `services/sessionService.ts` + `sessions/sessionManager.ts` — `CreateSession` / `ActivateSession` / `CloseSession`, timeout scheduling, channel binding. `ActivateSession` can be called again on an already-active session (Session Change User), though only the Anonymous identity token is currently supported.
   - `services/serviceDispatcher.ts` — enforces Session General Service Behaviour (authentication-token checks, `requestHandle` echo, `timeoutHint` enforcement via `isRequestStale()`); routes `Read`/`Write`/`Browse`/`BrowseNext`/`TranslateBrowsePathsToNodeIds`/`RegisterNodes`/`UnregisterNodes` to their services.

@@ -31,7 +31,7 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.13
 
 ## Implementation
 
-- `packages/server/src/subscription/monitoredItem.ts` — per-item sampling state; `modify()` revises `queueSize`.
-- `packages/server/src/subscription/subscription.ts` — `modifyMonitoredItem()` / `setMonitoringMode()` operate on items owned by the Subscription.
-- `packages/server/src/services/monitoredItemService.ts` — `CreateMonitoredItems` / `ModifyMonitoredItems` / `DeleteMonitoredItems` / `SetMonitoringMode`.
-- `packages/server/src/services/serviceDispatcher.ts` — routes all four services to `MonitoredItemService`.
+- `pkg/server/src/subscription/monitoredItem.ts` — per-item sampling state; `modify()` revises `queueSize`.
+- `pkg/server/src/subscription/subscription.ts` — `modifyMonitoredItem()` / `setMonitoringMode()` operate on items owned by the Subscription.
+- `pkg/server/src/services/monitoredItemService.ts` — `CreateMonitoredItems` / `ModifyMonitoredItems` / `DeleteMonitoredItems` / `SetMonitoringMode`.
+- `pkg/server/src/services/serviceDispatcher.ts` — routes all four services to `MonitoredItemService`.

@@ -29,6 +29,6 @@ The server must support the `NamespaceMetaData` Object for all namespaces in the
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates a `Namespaces` Object (custom NodeId `ns=1;i=8` — canonical ns=0 id not available in this codebase's reference tables) as a `HasComponent` child of `Server`, containing one metadata Object per namespace with static NodeIds (`http://opcfoundation.org/UA/` and this server's default namespace), each exposing `NamespaceUri` and `IsNamespaceSubset` Properties.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates a `Namespaces` Object (custom NodeId `ns=1;i=8` — canonical ns=0 id not available in this codebase's reference tables) as a `HasComponent` child of `Server`, containing one metadata Object per namespace with static NodeIds (`http://opcfoundation.org/UA/` and this server's default namespace), each exposing `NamespaceUri` and `IsNamespaceSubset` Properties.
 
 **Not yet implemented**: `NamespaceVersion`, `NamespacePublicationDate`, `StaticNodeIdTypes`, and `StaticNumericNodeIdRange`/`StaticStringNodeIdPattern` are not populated.

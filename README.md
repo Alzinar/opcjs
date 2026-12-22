@@ -10,7 +10,7 @@ The maintainers remain responsible for the design, implementation, security, and
 
 | Kind | Location | Run | Goal |
 |---|---|---|---|
-| Unit tests | `packages/*/tests` | `npm run test:unit` (all packages, or inside one package) | no network, mocks  |
+| Unit tests | `pkg/*/tests` | `npm run test:unit` (all packages, or inside one package) | no network, mocks  |
 | Integration tests | `tst` | `npm run test:int` | test the library against itself and different other frameworks |
 
 Run all: `npm run test`.

@@ -1,8 +1,8 @@
 # tst/node
 
 Integration tests of the opcjs stack, run in Node.js with Vitest. `tst/web` runs the
-same specs in headless Chromium. The package depends on the built `packages/base` and
-`packages/client`; its global setup starts the RefServers, which have to be built first.
+same specs in headless Chromium. The package depends on the built `pkg/base` and
+`pkg/client`; its global setup starts the RefServers, which have to be built first.
 
 ```bash
 npm run test:int        # from the repository root: build everything, run all integration tests, clean up

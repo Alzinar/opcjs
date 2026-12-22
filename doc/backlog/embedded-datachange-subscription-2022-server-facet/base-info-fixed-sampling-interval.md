@@ -30,6 +30,6 @@ Online: https://reference.opcfoundation.org/Core/Part5/v105/docs/6.3.3
 
 ## Implementation
 
-- `packages/server/src/subscription/subscriptionManager.ts` — `getSamplingIntervalDiagnostics()` aggregates live data across all Subscriptions.
-- `packages/server/src/subscription/subscription.ts` — `monitoredItemDiagnostics()` generator exposes each item's sampling interval / monitoring mode.
-- `packages/server/src/addressSpace/addressSpace.ts` — `wireSubscriptionDiagnostics()` installs a `VariableNode` value provider gated by `EnabledFlag`; called from `OpcUaServer.start()`.
+- `pkg/server/src/subscription/subscriptionManager.ts` — `getSamplingIntervalDiagnostics()` aggregates live data across all Subscriptions.
+- `pkg/server/src/subscription/subscription.ts` — `monitoredItemDiagnostics()` generator exposes each item's sampling interval / monitoring mode.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `wireSubscriptionDiagnostics()` installs a `VariableNode` value provider gated by `EnabledFlag`; called from `OpcUaServer.start()`.

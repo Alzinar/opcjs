@@ -25,4 +25,4 @@ The server must support the `IndexRange` parameter in `Write` requests to write 
 ## Implementation
 
 **Files**:
-- `packages/server/src/services/attributeService.ts` — `mergeIndexRange()` parses `WriteValue.indexRange` (via `NumericRange.parse`) and merges the supplied sub-array into the current array value; returns `Bad_IndexRangeInvalid`/`Bad_IndexRangeNoData` for malformed or out-of-bounds ranges, and `Bad_WriteNotSupported` when the target has `AccessLevelEx.WriteFullArrayOnly` set.
+- `pkg/server/src/services/attributeService.ts` — `mergeIndexRange()` parses `WriteValue.indexRange` (via `NumericRange.parse`) and merges the supplied sub-array into the current array value; returns `Bad_IndexRangeInvalid`/`Bad_IndexRangeNoData` for malformed or out-of-bounds ranges, and `Bad_WriteNotSupported` when the target has `AccessLevelEx.WriteFullArrayOnly` set.

@@ -29,4 +29,4 @@ The server must support the `FindServers` Service, but only for reporting itself
 ## Implementation
 
 **Files**:
-- `packages/server/src/services/discoveryService.ts` — `findServers()` returns the server's own `ApplicationDescription` (`applicationUri`, `productUri`, `applicationName`, `applicationType = Server`, `discoveryUrls`).
+- `pkg/server/src/services/discoveryService.ts` — `findServers()` returns the server's own `ApplicationDescription` (`applicationUri`, `productUri`, `applicationName`, `applicationType = Server`, `discoveryUrls`).

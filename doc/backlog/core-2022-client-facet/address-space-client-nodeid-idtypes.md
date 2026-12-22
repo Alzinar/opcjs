@@ -46,10 +46,10 @@ Online: https://reference.opcfoundation.org/Core/Part6/v105/docs/5.2.2
 ## Implementation
 
 **File**: `src/` (via `base` package)  
-- NodeId types: `packages/base/src/nodeId.ts`  
+- NodeId types: `pkg/base/src/nodeId.ts`  
 - All four identifier types (Numeric, String, Guid, Opaque) are implemented.  
 - Two-byte and four-byte compact encodings are supported.  
-- Binary encode/decode is handled in `packages/base/src/binaryWriter.ts` / `binaryReader.ts`.
+- Binary encode/decode is handled in `pkg/base/src/binaryWriter.ts` / `binaryReader.ts`.
 
 ## Test Coverage
 

@@ -17,14 +17,14 @@ The client must allow specification of an endpoint directly, without going throu
 
 `Client` is constructed with a configured `endpointUrl` directly — no discovery call is required
 to connect. `Client.getEndpoints()` (backed by
-[`DiscoveryService.getEndpoints()`](../../../packages/client/src/services/discoveryService.ts))
+[`DiscoveryService.getEndpoints()`](../../../pkg/client/src/services/discoveryService.ts))
 opens a transient SecureChannel to that URL and issues `GetEndpoints`, letting the caller inspect
 the available `EndpointDescription` entries before connecting. `Client.connect(endpoint?)` accepts
 an optional pre-selected `EndpointDescription`, whose `endpointUrl` is then used to open the
 SecureChannel, bypassing an internal `GetEndpoints` round-trip entirely. See
-[client.ts](../../../packages/client/src/client.ts) and
-[discoveryConnect.test.ts](../../../packages/client/tests/discoveryConnect.test.ts) /
-[discoveryService.test.ts](../../../packages/client/tests/discoveryService.test.ts).
+[client.ts](../../../pkg/client/src/client.ts) and
+[discoveryConnect.test.ts](../../../pkg/client/tests/discoveryConnect.test.ts) /
+[discoveryService.test.ts](../../../pkg/client/tests/discoveryService.test.ts).
 
 Cross-SDK interop coverage:
 [uaNet.test.ts](../../../tst/node/tests/uaNet.test.ts) and

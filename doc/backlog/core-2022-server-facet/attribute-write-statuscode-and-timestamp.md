@@ -25,5 +25,5 @@ The server must support writing of `StatusCode` and `Timestamps` alongside the `
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/node.ts` — `AccessLevelFlags.StatusWrite` (`0x20`) and `AccessLevelFlags.TimestampWrite` (`0x40`) bit masks.
-- `packages/server/src/services/attributeService.ts` — `writeOne()` honours the client-supplied `value.statusCode`/`value.sourceTimestamp` only when the target Variable's `AccessLevel` has the corresponding `StatusWrite`/`TimestampWrite` bit set; otherwise the server stamps `Good`/`now()` itself.
+- `pkg/server/src/addressSpace/node.ts` — `AccessLevelFlags.StatusWrite` (`0x20`) and `AccessLevelFlags.TimestampWrite` (`0x40`) bit masks.
+- `pkg/server/src/services/attributeService.ts` — `writeOne()` honours the client-supplied `value.statusCode`/`value.sourceTimestamp` only when the target Variable's `AccessLevel` has the corresponding `StatusWrite`/`TimestampWrite` bit set; otherwise the server stamps `Good`/`now()` itself.

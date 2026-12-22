@@ -20,4 +20,4 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.13.2
 
 ## Implementation
 
-- `packages/server/src/subscription/subscription.ts` — `Subscription.monitoredItems` is a `Map<number, MonitoredItem>` with no enforced upper bound.
+- `pkg/server/src/subscription/subscription.ts` — `Subscription.monitoredItems` is a `Map<number, MonitoredItem>` with no enforced upper bound.

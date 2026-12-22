@@ -22,4 +22,4 @@ The server must support the `DefaultInstanceBrowseName` Property for ObjectTypes
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` adds a `DefaultInstanceBrowseName` Property (`ns=1;i=27`, `QualifiedName`) as a `HasProperty` child of `ServerCapabilitiesType`, valued `ServerCapabilities`.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` adds a `DefaultInstanceBrowseName` Property (`ns=1;i=27`, `QualifiedName`) as a `HasProperty` child of `ServerCapabilitiesType`, valued `ServerCapabilities`.

@@ -22,5 +22,5 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.5
 
 ## Implementation
 
-- `packages/server/src/subscription/publishRequestQueue.ts` — `PublishRequestQueue.enqueue()` evicts and resolves the oldest parked request with `Bad_TooManyPublishRequests` once the cap (`MAX_PENDING_PUBLISH_REQUESTS_PER_SESSION = 10`) is reached.
-- Tested in `packages/server/tests/subscription.test.ts` (`Subscription Publish Basic / PublishRequest Queue Overflow`).
+- `pkg/server/src/subscription/publishRequestQueue.ts` — `PublishRequestQueue.enqueue()` evicts and resolves the oldest parked request with `Bad_TooManyPublishRequests` once the cap (`MAX_PENDING_PUBLISH_REQUESTS_PER_SESSION = 10`) is reached.
+- Tested in `pkg/server/tests/subscription.test.ts` (`Subscription Publish Basic / PublishRequest Queue Overflow`).

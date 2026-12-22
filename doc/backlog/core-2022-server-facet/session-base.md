@@ -40,8 +40,8 @@ The server must support the Session Service Set: `CreateSession`, `ActivateSessi
 ## Implementation
 
 **Files**:
-- `packages/server/src/services/sessionService.ts` — `createSession()`, `activateSession()`, `closeSession()`
-- `packages/server/src/sessions/sessionManager.ts` — session store, `authenticationToken` generation, timeout scheduling, channel binding
-- `packages/server/src/sessions/session.ts` — per-session state
+- `pkg/server/src/services/sessionService.ts` — `createSession()`, `activateSession()`, `closeSession()`
+- `pkg/server/src/sessions/sessionManager.ts` — session store, `authenticationToken` generation, timeout scheduling, channel binding
+- `pkg/server/src/sessions/session.ts` — per-session state
 
 `CloseSession` with `deleteSubscriptions = true` disposes every `Subscription` owned by the session (see `SubscriptionManager`).

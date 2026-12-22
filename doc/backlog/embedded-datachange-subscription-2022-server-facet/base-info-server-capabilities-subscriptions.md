@@ -30,6 +30,6 @@ Online: https://reference.opcfoundation.org/Core/Part5/v105/docs/6.3.2
 
 ## Implementation
 
-- `packages/server/src/addressSpace/wellKnownIds.ts` — `CustomIds.ServerCapabilities_MaxSubscriptions` etc.
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateServerObject()` creates the variables/folder and links them via `HasProperty` / `HasComponent`.
-- Tested in `packages/server/tests/addressSpace.test.ts`.
+- `pkg/server/src/addressSpace/wellKnownIds.ts` — `CustomIds.ServerCapabilities_MaxSubscriptions` etc.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateServerObject()` creates the variables/folder and links them via `HasProperty` / `HasComponent`.
+- Tested in `pkg/server/tests/addressSpace.test.ts`.

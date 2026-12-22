@@ -28,5 +28,5 @@ The server must support the `TranslateBrowsePathsToNodeIds` Service, which allow
 ## Implementation
 
 **Files**:
-- `packages/server/src/services/viewService.ts` — `translateBrowsePathsToNodeIds()`/`translateOne()` walk each `RelativePathElement` (`referenceTypeId`, `isInverse`, `includeSubtypes`, `targetName`) from the starting node, following matching references at each step and fanning out across multiple matches; returns `Bad_NodeIdUnknown` for an unknown starting node and `Bad_NoMatch` when no target is found.
-- `packages/server/src/services/serviceDispatcher.ts` — routes `TranslateBrowsePathsToNodeIdsRequest` to `ViewService` (no session required, per spec).
+- `pkg/server/src/services/viewService.ts` — `translateBrowsePathsToNodeIds()`/`translateOne()` walk each `RelativePathElement` (`referenceTypeId`, `isInverse`, `includeSubtypes`, `targetName`) from the starting node, following matching references at each step and fanning out across multiple matches; returns `Bad_NodeIdUnknown` for an unknown starting node and `Bad_NoMatch` when no target is found.
+- `pkg/server/src/services/serviceDispatcher.ts` — routes `TranslateBrowsePathsToNodeIdsRequest` to `ViewService` (no session required, per spec).

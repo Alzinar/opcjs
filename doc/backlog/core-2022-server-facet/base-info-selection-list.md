@@ -25,7 +25,7 @@ The server must support Variables of the `SelectionListType` VariableType. This 
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` registers the `SelectionListType` VariableType (`ns=0;i=19726`, subtype of `BaseVariableType`) and adds a representative `Mode` Variable (`ns=1;i=22`, typed `SelectionListType`) with `Selections` (`ns=1;i=23`: `Auto`/`Manual`/`Off`) and `SelectionDescriptions` (`ns=1;i=24`) Properties.
-- `packages/client/src/selectionList.ts` — the existing client-side `SelectionListType` reader (Core 2022 Client Facet) can already consume this server-side representation end-to-end.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` registers the `SelectionListType` VariableType (`ns=0;i=19726`, subtype of `BaseVariableType`) and adds a representative `Mode` Variable (`ns=1;i=22`, typed `SelectionListType`) with `Selections` (`ns=1;i=23`: `Auto`/`Manual`/`Off`) and `SelectionDescriptions` (`ns=1;i=24`) Properties.
+- `pkg/client/src/selectionList.ts` — the existing client-side `SelectionListType` reader (Core 2022 Client Facet) can already consume this server-side representation end-to-end.
 
 **Not yet implemented**: the optional `RestrictToList` Property is not populated.

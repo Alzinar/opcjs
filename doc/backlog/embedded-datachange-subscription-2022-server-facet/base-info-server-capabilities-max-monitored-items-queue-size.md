@@ -26,6 +26,6 @@ Online: https://reference.opcfoundation.org/Core/Part5/v105/docs/6.3.2
 
 ## Implementation
 
-- `packages/server/src/subscription/monitoredItem.ts` — `MAX_MONITORED_ITEMS_QUEUE_SIZE` constant, shared by the address-space node value and the service-level clamp.
-- `packages/server/src/services/monitoredItemService.ts` — clamps `queueSize` in `createMonitoredItems()` / `modifyMonitoredItems()`.
-- `packages/server/src/addressSpace/addressSpace.ts` — populates the node.
+- `pkg/server/src/subscription/monitoredItem.ts` — `MAX_MONITORED_ITEMS_QUEUE_SIZE` constant, shared by the address-space node value and the service-level clamp.
+- `pkg/server/src/services/monitoredItemService.ts` — clamps `queueSize` in `createMonitoredItems()` / `modifyMonitoredItems()`.
+- `pkg/server/src/addressSpace/addressSpace.ts` — populates the node.

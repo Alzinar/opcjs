@@ -23,4 +23,4 @@ The server must support the `EstimatedReturnTime` Property on the `Server` Objec
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates `EstimatedReturnTime` (`ns=0;i=2992`) as a `HasComponent` child of `ServerStatus`, defaulted to OPC UA `MinDateTime` (`-11_644_473_600_000` ms epoch) to indicate no planned shutdown; writable so an operator/administration path can set it before a planned outage.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates `EstimatedReturnTime` (`ns=0;i=2992`) as a `HasComponent` child of `ServerStatus`, defaulted to OPC UA `MinDateTime` (`-11_644_473_600_000` ms epoch) to indicate no planned shutdown; writable so an operator/administration path can set it before a planned outage.

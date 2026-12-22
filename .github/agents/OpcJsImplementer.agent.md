@@ -32,7 +32,7 @@ keep the test infrastructure in sync, and leave every artifact (docs, backlog, R
 
 ### Breaking changes
 
-Before finishing any edit to a `.ts` file in `packages/`:
+Before finishing any edit to a `.ts` file in `pkg/`:
 
 - Identify every **exported** class, interface, type alias, or function whose public API changes (added required parameter, removed member, renamed symbol, changed type, etc.).
 - For each one, state explicitly:
@@ -48,32 +48,32 @@ Run all steps **in order**. If a step fails, report the failure and continue so 
 ### 3.1 Base package — tests with prepublish
 
 ```bash
-cd packages/base && npm run prepublish
+cd pkg/base && npm run prepublish
 ```
 
 ### 3.2 Package — tests
 
 ```bash
-cd packages/client && npm test
+cd pkg/client && npm test
 ```
 
 ### 3.3 Package — prepublish
 
 ```bash
-cd packages/client && npm run prepublish
+cd pkg/client && npm run prepublish
 ```
 
 ### 3.4 Update the conformance backlog
 
 - Open `doc/backlog/README.md`, the readme in the facets folder and the relevant facet documents.
-- Update the readme in the package root (e.g. `packages/client/readme.md`) if it contains a conformance status summary.
+- Update the readme in the package root (e.g. `pkg/client/readme.md`) if it contains a conformance status summary.
 - Change any conformance unit affected by this feature from ❌ to ✅ (or ⚠️ if partially implemented).
 - Update the summary counts in the facet table header row.
 - If a new conformance unit is introduced, add the corresponding `.md` file and table row.
 
 ### 3.5 Update the README
 
-- Open `packages/*/README.md`.
+- Open `pkg/*/README.md`.
 - Add or update the section that describes the implemented feature.
 - Keep the tone and style consistent with the existing README prose.
 

@@ -34,6 +34,6 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.13.2
 
 ## Implementation
 
-- `packages/server/src/subscription/monitoredItem.ts` — sampling, `IndexRange` application, change detection, queue.
-- `packages/server/src/services/indexRangeUtil.ts` — shared `applyIndexRange()` / slicing logic.
-- `packages/server/src/services/monitoredItemService.ts` — validates `IndexRange` syntax at creation time.
+- `pkg/server/src/subscription/monitoredItem.ts` — sampling, `IndexRange` application, change detection, queue.
+- `pkg/server/src/services/indexRangeUtil.ts` — shared `applyIndexRange()` / slicing logic.
+- `pkg/server/src/services/monitoredItemService.ts` — validates `IndexRange` syntax at creation time.

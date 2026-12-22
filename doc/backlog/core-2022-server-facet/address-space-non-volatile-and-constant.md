@@ -28,5 +28,5 @@ The server must support setting the `NonVolatile` and `Constant` flags in the `A
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/node.ts` — `AccessLevelExFlags.NonVolatile` (`0x1000`) and `AccessLevelExFlags.Constant` (`0x2000`) bit masks.
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates a representative `PiConstant` Variable (`ns=1;i=15`) with both bits set, demonstrating a value that is both persistent and immutable for the lifetime of the server instance.
+- `pkg/server/src/addressSpace/node.ts` — `AccessLevelExFlags.NonVolatile` (`0x1000`) and `AccessLevelExFlags.Constant` (`0x2000`) bit masks.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates a representative `PiConstant` Variable (`ns=1;i=15`) with both bits set, demonstrating a value that is both persistent and immutable for the lifetime of the server instance.

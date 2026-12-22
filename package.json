@@ -21,10 +21,10 @@
     "LICENSE"
   ],
   "workspaces": [
-    "packages/base",
-    "packages/generator",
-    "packages/client",
-    "packages/server"
+    "pkg/base",
+    "pkg/generator",
+    "pkg/client",
+    "pkg/server"
   ],
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",

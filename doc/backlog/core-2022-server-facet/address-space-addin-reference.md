@@ -23,4 +23,4 @@ The server must support the `HasAddIn` Reference to bind an AddIn to an Object o
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` registers a `HasAddIn` ReferenceType (custom NodeId `ns=1;i=5` — the canonical ns=0 NodeId was not available in this codebase's reference tables — subtype of `NonHierarchicalReferences`) and links `Server` to its `Locations` Object via `HasAddIn`, demonstrating Browse-visible AddIn binding.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` registers a `HasAddIn` ReferenceType (custom NodeId `ns=1;i=5` — the canonical ns=0 NodeId was not available in this codebase's reference tables — subtype of `NonHierarchicalReferences`) and links `Server` to its `Locations` Object via `HasAddIn`, demonstrating Browse-visible AddIn binding.

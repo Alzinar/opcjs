@@ -64,8 +64,8 @@ Online: https://reference.opcfoundation.org/Core/Part6/v105/docs/5.2
 ## Implementation
 
 **Files** (in `base` package, consumed by `client`):
-- `packages/base/src/binaryWriter.ts` — write methods for all built-in types
-- `packages/base/src/binaryReader.ts` — read methods for all built-in types
+- `pkg/base/src/binaryWriter.ts` — write methods for all built-in types
+- `pkg/base/src/binaryReader.ts` — read methods for all built-in types
 
 All 27 built-in types are implemented, including Variant discriminated union, DataValue with all optional fields, multi-dimensional array support, and Guid mixed-endian encoding.
 

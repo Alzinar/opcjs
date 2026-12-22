@@ -37,9 +37,9 @@ export const referenceCredentials = {
 
 /**
  * `opcjs-client`'s `WebSocketFascade` always dials `wss://` (see
- * packages/base/src/transports/ws/webSocketFascade.ts), but `opcjs-server`
+ * pkg/base/src/transports/ws/webSocketFascade.ts), but `opcjs-server`
  * (ref/opcjs/RefServer) only exposes an unencrypted `ws://` listener — see
- * packages/server/src/transport/webSocketListener.ts. Installs a global
+ * pkg/server/src/transport/webSocketListener.ts. Installs a global
  * `WebSocket` that wraps the Node `ws` package and rewrites `wss://` to `ws://`.
  *
  * Only call this from tests that talk to ref/opcjs/RefServer: Vitest runs each

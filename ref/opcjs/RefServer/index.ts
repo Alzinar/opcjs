@@ -8,7 +8,7 @@
  * (`http://opcjs.dev/UA/RefServer/`, landing at ns=2).
  *
  * `opcjs-server` only implements the WebSocket transport without TLS (see
- * packages/server/src/transport/webSocketListener.ts): its endpoint is
+ * pkg/server/src/transport/webSocketListener.ts): its endpoint is
  * unencrypted `ws://`, not the `wss://` served by the other two RefServers.
  *
  * Also exposes a minimal, localhost-only HTTP control endpoint (see

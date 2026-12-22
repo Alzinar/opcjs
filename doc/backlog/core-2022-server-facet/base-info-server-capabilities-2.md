@@ -40,5 +40,5 @@ Plus the `OperationLimits` Object with:
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateServerObject()` creates the `ServerCapabilities` Object (`i=2268`, typed `ServerCapabilitiesType`) under `Server`, with `ServerProfileArray`, `LocaleIdArray`, `MinSupportedSampleRate`, `MaxBrowseContinuationPoints`, `MaxArrayLength`, `MaxStringLength`, `MaxByteStringLength`, `MaxSessions` (custom `ns=1` NodeId, since the spec leaves it vendor-defined), a `ModellingRules` Folder, and an `OperationLimits` Object exposing `MaxNodesPerRead`, `MaxNodesPerWrite`, `MaxNodesPerBrowse`, `MaxNodesPerRegisterNodes`, and `MaxNodesPerTranslateBrowsePathsToNodeIds`.
-- `packages/server/src/addressSpace/wellKnownIds.ts` — well-known NodeIds for all of the above.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateServerObject()` creates the `ServerCapabilities` Object (`i=2268`, typed `ServerCapabilitiesType`) under `Server`, with `ServerProfileArray`, `LocaleIdArray`, `MinSupportedSampleRate`, `MaxBrowseContinuationPoints`, `MaxArrayLength`, `MaxStringLength`, `MaxByteStringLength`, `MaxSessions` (custom `ns=1` NodeId, since the spec leaves it vendor-defined), a `ModellingRules` Folder, and an `OperationLimits` Object exposing `MaxNodesPerRead`, `MaxNodesPerWrite`, `MaxNodesPerBrowse`, `MaxNodesPerRegisterNodes`, and `MaxNodesPerTranslateBrowsePathsToNodeIds`.
+- `pkg/server/src/addressSpace/wellKnownIds.ts` — well-known NodeIds for all of the above.

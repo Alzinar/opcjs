@@ -27,6 +27,6 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/7.39
 
 ## Implementation
 
-- `packages/server/src/services/attributeService.ts` — `notifySemanticChangeIfApplicable()`.
-- `packages/server/src/subscription/subscriptionManager.ts` / `subscription.ts` — `notifySemanticChange()`.
-- `packages/server/src/subscription/monitoredItem.ts` — `markSemanticsChanged()` / bit-setting in `sample()`.
+- `pkg/server/src/services/attributeService.ts` — `notifySemanticChangeIfApplicable()`.
+- `pkg/server/src/subscription/subscriptionManager.ts` / `subscription.ts` — `notifySemanticChange()`.
+- `pkg/server/src/subscription/monitoredItem.ts` — `markSemanticsChanged()` / bit-setting in `sample()`.

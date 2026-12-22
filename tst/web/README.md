@@ -22,7 +22,7 @@ no UI; `npm test` launches the browser, runs the specs and exits.
 
 ## Running
 
-Build `packages/base`, `packages/client` and the RefServers first, or use `npm run test:int` from the
+Build `pkg/base`, `pkg/client` and the RefServers first, or use `npm run test:int` from the
 repository root.
 
 ```bash

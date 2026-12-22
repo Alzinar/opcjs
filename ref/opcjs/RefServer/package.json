@@ -20,8 +20,8 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "opcjs-base": "file:../../../packages/base",
-    "opcjs-server": "file:../../../packages/server"
+    "opcjs-base": "file:../../../pkg/base",
+    "opcjs-server": "file:../../../pkg/server"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

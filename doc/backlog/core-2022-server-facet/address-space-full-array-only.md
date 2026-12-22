@@ -25,6 +25,6 @@ If `WriteFullArrayOnly` is set to `1`, only full array writes are permitted; par
 ## Implementation
 
 **Files**:
-- `packages/server/src/addressSpace/node.ts` — `AccessLevelExFlags.WriteFullArrayOnly` (`0x400`) bit mask.
-- `packages/server/src/addressSpace/addressSpace.ts` — `populateCoreStructure()` creates a representative `FullArrayOnlyArray` Variable (`ns=1;i=3`) with `AccessLevelEx.WriteFullArrayOnly` set.
-- `packages/server/src/services/attributeService.ts` — `write()` reads the target node's `AccessLevelEx`; if `WriteFullArrayOnly` is set and the `WriteValue.indexRange` is non-empty, the write is rejected with `Bad_WriteNotSupported`.
+- `pkg/server/src/addressSpace/node.ts` — `AccessLevelExFlags.WriteFullArrayOnly` (`0x400`) bit mask.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateCoreStructure()` creates a representative `FullArrayOnlyArray` Variable (`ns=1;i=3`) with `AccessLevelEx.WriteFullArrayOnly` set.
+- `pkg/server/src/services/attributeService.ts` — `write()` reads the target node's `AccessLevelEx`; if `WriteFullArrayOnly` is set and the `WriteValue.indexRange` is non-empty, the write is rejected with `Bad_WriteNotSupported`.

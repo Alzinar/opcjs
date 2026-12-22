@@ -56,11 +56,11 @@ Online: https://reference.opcfoundation.org/NodeSets/ (namespace 0, `SelectionLi
 ## Verification
 
 - API and type:
-   - `packages/client/src/client.ts` (`getSelectionList`)
-   - `packages/client/src/selectionList.ts` (`SelectionList` type)
-   - `packages/client/src/index.ts` export
+   - `pkg/client/src/client.ts` (`getSelectionList`)
+   - `pkg/client/src/selectionList.ts` (`SelectionList` type)
+   - `pkg/client/src/index.ts` export
 - Unit tests:
-   - `packages/client/tests/selectionList.test.ts`
+   - `pkg/client/tests/selectionList.test.ts`
 
 ## Related Conformance Units
 

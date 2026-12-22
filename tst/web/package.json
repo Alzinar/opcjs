@@ -13,8 +13,8 @@
   "license": "MIT",
   "dependencies": {
     "@peculiar/x509": "^2.1.0",
-    "opcjs-base": "file:../../packages/base",
-    "opcjs-client": "file:../../packages/client",
+    "opcjs-base": "file:../../pkg/base",
+    "opcjs-client": "file:../../pkg/client",
     "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {

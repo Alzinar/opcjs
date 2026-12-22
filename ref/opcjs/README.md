@@ -34,7 +34,7 @@ control commands (see [Control channel](../README.md#control-channel), HTTP port
 `index.ts`; the address space is built in `addressSpace.ts`.
 
 `opcjs-server` only implements the WebSocket transport without TLS (see
-[`packages/server/src/transport/webSocketListener.ts`](../../packages/server/src/transport/webSocketListener.ts)),
+[`pkg/server/src/transport/webSocketListener.ts`](../../pkg/server/src/transport/webSocketListener.ts)),
 so its endpoint (`ws://localhost:62547/RefServer`) is unencrypted, unlike the
 other two RefServers' `opc.wss://` endpoints. The clients' `downgradeWssToWs()`
 (`tests/platform.ts`) rewrites the `wss://` scheme `opcjs-client`
