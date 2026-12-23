@@ -20,6 +20,7 @@ import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import type { Session } from '../sessions/session.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
 import { makeResponseHeader } from './responseHeader.js'
+import { containsDiagnosticInfo, refuseDiagnosticInfo } from './diagnosticInfoValue.js'
 import { applyIndexRange } from './indexRangeUtil.js'
 
 /**
@@ -100,7 +101,7 @@ export class AttributeService {
       const raw = this.addressSpace.read(item.nodeId, item.attributeId)
       const sliced = applyIndexRange(raw, item.indexRange)
 
-      return applyTimestamps(sliced, timestampsToReturn, now)
+      return applyTimestamps(refuseDiagnosticInfo(sliced), timestampsToReturn, now)
     })
 
     const response = new ReadResponse()
@@ -116,7 +117,8 @@ export class AttributeService {
    * Only the `Value` attribute may be written (Attribute Write Values /
    * Attribute Write Index / Attribute Write StatusCode & Timestamp
    * conformance units); writing any other attribute returns
-   * `Bad_NotWritable`.
+   * `Bad_NotWritable`. A value that contains a DiagnosticInfo is refused with
+   * `Bad_TypeMismatch` (OPC UA Part 6 §5.1.9).
    *
    * @param request - Decoded `WriteRequest` from the client
    * @param session - Validated session (provided for audit / future use)
@@ -162,6 +164,9 @@ export class AttributeService {
     }
 
     let newVariant = wv.value.value
+    if (containsDiagnosticInfo(newVariant)) {
+      return StatusCode.BadTypeMismatch
+    }
     if (wv.indexRange) {
       const accessLevelExDv = this.addressSpace.read(wv.nodeId, AttributeId.AccessLevelEx)
       const accessLevelEx = (accessLevelExDv.value?.value as number | undefined) ?? 0

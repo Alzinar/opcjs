@@ -144,6 +144,33 @@ public sealed class OpcjsAddressSpaceTests(OpcjsServerFixture server)
         }
     }
 
+    /// <summary>
+    /// A Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9). This stack fails to decode the whole
+    /// response if it does, so the server must return a status code for that node instead.
+    /// </summary>
+    [Fact]
+    public async Task RefusesADiagnosticInfoValue()
+    {
+        using ISession session = await server.Connect();
+        try
+        {
+            ushort ns = NamespaceIndex(session);
+
+            ReadResponse read = await session.ReadAsync(
+                null, 0, TimestampsToReturn.Neither,
+                ToReadValueIds([new NodeId("Scalar_DiagnosticInfo", ns), new NodeId("ReadOnly_Int32", ns)]), CancellationToken.None);
+
+            Assert.Equal(2, read.Results.Count);
+            Assert.Equal(StatusCodes.BadEncodingError, read.Results[0].StatusCode);
+            Assert.Equal(StatusCodes.Good, read.Results[1].StatusCode);
+            Assert.Equal(new Variant(42), read.Results[1].WrappedValue);
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
     /// <summary>The server returns the timestamps that were requested (OPC 10000-4 §5.11.2 and §7.40).</summary>
     [Theory]
     [InlineData(TimestampsToReturn.Neither, false, false)]
@@ -258,8 +285,8 @@ public sealed class OpcjsAddressSpaceTests(OpcjsServerFixture server)
     }
 
     /// <summary>
-    /// Structures, the kinds of NodeIds and properties. Leaves out <c>Scalar_DiagnosticInfo</c>, as this
-    /// version of the stack rejects a DiagnosticInfo in a Variant (OPC 10000-6 §5.1.9).
+    /// Structures, the kinds of NodeIds and properties. Leaves out <c>Scalar_DiagnosticInfo</c>,
+    /// see <see cref="RefusesADiagnosticInfoValue"/>.
     /// </summary>
     private static IEnumerable<(NodeId NodeId, Variant Value)> OtherValues(ushort ns) =>
     [

@@ -393,7 +393,7 @@ describe('common address space', () => {
   it('exposes the common address space on the uaNet2 RefServer', async () => {
     const client = await createClient();
 
-    await verifyCommonAddressSpaceOf(client, { hasMethods: true, hasDiagnosticInfo: false });
+    await verifyCommonAddressSpaceOf(client, { hasMethods: true, diagnosticInfo: 'missing' });
   }, 30_000);
 });
 

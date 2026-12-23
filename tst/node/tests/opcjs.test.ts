@@ -360,7 +360,7 @@ describe('common address space', () => {
         const client = await createClient();
 
         // opcjs-server has no Call service yet, so the Methods object is absent.
-        await verifyCommonAddressSpaceOf(client, { hasMethods: false });
+        await verifyCommonAddressSpaceOf(client, { hasMethods: false, diagnosticInfo: 'refused' });
     }, 30_000);
 });
 

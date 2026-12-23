@@ -22,6 +22,7 @@ export { ExtensionObjectEncoding } from './types/extensionObjectEncoding.js';
 export { LocalizedText } from './types/localizedText.js';
 export { NodeIdType, NodeId } from './types/nodeId.js';
 export { QualifiedName } from './types/qualifiedName.js';
+export { BuiltInType } from './types/builtinType.js';
 export { Variant } from './types/variant.js';
 export type { VariantValue, VariantArrayValue } from './types/variant.js';
 export { NumericRange } from './types/numericRange.js';

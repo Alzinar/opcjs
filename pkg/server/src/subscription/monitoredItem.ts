@@ -7,6 +7,7 @@ import {
 } from 'opcjs-base'
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import { refuseDiagnosticInfo } from '../services/diagnosticInfoValue.js'
 import { applyIndexRange } from '../services/indexRangeUtil.js'
 
 /** Bit 14 of a StatusCode: the semantics (engineering unit, definition, ...) of the variable changed (OPC UA Part 4 §7.39). */
@@ -91,7 +92,9 @@ export class MonitoredItem {
       return false
     }
 
-    const dataValue = applyIndexRange(addressSpace.read(this.nodeId, this.attributeId), this.indexRange)
+    const dataValue = refuseDiagnosticInfo(
+      applyIndexRange(addressSpace.read(this.nodeId, this.attributeId), this.indexRange),
+    )
 
     const semanticsChanged = this.semanticsChangedPending
     if (!this.hasChanged(dataValue) && !semanticsChanged) {

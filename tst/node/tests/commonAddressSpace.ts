@@ -82,18 +82,20 @@ export function project(value: unknown): unknown {
 /** What differs between the RefServers. */
 export type AddressSpaceOptions = {
     hasMethods: boolean;
-    /** Whether `Scalar_DiagnosticInfo` has a value, although a Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9). */
-    hasDiagnosticInfo?: boolean;
+    /**
+     * How the server returns `Scalar_DiagnosticInfo`. A Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9),
+     * so a server either has no value, or refuses to send it. Only uaNet1 sends it.
+     */
+    diagnosticInfo: 'sent' | 'missing' | 'refused';
 };
 
 type ExpectedValue = { nodeId: NodeId; expected: unknown };
 
-export function expectedValues({ hasDiagnosticInfo = true }: AddressSpaceOptions): ExpectedValue[] {
+export function expectedValues({ diagnosticInfo }: AddressSpaceOptions): ExpectedValue[] {
     const result: ExpectedValue[] = [
         { nodeId: id('Scalar_Variant'), expected: 'variant' },
         { nodeId: id('Scalar_ExtensionObject'), expected: { low: 1.5, high: 9.5 } },
         { nodeId: id('Scalar_DataValue'), expected: { value: 7, statusCode: StatusCode.Good } },
-        { nodeId: id('Scalar_DiagnosticInfo'), expected: hasDiagnosticInfo ? { symbolicId: 1, additionalInfo: 'info' } : undefined },
         { nodeId: NodeId.newNumeric(NS, 1000), expected: 1 },
         { nodeId: id('Id_String'), expected: 2 },
         { nodeId: new NodeId(NS, '1b4e28ba-2fa1-11d2-883f-b9a761bde3fb'), expected: 3 },
@@ -125,6 +127,10 @@ export function expectedValues({ hasDiagnosticInfo = true }: AddressSpaceOptions
         { nodeId: id('Child_000'), expected: 0 },
         { nodeId: id(`Child_${MANY_CHILDREN_COUNT - 1}`), expected: MANY_CHILDREN_COUNT - 1 },
     ];
+    if (diagnosticInfo !== 'refused') {
+        const expected = diagnosticInfo === 'sent' ? { symbolicId: 1, additionalInfo: 'info' } : undefined;
+        result.push({ nodeId: id('Scalar_DiagnosticInfo'), expected });
+    }
     for (const type of SCALAR_TYPES) {
         result.push({ nodeId: id(`Scalar_${type.name}`), expected: project(type.first) });
         result.push({ nodeId: id(`Array_${type.name}`), expected: [project(type.first), project(type.second)] });
@@ -154,6 +160,13 @@ export async function verifyCommonAddressSpace(client: Client, options: AddressS
         }
     }
     expect(mismatches).toEqual([]);
+
+    if (options.diagnosticInfo === 'refused') {
+        // Only this node fails, not the other one of the same request.
+        const [refused, other] = await client.read([id('Scalar_DiagnosticInfo'), id('ReadOnly_Int32')]);
+        expect(refused?.statusCode).toBe(StatusCode.BadEncodingError);
+        expect(other?.statusCode).toBe(StatusCode.Good);
+    }
 
     const large = await readProjected(client, id('LargeDoubleArray'));
     expect(large).toHaveLength(LARGE_ARRAY_LENGTH);

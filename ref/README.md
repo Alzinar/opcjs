@@ -33,7 +33,7 @@ which every server is verified against (`common address space` test in each `*.t
 | `Triangle` (Double) | Triangle wave 0 → 100 → 0, step 1 every 200 ms. |
 | `Static_Int32` (Int32 = 7) | Never changes on its own (keep-alive / no-data-change tests). |
 | `Scalars/Scalar_<Type>`, `Arrays/Array_<Type>` | One scalar and one 2-element array per BuiltInType from `Boolean` to `LocalizedText` (21 types). `Scalar_*` holds the array's first element. |
-| `Scalars/Scalar_Variant`, `_ExtensionObject` (a `Range`), `_DataValue`, `_DiagnosticInfo` | DataTypes `BaseDataType`, `Structure`, `DataValue`, `DiagnosticInfo`. On uaNet2, `Scalar_DiagnosticInfo` has no value: a Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9), and version 2.0 of the stack enforces that. |
+| `Scalars/Scalar_Variant`, `_ExtensionObject` (a `Range`), `_DataValue`, `_DiagnosticInfo` | DataTypes `BaseDataType`, `Structure`, `DataValue`, `DiagnosticInfo`. A Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9), so only uaNet1 returns the value of `Scalar_DiagnosticInfo`. On uaNet2 it has no value, because version 2.0 of the stack enforces the rule, and `opcjs-server` answers `Bad_EncodingError`. |
 | `Arrays/LargeDoubleArray` | 20 000 doubles — larger than one chunk. |
 | `NodeIds/Id_Numeric`, `Id_String`, `Id_Guid`, `Id_Opaque` | NodeIds `ns=2;i=1000`, `ns=2;s=Id_String`, `ns=2;g=1b4e28ba-2fa1-11d2-883f-b9a761bde3fb`, `ns=2;b=AQIDBA==`. Int32 values 1–4. |
 | `ReadOnly_Int32`, `WriteOnly_Int32`, `Timestamped_Int32`, `Historizing_Int32` | AccessLevel `CurrentRead`; `CurrentWrite`; read/write + `StatusWrite` + `TimestampWrite`; `CurrentRead` + `HistoryRead` with `Historizing = true`. |

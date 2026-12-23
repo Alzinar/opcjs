@@ -167,6 +167,7 @@ export function buildAddressSpace(): RefAddressSpace {
     id('Scalar_DataValue'), 'Scalar_DataValue', 23,
     Variant.newFrom(new DataValue(Variant.newFrom(uaInt32(7)), StatusCode.Good)), -1, scalarsFolder,
   );
+  // Not a valid value (OPC 10000-6 §5.1.9): checks that the server refuses to send it.
   addVariable(
     id('Scalar_DiagnosticInfo'), 'Scalar_DiagnosticInfo', 25,
     Variant.newFrom(new DiagnosticInfo({ symbolicId: 1, additionalInfo: 'info' })), -1, scalarsFolder,
