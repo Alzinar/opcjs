@@ -6,7 +6,7 @@ namespace RefServer;
 
 /// <summary>
 /// Minimal, localhost-only, raw-TCP control listener used exclusively by the ref test suite
-/// (tst/node/tests/uaNet.test.ts). Not part of the OPC UA protocol: a client
+/// (tst/node/tests/uaNet1.test.ts). Not part of the OPC UA protocol: a client
 /// connects, sends a single line (<c>"Shutdown &lt;estimatedReturnTimeEpochMs&gt;"</c>, <c>"Running"</c>,
 /// <c>"DropConnections"</c>, <c>"CloseSessions"</c>, <c>"SessionCount"</c>, <c>"AddNamespace &lt;uri&gt;"</c>,
 /// <c>"SetMaxSessions &lt;n&gt;"</c>, <c>"SetMaxSessionTimeout &lt;ms&gt;"</c>, <c>"WriteCount"</c>,

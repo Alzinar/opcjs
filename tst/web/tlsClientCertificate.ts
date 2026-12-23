@@ -1,7 +1,7 @@
 /**
- * TLS client certificate presented by headless Chromium to ref/uaNet/RefServer.
+ * TLS client certificate presented by headless Chromium to ref/uaNet1/RefServer.
  *
- * uaNet's opc.wss:// listener (Kestrel) requests an optional TLS client certificate.
+ * uaNet1's opc.wss:// listener (Kestrel) requests an optional TLS client certificate.
  * Chromium cancels a WebSocket opening handshake when a server asks for one and no
  * certificate gets selected ("WebSocket opening handshake was canceled"), so Playwright
  * has to present one. The server validates it like an OPC UA application certificate,

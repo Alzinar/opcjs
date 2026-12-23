@@ -152,11 +152,15 @@ export async function verifyRecoveryFromLossDuringLogin(
     });
 }
 
-/** connect() does not wait for a network that is down, but reports it at once. */
+/**
+ * connect() does not wait for a network that is down, but reports it at once. Then the network fails
+ * at each message of the client from `firstMessage` on.
+ */
 export async function verifyConnectWithoutNetwork(
     endpointUrl: string,
     proxyPort: number,
     control: ControlCommand,
+    firstMessage = 1,
 ): Promise<void> {
     await withClient(endpointUrl, proxyPort, control, async (client, proxy) => {
         await proxy('GoDown');
@@ -165,7 +169,7 @@ export async function verifyConnectWithoutNetwork(
         } finally {
             await proxy('GoUp');
         }
-        for (let message = 1; message <= 3; message++) {
+        for (let message = firstMessage; message <= 3; message++) {
             await proxy(`ResetNext ${message}`);
             const error: unknown = await client.connect().catch((reason: unknown) => reason);
             expect(error, `message ${message}`).toBeInstanceOf(Error);

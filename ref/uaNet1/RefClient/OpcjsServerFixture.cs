@@ -63,7 +63,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     /// </summary>
     public async Task<ApplicationConfiguration> CreateConfiguration(string pkiDirectory)
     {
-        string pkiRoot = Path.Combine(FindRepoRoot(), "tmp", "ref", "uaNet", "RefClient", pkiDirectory);
+        string pkiRoot = Path.Combine(FindRepoRoot(), "tmp", "ref", "uaNet1", "RefClient", pkiDirectory);
 
         const string applicationName = "RefClient";
         var application = new ApplicationInstance(Telemetry)

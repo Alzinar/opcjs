@@ -12,8 +12,8 @@ no UI; `npm test` launches the browser, runs the specs and exits.
   (raw TCP / HTTP without CORS headers, unreachable from a page) are driven
   through Vitest browser commands executed in Node, like the proxy that loses connections, and the `wss://` → `ws://`
   downgrade wraps the browser's native `WebSocket`.
-- `tlsClientCertificate.ts` — `uaNet/RefServer`'s Kestrel `wss://` listener
-  requests an (optional) TLS client certificate; Chromium cancels a WebSocket
+- `tlsClientCertificate.ts` — `uaNet1/RefServer`'s Kestrel `wss://` listener
+  requests an (optional) TLS client certificate (`uaNet2` does not); Chromium cancels a WebSocket
   opening handshake when that happens and no certificate gets selected, so
   Playwright presents an OPC UA-style certificate (generated with
   `opcjs-base`) for the ports 62544 and 62555 (the proxy that loses connections) of `localhost` and of the machine's host name, which the

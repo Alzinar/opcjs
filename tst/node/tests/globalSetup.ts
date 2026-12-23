@@ -18,11 +18,41 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-let serverProcess: ChildProcess | null = null;
-let securityServerProcess: ChildProcess | null = null;
-let opcjsServerProcess: ChildProcess | null = null;
+type RefServer = {
+    name: string;
+    /** Folder below ref/, which is the working directory of the server. */
+    directory: string;
+    command: string;
+    args: string[];
+    /** Matches the command lines of the server, including one that an interrupted run left behind. */
+    processPattern: string;
+};
 
-const securityServerPattern = 'uaNet/SecurityRefServer/bin/.*/SecurityRefServer$';
+/** `dotnet run` starts the built executable as a separate process, which has to be stopped as well. */
+function dotnetServer(directory: string): RefServer {
+    const executable = path.basename(directory);
+    return {
+        name: directory,
+        directory,
+        command: 'dotnet',
+        args: ['run'],
+        processPattern: `${directory}/bin/.*/${executable}$`,
+    };
+}
+
+const refServers: RefServer[] = [
+    dotnetServer('uaNet1/RefServer'),
+    dotnetServer('uaNet2/RefServer'),
+    {
+        name: 'opcjs/RefServer',
+        directory: 'opcjs/RefServer',
+        command: 'node',
+        args: [path.resolve(__dirname, '../../../ref/opcjs/RefServer/dist/index.js')],
+        processPattern: 'opcjs/RefServer/dist/index\\.js',
+    },
+];
+
+let processes: ChildProcess[] = [];
 
 const serverLogging = process.env.OPCUA_SERVER_LOGGING === '1';
 
@@ -122,73 +152,40 @@ export async function setup(): Promise<void> {
         return;
     }
 
-    const serverDir = path.resolve(__dirname, '../../../ref/uaNet/RefServer');
-    const securityServerDir = path.resolve(__dirname, '../../../ref/uaNet/SecurityRefServer');
-    const opcjsServerDir = path.resolve(__dirname, '../../../ref/opcjs/RefServer');
-
     log('DEBUG', 'globalSetup', 'Killing any leftover server processes...');
-    // Kill any leftover server processes from a previous (interrupted) run.
-    // `dotnet run` produces an apphost binary at bin/<Config>/<tfm>/RefServer, while a
-    // published/copied build is invoked as `dotnet RefServer.dll` — match both.
-    await killLeftovers('uaNet/RefServer/bin/.*/RefServer$|RefServer\\.dll');
-    await killLeftovers(securityServerPattern);
-    await killLeftovers('opcjs/RefServer/dist/index\\.js');
+    await Promise.all(refServers.map(({ processPattern }) => killLeftovers(processPattern)));
     // Give the OS a moment to release the ports.
     await new Promise<void>((resolve) => setTimeout(resolve, 500));
 
-    log('DEBUG', 'globalSetup', 'Starting RefServer...');
-    serverProcess = await startServer('RefServer', 'dotnet', ['run'], serverDir, 'Server started.');
+    log('DEBUG', 'globalSetup', 'Starting the RefServers...');
+    const results = await Promise.allSettled(refServers.map(({ name, directory, command, args }) =>
+        startServer(name, command, args, path.resolve(__dirname, '../../../ref', directory), 'Server started.')));
+    processes = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) {
+        await stopServers();
+        throw failure.reason;
+    }
+}
 
-    log('DEBUG', 'globalSetup', 'Starting SecurityRefServer...');
-    securityServerProcess = await startServer(
-        'SecurityRefServer', 'dotnet', ['run'], securityServerDir, 'Server started.',
-    );
-
-    log('DEBUG', 'globalSetup', 'Starting opcjs RefServer...');
-    opcjsServerProcess = await startServer(
-        'opcjsRefServer', 'node', [path.join(opcjsServerDir, 'dist', 'index.js')], opcjsServerDir, 'Server started.',
-    );
+async function stopServers(): Promise<void> {
+    const running = processes;
+    processes = [];
+    await Promise.all(running.map((proc) => new Promise<void>((resolve) => {
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+            resolve();
+            return;
+        }
+        proc.on('exit', () => resolve());
+        proc.kill('SIGKILL');
+    })));
+    await Promise.all(refServers.map(({ processPattern }) => killLeftovers(processPattern)));
+    log('DEBUG', 'globalSetup', 'RefServers stopped.');
 }
 
 export async function teardown(): Promise<void> {
     if (process.env.OPCUA_EXTERNAL_SERVER === '1') {
         return;
     }
-
-    if (serverProcess) {
-        log('DEBUG', 'globalSetup', 'Stopping RefServer...');
-        const proc = serverProcess;
-        serverProcess = null;
-        await new Promise<void>((resolve) => {
-            proc.on('exit', () => resolve());
-            proc.kill('SIGKILL');
-        });
-        // `dotnet run` spawns the apphost as a separate child process, which is not
-        // terminated by killing the `dotnet run` process itself — clean it up too.
-        await killLeftovers('uaNet/RefServer/bin/.*/RefServer$');
-        log('DEBUG', 'globalSetup', 'RefServer stopped.');
-    }
-
-    if (securityServerProcess) {
-        log('DEBUG', 'globalSetup', 'Stopping SecurityRefServer...');
-        const proc = securityServerProcess;
-        securityServerProcess = null;
-        await new Promise<void>((resolve) => {
-            proc.on('exit', () => resolve());
-            proc.kill('SIGKILL');
-        });
-        await killLeftovers(securityServerPattern);
-        log('DEBUG', 'globalSetup', 'SecurityRefServer stopped.');
-    }
-
-    if (opcjsServerProcess) {
-        log('DEBUG', 'globalSetup', 'Stopping opcjs RefServer...');
-        const proc = opcjsServerProcess;
-        opcjsServerProcess = null;
-        await new Promise<void>((resolve) => {
-            proc.on('exit', () => resolve());
-            proc.kill('SIGKILL');
-        });
-        log('DEBUG', 'globalSetup', 'opcjs RefServer stopped.');
-    }
+    await stopServers();
 }

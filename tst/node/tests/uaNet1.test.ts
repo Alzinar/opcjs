@@ -1,0 +1,370 @@
+/**
+ * Integration test – Discovery Client Configure Endpoint conformance unit
+ * (OPC UA Part 4, §5.4.3) and read-Integer interop check against the uaNet1
+ * RefServer (ref/uaNet1/RefServer), which uses version 1.5 of the UA-.NETStandard stack.
+ *
+ * The server is started automatically by the global setup (globalSetup.ts)
+ * before Vitest executes any test in this suite.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from 'opcjs-client';
+import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
+import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
+import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { verifyForcedDisconnect, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { referenceCredentials, sendControlCommandTcp, sendProxyCommand, setServerStateTcp, startConnectionProxy } from './platform.js';
+
+const endpointUrl = 'wss://localhost:62544/RefServer/';
+// Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet1/RefServer).
+const controlPort = 62549;
+// Port of the proxy that loses connections (see connectionProxy.ts); also set in tst/web/vitest.config.ts.
+const proxyPort = 62555;
+
+async function control(line: string): Promise<string> {
+  return sendControlCommandTcp(controlPort, line);
+}
+
+async function createClient(): Promise<Client> {
+  return createClientFor(endpointUrl);
+}
+
+const refUserName = referenceCredentials.userName;
+const refPassword = referenceCredentials.password;
+
+// Runs first: DropConnections also severs connections lingering from earlier tests of this file,
+// which would surface as unhandled rejections inside their (already finished) clients.
+describe('drop connections', () => {
+  it('drops open connections of the uaNet1 RefServer', async () => {
+    await verifyDropConnections(endpointUrl, control);
+  });
+});
+
+describe.each(securedModes)('Basic256Sha256 with %s', (_name, mode) => {
+  it('reads a value', async () => {
+    await verifySecuredRead(endpointUrl, mode);
+  });
+
+  it('writes and reads a value that spans several chunks', async () => {
+    await verifySecuredChunks(endpointUrl, mode);
+  }, 20_000);
+
+  it('keeps working when the security token is renewed', async () => {
+    await verifyTokenRenewal(endpointUrl, mode);
+  }, 40_000);
+
+  it('reconnects after the connection was dropped', async () => {
+    await verifySecuredReconnect(endpointUrl, mode, control);
+  }, 20_000);
+
+  it.skipIf(!refUserName || !refPassword)('accepts a user name and password', async () => {
+    await verifySecuredUserName(endpointUrl, mode, refUserName ?? '', refPassword ?? '');
+  });
+});
+
+describe('Basic256Sha256', () => {
+  it('is selected when the client does not allow SecurityPolicy None', async () => {
+    await verifyAutomaticEndpointSelection(endpointUrl);
+  });
+
+  it('is not used with a server that the client does not trust', async () => {
+    await verifyUntrustedServerRejected(endpointUrl, control);
+  });
+});
+
+describe('getEndpoints', () => {
+  it('discovers the endpoints exposed by the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifyGetEndpoints(client, endpointUrl);
+  });
+
+  it('reads the Integer variable from the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifyReadInteger(client);
+  });
+});
+
+describe('impersonate', () => {
+  it.skipIf(!refUserName || !refPassword)('rejects bad credentials and reconnects with the configured identity', async () => {
+    if (!refUserName || !refPassword) {
+      throw new Error('Impersonation test credentials are not configured.');
+    }
+    await verifyImpersonate(await createClient(), refUserName, refPassword);
+  });
+});
+
+describe('session', () => {
+  it('creates, activates and closes an anonymous session', async () => {
+    await verifySessionLifecycle(endpointUrl, control);
+  });
+
+  it('serves multiple independent sessions', async () => {
+    await verifyIndependentSessions(endpointUrl);
+  });
+
+  it('uses authentication tokens that cannot be guessed', async () => {
+    await verifySecretAuthenticationTokens(endpointUrl);
+  });
+
+  it('keeps a single session when calls overlap connect()', async () => {
+    await verifySingleSessionOfOverlappingCalls(endpointUrl, control);
+  });
+
+  it('is closed by a client that reconnected in the meantime', async () => {
+    await verifySessionClosedAfterReconnect(endpointUrl, control);
+  }, 20_000);
+
+  it('is closed when the login is rejected', async () => {
+    // Without credentials, the server does not offer user names, which the client notices on its own.
+    await verifySessionClosedAfterRejectedLogin(endpointUrl, control, refUserName && refPassword
+      ? { statusCode: StatusCode.BadIdentityTokenRejected }
+      : { message: expect.stringContaining('not supported by server') });
+  });
+
+  it('can be closed before its activation, but only from its own channel', async () => {
+    await verifyCloseUnactivatedSession(endpointUrl, control, StatusCode.BadSecureChannelIdInvalid);
+  });
+
+  it('is not activated with an invalid user identity token', async () => {
+    await verifyInvalidUserTokens(endpointUrl, {
+      'unknown type': StatusCode.BadUserAccessDenied,
+      'malformed userName': StatusCode.BadDecodingError,
+      'malformed anonymous': StatusCode.BadDecodingError,
+      // UA-.NETStandard accepts anonymous users with any policyId.
+      anonymous: StatusCode.Good,
+    });
+  });
+});
+
+describe('connection loss', () => {
+  beforeAll(() => startConnectionProxy(proxyPort, 62544));
+  afterAll(() => sendProxyCommand(proxyPort, 'Stop'));
+
+  it.each(connectionLosses)('is repaired without a subscription if the connection %s', async (_name, loseConnection) => {
+    await verifyConnectionReplaced(endpointUrl, proxyPort, control, loseConnection);
+  }, 20_000);
+
+  it.each(connectionLosses)('is repaired with a subscription if the connection %s', async (_name, loseConnection) => {
+    await verifySubscriptionResumed(endpointUrl, proxyPort, control, loseConnection);
+  }, 20_000);
+
+  it.each([
+    ['without', { hasSubscription: false }],
+    ['with', { hasSubscription: true }],
+  ])('is repaired %s a subscription if the connection is lost again during the login', async (_name, options) => {
+    await verifyRecoveryFromLossDuringLogin(endpointUrl, proxyPort, control, options);
+  }, 40_000);
+
+  it('makes connect() fail at once', async () => {
+    await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
+  }, 20_000);
+
+  it.each([
+    ['write()', countedWrite],
+    ['callMethod()', countedCall],
+  ])('does not repeat %s if the server may have executed it', async (_name, request) => {
+    await verifyInterruptedRequestNotRepeated(endpointUrl, proxyPort, control, request);
+  }, 20_000);
+
+  it.each([
+    ['write()', countedWrite],
+    ['callMethod()', countedCall],
+  ])('makes %s wait for the new connection if it was not sent yet', async (_name, request) => {
+    await verifyRequestSentAfterReconnect(endpointUrl, proxyPort, control, request);
+  }, 20_000);
+});
+
+describe('reconnecting', () => {
+  it('continues while the server has too many sessions', async () => {
+    await verifyRecoveryFromSessionLimit(endpointUrl, control);
+  }, 20_000);
+
+  it('ends if the server refuses the login, which is reported', async () => {
+    await verifyRefusedLoginReported(endpointUrl, control);
+  }, 20_000);
+
+  it('reports subscriptions that ended with their session', async () => {
+    await verifyLostSubscriptionsReported(endpointUrl, control);
+  }, 20_000);
+});
+
+// The other checks need an endpoint that stops answering, which only opcjs/RefServer has.
+describe('request timeout', () => {
+  it('does not apply to waiting for notifications', async () => {
+    await verifySubscriptionOutlivesRequestTimeout(endpointUrl, control);
+  }, 20_000);
+});
+
+describe('lost session', () => {
+  it('does not make the client reconnect repeatedly because of its subscriptions', async () => {
+    await verifySubscriptionLostWithSession(endpointUrl, control);
+  }, 20_000);
+});
+
+describe('forced disconnect', () => {
+  it('drops the connection without waiting for the server', async () => {
+    await verifyForcedDisconnect(endpointUrl, control);
+  });
+});
+
+describe('attribute read', () => {
+  it('reads NamespaceArray', async () => {
+    await verifyReadNamespaceArray(endpointUrl);
+  });
+
+  it('reads ServerArray', async () => {
+    await verifyReadServerArray(endpointUrl);
+  });
+
+  it('returns BadNodeIdUnknown for an absent node', async () => {
+    await verifyReadUnknownNode(endpointUrl);
+  });
+
+  it('reads multiple nodes in a single request', async () => {
+    await verifyReadMultipleNodes(endpointUrl);
+  });
+
+  it.each([
+    ['Neither', TimestampsToReturnEnum.Neither],
+    ['Server', TimestampsToReturnEnum.Server],
+    ['Source', TimestampsToReturnEnum.Source],
+    ['Both', TimestampsToReturnEnum.Both],
+  ])('honours timestampsToReturn %s', async (_name, timestampsToReturn) => {
+    await verifyTimestampsToReturn(endpointUrl, timestampsToReturn);
+  });
+});
+
+describe('publish', () => {
+  it('delivers the initial value and changes of a monitored item', async () => {
+    await verifyPublishDataChanges(endpointUrl);
+  }, 20_000);
+
+  it('returns BadSubscriptionIdInvalid when monitoring on an unknown subscription', async () => {
+    await verifyMonitorUnknownSubscription(endpointUrl);
+  });
+
+  it('returns BadNoSubscription when publishing without a subscription', async () => {
+    await verifyPublishWithoutSubscription(endpointUrl);
+  });
+
+  it('delivers a keep-alive when no data changed', async () => {
+    await verifyKeepAlive(endpointUrl);
+  }, 20_000);
+});
+
+describe('write', () => {
+  it('writes and reads back an Int64 array on the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifyReadWriteInt64Array(client);
+  });
+});
+
+describe('subscribe', () => {
+  it('receives changing values for the Integer variable from the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifySubscribeChangingNumber(client);
+  }, 15_000);
+});
+
+describe('detect shutdown', () => {
+  it('detects a server shutdown announcement and reconnects afterwards', async () => {
+    const client = await createClientFor(endpointUrl, (configuration) => {
+      // Poll far faster than the 25 s production default so the test doesn't have to
+      // wait that long for the keep-alive read to observe the shutdown. uaNet1 doesn't
+      // report a real EstimatedReturnTime (that field is nonstandard — opcjs-only, see
+      // ServerStatusDataType, OPC UA Part 5 §12.10), so the reconnect falls back to
+      // shutdownReconnectDelayMs; shrink that too.
+      configuration.keepAliveIntervalMs = 200;
+      configuration.minReconnectDelayMs = 100;
+      configuration.shutdownReconnectDelayMs = 200;
+    });
+
+    await verifyDetectShutdown(client, (state, estimatedReturnTime) => setServerStateTcp(controlPort, state, estimatedReturnTime));
+  }, 20_000);
+});
+
+describe('common address space', () => {
+  it('exposes the common address space on the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifyCommonAddressSpaceOf(client, { hasMethods: true });
+  }, 30_000);
+});
+
+describe('control channel', () => {
+  it('tracks sessions, adds namespaces and closes sessions of the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifyControlChannel(client, control);
+  }, 30_000);
+
+  it('rejects sessions above the limit set via SetMaxSessions on the uaNet1 RefServer', async () => {
+    await verifySessionLimit(createClient, control);
+  }, 30_000);
+
+  it('expires idle sessions after the timeout set via SetMaxSessionTimeout on the uaNet1 RefServer', async () => {
+    const client = await createClient();
+
+    await verifySessionTimeout(client, control);
+  }, 40_000);
+});
+
+describe('browse', () => {
+  it('browses Root, Types recursively and a leaf variable on the uaNet1 RefServer', async () => {
+    await verifyBrowse(await createClient());
+    // More than 3000 requests one after another, which take 20 to 30 s in Chromium.
+  }, 90_000);
+});
+
+
+describe('callMethod', () => {
+  it('Add returns the sum of two Int32 arguments', async () => {
+    await verifyCallAdd(await createClient());
+  });
+
+  it('HashStringToMd5 returns MD5 hash of input string as ByteString', async () => {
+    await verifyHashStringToMd5(await createClient());
+  });
+
+  it('Md5HashToHex converts MD5 ByteString to lowercase hex string', async () => {
+    await verifyMd5HashToHex(await createClient());
+  });
+
+  it('HexToBytes converts hex string back to ByteString', async () => {
+    await verifyHexToBytes(await createClient());
+  });
+
+  it('round-trip: HashStringToMd5 -> Md5HashToHex -> HexToBytes reproduces original hash', async () => {
+    await verifyHashRoundTrip(await createClient());
+  });
+
+  it('EchoByteString round-trips a large payload (> 66000 bytes) correctly', async () => {
+    await verifyEchoLargeByteString(await createClient());
+  }, 30_000);
+
+  it('EchoLocalizedText round-trips a LocalizedText with locale and text', async () => {
+    await verifyEchoLocalizedText(await createClient());
+  });
+
+  it('SumDoubleArray sums an array of doubles passed as a single array argument', async () => {
+    await verifySumDoubleArray(await createClient());
+  });
+
+  it('EchoLocalizedTextArray round-trips an array of LocalizedText values', async () => {
+    await verifyEchoLocalizedTextArray(await createClient());
+  });
+});
+
+
+describe('subscribeEvent', () => {
+  it('receives ordered condition refresh events with default fields', async () => {
+    await verifyConditionRefreshEvents(await createClient());
+  }, 15_000);
+});

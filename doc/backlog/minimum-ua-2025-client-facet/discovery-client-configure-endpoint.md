@@ -27,9 +27,10 @@ SecureChannel, bypassing an internal `GetEndpoints` round-trip entirely. See
 [discoveryService.test.ts](../../../pkg/client/tests/discoveryService.test.ts).
 
 Cross-SDK interop coverage:
-[uaNet.test.ts](../../../tst/node/tests/uaNet.test.ts) and
+[uaNet1.test.ts](../../../tst/node/tests/uaNet1.test.ts),
+[uaNet2.test.ts](../../../tst/node/tests/uaNet2.test.ts) and
 [opcjs.test.ts](../../../tst/node/tests/opcjs.test.ts) each call
-`Client.getEndpoints()` against a real reference server (uaNet, opcjs) and assert the
+`Client.getEndpoints()` against a real reference server (uaNet1, uaNet2, opcjs) and assert the
 returned `EndpointDescription[]` is well-formed (run both in Node.js and, via
 `tst/web`, in headless Chromium).
 

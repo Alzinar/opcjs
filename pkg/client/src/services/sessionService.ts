@@ -120,12 +120,16 @@ export class SessionService extends ServiceBase {
         // open62541's "wss:") — strip it from both sides so either form matches.
         const stripOpcSchemePrefix = (protocol: string): string => protocol.replace(/^opc\./, '')
 
+        // Servers may add a slash to the path that the client has connected to, or
+        // leave it out: UA-.NETStandard 2.0 returns "/Server/" for "/Server".
+        const stripTrailingSlash = (path: string): string => path.replace(/\/$/, '')
+
         // Match on protocol and path only; host and port are normalized away so
         // that internally-addressed endpoints are still found.
         const serverEndpoint = response.serverEndpoints?.find(currentEndpoint => {
             const normalized = normalizeEndpointUrl(currentEndpoint.endpointUrl as string)
             return stripOpcSchemePrefix(normalized.protocol) === stripOpcSchemePrefix(clientConnectionUrl.protocol)
-                && normalized.pathname === clientConnectionUrl.pathname
+                && stripTrailingSlash(normalized.pathname) === stripTrailingSlash(clientConnectionUrl.pathname)
                 && currentEndpoint.securityMode === securityMode
                 && currentEndpoint.securityPolicyUri === securityPolicyUri
         })

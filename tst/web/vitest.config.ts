@@ -16,9 +16,9 @@ const tlsPkiBaseDir = path.resolve(here, '../..', 'tmp', 'tst', 'web', 'tls-pki'
 
 const tlsClientCertificate = await loadTlsClientCertificate(tlsPkiBaseDir);
 
-// uaNet/RefServer advertises its endpoints with the host name of the machine instead of localhost.
+// uaNet1/RefServer advertises its endpoints with the host name of the machine instead of localhost.
 const uaNetHostNames = ['localhost', hostname().toLowerCase()];
-/** The server itself, and the proxy to it that uaNet.test.ts uses to lose connections. */
+/** The server itself, and the proxy to it that uaNet1.test.ts uses to lose connections. */
 const uaNetPorts = [62544, 62555];
 
 // The browser can't open raw TCP sockets and the HTTP control endpoint sends no CORS
@@ -36,7 +36,7 @@ const setServerStateTcpCommand: BrowserCommand<[number, ServerState, number?]> =
 const setServerStateHttpCommand: BrowserCommand<[string, ServerState, number?]> =
     (_ctx, url, state, estimatedReturnTime) => setServerStateHttp(url, state, estimatedReturnTime);
 
-// The browser has no access to the environment, so the optional credentials of the uaNet RefServer
+// The browser has no access to the environment, so the optional credentials of the uaNet RefServers
 // are handed over. They only exist in memory.
 const referenceCredentials: Record<string, string> = {};
 for (const name of ['OPCUA_REF_USERNAME', 'OPCUA_REF_PASSWORD']) {

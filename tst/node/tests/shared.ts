@@ -5,7 +5,7 @@ import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
     ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
     HASH_STRING_TO_MD5_METHOD, HEX_TO_BYTES_METHOD, MD5_HASH_TO_HEX_METHOD, METHODS_OBJECT,
-    SUM_DOUBLE_ARRAY_METHOD, verifyCommonAddressSpace,
+    SUM_DOUBLE_ARRAY_METHOD, type AddressSpaceOptions, verifyCommonAddressSpace,
 } from './commonAddressSpace.js';
 import { RawClient } from './rawClient.js';
 
@@ -235,7 +235,7 @@ export async function verifyControlChannel(client: Client, control: ControlComma
 }
 
 /** Connects `client` and asserts the server exposes the common address space (see commonAddressSpace.ts). */
-export async function verifyCommonAddressSpaceOf(client: Client, options: { hasMethods: boolean }): Promise<void> {
+export async function verifyCommonAddressSpaceOf(client: Client, options: AddressSpaceOptions): Promise<void> {
     try {
         await client.connect();
         await verifyCommonAddressSpace(client, options);
@@ -290,7 +290,7 @@ export async function verifySessionTimeout(client: Client, control: ControlComma
  * the client currently surfaces unhandled rejections when its channel is dropped underneath it.
  */
 export async function verifyDropConnections(endpointUrl: string, control: ControlCommand): Promise<void> {
-    const socket = new WebSocket(endpointUrl, 'opcua+uacp');
+    const socket = new WebSocket(endpointUrl.replace(/^opc\./, ''), 'opcua+uacp');
     socket.binaryType = 'arraybuffer';
 
     const messages: string[] = [];
@@ -666,7 +666,7 @@ async function withRawClient(endpointUrl: string, action: (client: RawClient) =>
 
 /**
  * Returns the service result of a request. A failed service may be answered with a ServiceFault
- * (uaNet; `issueServiceRequest` rejects) or with the regular response type (opcjs-server).
+ * (uaNet1; `issueServiceRequest` rejects) or with the regular response type (opcjs-server).
  */
 async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResult?: number } }>): Promise<number | undefined> {
     try {

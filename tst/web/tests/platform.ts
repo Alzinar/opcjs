@@ -97,3 +97,10 @@ export function downgradeWssToWs(_implementation: WebSocketImplementation = 'bui
 
     globalThis.WebSocket = TestWebSocket;
 }
+
+/**
+ * Whether the WebSocket connects a second time on its own if the connection is reset when it sends its
+ * first TLS message. Chromium does, so the client cannot notice such a reset. It does not apply to
+ * `uaNet1/RefServer`: Playwright handles TLS itself for servers that get a client certificate.
+ */
+export const redialsAfterTlsHello = true;

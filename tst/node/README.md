@@ -15,7 +15,7 @@ npm run tsc             # type-check the tests
 
 ## Contents
 
-- `tests/uaNet.test.ts`, `tests/opcjs.test.ts` —
+- `tests/uaNet1.test.ts`, `tests/uaNet2.test.ts`, `tests/opcjs.test.ts` —
   one file per RefServer, calling the same shared helpers with the same test
   names: getEndpoints and read-Integer, impersonation, sessions, attribute
   reads, publishing, Int64 array write,
@@ -26,11 +26,9 @@ npm run tsc             # type-check the tests
   method and event suites are `describe.skip` in `opcjs.test.ts` because `opcjs-server`
   has no user authentication, Call service or event support. See
   [`ref/README.md`](../../ref/README.md#what-the-specs-cover) for the full table.
-- `tests/uaNetSecurity.test.ts` — untrusted clients, long passwords and issued tokens against
-  `ref/uaNet/SecurityRefServer`.
 - `tests/certificateStore.test.ts` — certificate management through the platform's
   default certificate store; needs no server.
-- `tests/basic256Sha256.ts` — assertions for secured channels, used by both RefServer test files.
+- `tests/basic256Sha256.ts` — assertions for secured channels, used by all RefServer test files.
 - `tests/clientTrust.ts`, `tests/encryptedSecrets.ts` — assertions for servers that only accept trusted
   clients, and for encrypted user tokens.
 - `tests/connectionLoss.ts`, `tests/connectionProxy.ts` — assertions for a client that loses its connection,

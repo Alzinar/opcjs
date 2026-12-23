@@ -86,9 +86,10 @@ RefServers, their common address space and their control channel.
   `tst/web`. Do not write separate browser specs. Put code that differs between the two into
   `platform.ts`, in both packages, with the same exports.
 - Put the assertions into `verify*` helpers (`shared.ts`, or an own module for a larger topic, like
-  `basic256Sha256.ts`). Call them with the same test names from `uaNet.test.ts` (OPC Foundation
-  server) and `opcjs.test.ts` (opcjs server).
-- Server features also need a test with the OPC Foundation client, in `ref/uaNet/RefClient`.
+  `basic256Sha256.ts`). Call them with the same test names from `uaNet1.test.ts` and `uaNet2.test.ts` (OPC
+  Foundation servers, version 1.5 and 2.0) and `opcjs.test.ts` (opcjs server).
+- Server features also need a test with the OPC Foundation client, in `ref/uaNet1/RefClient` and
+  `ref/uaNet2/RefClient`.
 - Cover the normal case and at least one rejection. For features that affect the connection, also
   cover reconnecting.
 - If a RefServer does not offer the feature, extend the RefServer. Use `describe.skip` only if it

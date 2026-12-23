@@ -1,7 +1,7 @@
 /**
  * RefServer — reference OPC UA server built with `opcjs-server`, used to
  * exercise `opcjs-client` (via tst/node and tst/web) against a server built
- * from the opcjs stack itself, mirroring ref/uaNet/RefServer.
+ * from the opcjs stack itself, mirroring ref/uaNet1/RefServer.
  *
  * Exposes the address space shared by all RefServers (see addressSpace.ts and
  * "Common address space" in ref/README.md), in a dedicated custom namespace

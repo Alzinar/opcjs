@@ -18,7 +18,7 @@ export type ServerState = 'Running' | 'Shutdown';
  * ref/README.md) over a raw-TCP, line-based test-only control listener: connects to `port`,
  * sends `line`, and expects a reply starting with `OK`. Resolves with whatever follows `OK`
  * (the command's payload, possibly empty). Used by servers whose control channel is a plain
- * TCP listener (ref/uaNet/RefServer's ControlServer.cs) rather than HTTP.
+ * TCP listener (ControlServer.cs of the uaNet RefServers) rather than HTTP.
  */
 export async function sendControlCommandTcp(port: number, line: string): Promise<string> {
     return new Promise((resolve, reject) => {

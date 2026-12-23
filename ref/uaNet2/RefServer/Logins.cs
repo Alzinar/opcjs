@@ -6,16 +6,33 @@ using Opc.Ua;
 using Opc.Ua.Identity;
 using Opc.Ua.Server;
 
-namespace SecurityRefServer;
+namespace RefServer;
 
 /// <summary>
-/// The user names and access tokens this server accepts. They are created on request of a test and
-/// only kept in memory, so no secret has to be configured or stored.
+/// Decides who may log in: anonymous users, users with a password, and the owner of an access token.
+/// The secrets that the tests request are random and only kept in memory.
 /// </summary>
-internal sealed class Credentials
+internal sealed class Logins
 {
     private readonly ConcurrentDictionary<string, byte[]> passwords = new(StringComparer.Ordinal);
     private byte[]? accessToken;
+
+    /// <param name="userName">Name of a user that exists from the start, or null or empty for none.</param>
+    /// <param name="password">Password of the user; has to be set if there is a user.</param>
+    public Logins(string? userName, string? password)
+    {
+        if (string.IsNullOrEmpty(userName) != string.IsNullOrEmpty(password))
+        {
+            throw new InvalidOperationException("Set both OPCUA_REF_USERNAME and OPCUA_REF_PASSWORD, or neither.");
+        }
+        if (!string.IsNullOrWhiteSpace(userName))
+        {
+            passwords[userName] = Encoding.UTF8.GetBytes(password!);
+        }
+    }
+
+    /// <summary>Rejects every login while set, even with valid credentials.</summary>
+    public volatile bool AreRefused;
 
     /// <summary>Creates (or replaces) a user with a random password of <paramref name="length"/> characters.</summary>
     public string CreateUser(string userName, int length)
@@ -64,8 +81,23 @@ internal sealed class Credentials
         Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }
 
-/// <summary>Accepts the user names created with <see cref="Credentials.CreateUser"/>.</summary>
-internal sealed class PasswordAuthenticator(Credentials credentials) : IUserTokenAuthenticator
+/// <summary>Accepts anonymous users, unless logins are refused.</summary>
+internal sealed class AnonymousLogin(Logins logins) : IUserTokenAuthenticator
+{
+    private readonly AnonymousAuthenticator authenticator = new();
+
+    public UserTokenType TokenType => UserTokenType.Anonymous;
+
+    public string? IssuedTokenProfileUri => null;
+
+    public ValueTask<AuthenticationResult> AuthenticateAsync(AuthenticationContext context, CancellationToken ct = default) =>
+        logins.AreRefused
+            ? ValueTask.FromResult(AuthenticationResult.Reject(StatusCodes.BadIdentityTokenRejected))
+            : authenticator.AuthenticateAsync(context, ct);
+}
+
+/// <summary>Accepts users with their password, unless logins are refused.</summary>
+internal sealed class UserNameLogin(Logins logins) : IUserTokenAuthenticator
 {
     public UserTokenType TokenType => UserTokenType.UserName;
 
@@ -73,16 +105,17 @@ internal sealed class PasswordAuthenticator(Credentials credentials) : IUserToke
 
     public ValueTask<AuthenticationResult> AuthenticateAsync(AuthenticationContext context, CancellationToken ct = default)
     {
-        bool isValid = context.TokenHandler is UserNameIdentityTokenHandler handler
-            && credentials.IsPasswordValid(handler.UserName, handler.DecryptedPassword);
+        bool isValid = !logins.AreRefused
+            && context.TokenHandler is UserNameIdentityTokenHandler handler
+            && logins.IsPasswordValid(handler.UserName, handler.DecryptedPassword);
         return ValueTask.FromResult(isValid
             ? AuthenticationResult.Accept(new UserIdentity(context.TokenHandler))
-            : AuthenticationResult.Reject(StatusCodes.BadUserAccessDenied));
+            : AuthenticationResult.Reject(StatusCodes.BadIdentityTokenRejected));
     }
 }
 
-/// <summary>Accepts the token created last with <see cref="Credentials.IssueToken"/>.</summary>
-internal sealed class AccessTokenAuthenticator(Credentials credentials) : IUserTokenAuthenticator
+/// <summary>Accepts the token created last with <see cref="Logins.IssueToken"/>, unless logins are refused.</summary>
+internal sealed class AccessTokenLogin(Logins logins) : IUserTokenAuthenticator
 {
     public UserTokenType TokenType => UserTokenType.IssuedToken;
 
@@ -90,8 +123,9 @@ internal sealed class AccessTokenAuthenticator(Credentials credentials) : IUserT
 
     public ValueTask<AuthenticationResult> AuthenticateAsync(AuthenticationContext context, CancellationToken ct = default)
     {
-        bool isValid = context.TokenHandler is IssuedIdentityTokenHandler handler
-            && credentials.IsAccessTokenValid(handler.DecryptedTokenData);
+        bool isValid = !logins.AreRefused
+            && context.TokenHandler is IssuedIdentityTokenHandler handler
+            && logins.IsAccessTokenValid(handler.DecryptedTokenData);
         return ValueTask.FromResult(isValid
             ? AuthenticationResult.Accept(new UserIdentity(context.TokenHandler))
             : AuthenticationResult.Reject(StatusCodes.BadIdentityTokenRejected));

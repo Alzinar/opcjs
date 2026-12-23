@@ -46,12 +46,17 @@ async function expectIntegerReadable(client: Client): Promise<void> {
     expect(typeof (result?.value as Variant).value).toBe('number');
 }
 
+/** Whether the client can reach the endpoint: some RefServers also offer theirs over `opc.tcp`. */
+export function isWebSocketEndpoint(endpoint: EndpointDescription): boolean {
+    return /^(opc\.)?wss?:/.test(endpoint.endpointUrl ?? '');
+}
+
 /** Discovers the Basic256Sha256 endpoint for `mode` that is reachable over WebSocket. */
 export async function discoverEndpoint(client: Client, mode: MessageSecurityModeEnum): Promise<EndpointDescription> {
     const endpoint = (await client.getEndpoints()).find((candidate) =>
         candidate.securityPolicyUri === SECURITY_POLICY_BASIC256SHA256_URI
         && candidate.securityMode === mode
-        && /^(opc\.)?wss?:/.test(candidate.endpointUrl ?? ''));
+        && isWebSocketEndpoint(candidate));
     if (!endpoint) throw new Error(`The server offers no Basic256Sha256 endpoint with mode ${mode}`);
     return endpoint;
 }

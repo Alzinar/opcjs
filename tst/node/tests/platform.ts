@@ -68,3 +68,9 @@ export function downgradeWssToWs(implementation: WebSocketImplementation = 'buil
         }
     };
 }
+
+/**
+ * Whether the WebSocket connects a second time on its own if the connection is reset when it sends its
+ * first TLS message.
+ */
+export const redialsAfterTlsHello = false;

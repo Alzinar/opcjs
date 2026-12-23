@@ -23,9 +23,9 @@ if (string.IsNullOrWhiteSpace(userName))
 
 // Shared, easily-gitignored location for every ref/ implementation's generated/received
 // certificates (see /tmp/ in .gitignore). Assumes the working directory is this project's
-// own folder (ref/uaNet/RefServer), as documented in ref/README.md.
+// own folder (ref/uaNet1/RefServer), as documented in ref/README.md.
 string repoRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", ".."));
-string pkiRoot = Path.Combine(repoRoot, "tmp", "ref", "uaNet", "RefServer", "pki");
+string pkiRoot = Path.Combine(repoRoot, "tmp", "ref", "uaNet1", "RefServer", "pki");
 
 ITelemetryContext telemetry = DefaultTelemetry.Create(logging => logging.AddConsole());
 
@@ -83,7 +83,7 @@ application.ApplicationConfiguration.ServerConfiguration.MinSessionTimeout = 100
 var refServerHost = new RefServerHost(userName, password);
 await application.StartAsync(refServerHost);
 
-// Test-only control channel for tst/node/tests/uaNet.test.ts (Session Client Detect
+// Test-only control channel for tst/node/tests/uaNet1.test.ts (Session Client Detect
 // Shutdown conformance unit) — see ControlServer.cs.
 const int controlPort = 62549;
 using var controlServerCts = new CancellationTokenSource();

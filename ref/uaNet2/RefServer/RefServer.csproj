@@ -12,7 +12,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Deliberately newer than ../RefServer: version 1.5.378 cannot decrypt an RsaEncryptedSecret. -->
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Bindings.Https" Version="2.0.4" />
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Server" Version="2.0.4" />
   </ItemGroup>

@@ -76,7 +76,7 @@ internal sealed class RefServerHost : StandardServer
 
     /// <summary>
     /// Test-only hook for the Session Client Detect Shutdown conformance unit's ref test
-    /// (see tst/node/tests/uaNet.test.ts): flips the real, standard
+    /// (see tst/node/tests/uaNet1.test.ts): flips the real, standard
     /// <c>Server/ServerStatus/State</c> to <see cref="ServerState.Shutdown"/> using the SDK's
     /// own <see cref="StandardServer.SetServerState"/> — not part of the OPC UA protocol itself.
     /// </summary>

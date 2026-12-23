@@ -1,7 +1,7 @@
 /**
  * Integration test – Discovery Client Configure Endpoint conformance unit
  * (OPC UA Part 4, §5.4.3): `Client.getEndpoints()` against RefServer
- * (ref/uaNet/RefServer).
+ * (ref/uaNet1/RefServer).
  *
  * The server is started automatically by the global setup (globalSetup.ts)
  * before Vitest executes any test in this suite.
@@ -195,7 +195,7 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
             await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
         }, 20_000);
 
-        // opcjs/RefServer has no methods, so uaNet.test.ts verifies the same for callMethod().
+        // opcjs/RefServer has no methods, so uaNet1.test.ts verifies the same for callMethod().
         it('does not repeat write() if the server may have executed it', async () => {
             await verifyInterruptedRequestNotRepeated(endpointUrl, proxyPort, control, countedWrite);
         }, 20_000);
@@ -210,7 +210,7 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
             await verifyRecoveryFromSessionLimit(endpointUrl, control);
         }, 20_000);
 
-        // Only uaNet/RefServer can refuse a login on demand, see uaNet.test.ts.
+        // Only the uaNet RefServers can refuse a login on demand, see uaNet1.test.ts.
         it('ends if the server rejects the connection ten times, which is reported', async () => {
             await verifyRejectedHelloReported(busyEndpointUrl, control);
         }, GIVE_UP_TIMEOUT_MS);

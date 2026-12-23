@@ -11,13 +11,12 @@ in `SecurityConfiguration` rather than the client's `./pki`-relative-to-cwd defa
 ## RefClientNode
 
 Connects anonymously to `wss://localhost:62544/RefServer/`, reads the `Integer` variable and
-prints a success message (`index.ts`). The trailing slash matters: the server always advertises
-its endpoint path with a trailing `/`, and the client matches on exact path.
+prints a success message (`index.ts`).
 
 ### Running
 
 ```bash
-cd ref/uaNet/RefServer && dotnet run &
+cd ref/uaNet1/RefServer && dotnet run &
 cd ref/opcjs/RefClientNode
 npm install
 npm run dev
@@ -28,7 +27,7 @@ npm run dev
 A minimal server built with `opcjs-server`, exposing the
 [common address space](../README.md#common-address-space) (minus the `Methods` object, as `opcjs-server`
 has no Call service yet) under the `Objects` folder, in a dedicated custom namespace
-(`http://opcjs.dev/UA/RefServer/`, landing at ns=2), matching `uaNet/RefServer`. The server also changes `Integer` and `Triangle` on its own every 200 ms, so
+(`http://opcjs.dev/UA/RefServer/`, landing at ns=2), matching the uaNet RefServers. The server also changes `Integer` and `Triangle` on its own every 200 ms, so
 subscribing clients observe changing values without needing to issue a Write themselves. Test-only
 control commands (see [Control channel](../README.md#control-channel), HTTP port 62548) are served by
 `index.ts`; the address space is built in `addressSpace.ts`.

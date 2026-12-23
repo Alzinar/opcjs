@@ -1,14 +1,14 @@
 using Opc.Ua;
 using Opc.Ua.Bindings;
 
-namespace SecurityRefServer;
+namespace RefServer;
 
 /// <summary>
 /// Offers every configured security policy on an <c>opc.wss</c> address, like the stack does for
 /// <c>opc.tcp</c>. The WebSocket binding of the stack offers only one, although its listener
 /// accepts a secure channel for each endpoint that it knows.
 /// </summary>
-public sealed class MultiPolicyWssListenerFactory : OpcWssTransportListenerFactory, ITransportListenerFactory
+internal sealed class MultiPolicyWssListenerFactory : OpcWssTransportListenerFactory, ITransportListenerFactory
 {
     /// <summary>
     /// Creates the listener, and adds an endpoint for each policy that the stack left out.

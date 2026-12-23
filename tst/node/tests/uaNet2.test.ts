@@ -1,7 +1,7 @@
 /**
  * Integration test – Discovery Client Configure Endpoint conformance unit
- * (OPC UA Part 4, §5.4.3) and read-Integer interop check against the uaNet
- * RefServer (ref/uaNet/RefServer).
+ * (OPC UA Part 4, §5.4.3) and read-Integer interop check against the uaNet2
+ * RefServer (ref/uaNet2/RefServer), which uses version 2.0 of the UA-.NETStandard stack.
  *
  * The server is started automatically by the global setup (globalSetup.ts)
  * before Vitest executes any test in this suite.
@@ -9,20 +9,23 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from 'opcjs-client';
-import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
+import { MessageSecurityModeEnum, StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
+import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { verifyIssuedToken, verifyLongPassword } from './encryptedSecrets.js';
+import { GIVE_UP_TIMEOUT_MS, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyForcedDisconnect, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { referenceCredentials, sendControlCommandTcp, sendProxyCommand, setServerStateTcp, startConnectionProxy } from './platform.js';
+import { redialsAfterTlsHello, referenceCredentials, sendControlCommandTcp, sendProxyCommand, setServerStateTcp, startConnectionProxy } from './platform.js';
 
-const endpointUrl = 'wss://localhost:62544/RefServer/';
-// Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet/RefServer).
-const controlPort = 62549;
-// Port of the proxy that loses connections (see connectionProxy.ts); also set in tst/web/vitest.config.ts.
-const proxyPort = 62555;
+const endpointUrl = 'opc.wss://localhost:62557/RefServer/';
+// Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet2/RefServer).
+const controlPort = 62558;
+// Port of the proxy that loses connections (see connectionProxy.ts).
+const proxyPort = 62559;
 
 async function control(line: string): Promise<string> {
   return sendControlCommandTcp(controlPort, line);
@@ -38,7 +41,7 @@ const refPassword = referenceCredentials.password;
 // Runs first: DropConnections also severs connections lingering from earlier tests of this file,
 // which would surface as unhandled rejections inside their (already finished) clients.
 describe('drop connections', () => {
-  it('drops open connections of the uaNet RefServer', async () => {
+  it('drops open connections of the uaNet2 RefServer', async () => {
     await verifyDropConnections(endpointUrl, control);
   });
 });
@@ -75,17 +78,54 @@ describe('Basic256Sha256', () => {
   });
 });
 
+describe.each(securedModes)('client certificate with %s', (_name, mode) => {
+  it('is rejected until the server trusts it', async () => {
+    await control('RequireTrustedClients on');
+    try {
+      await verifyUntrustedClientRejected(endpointUrl, mode, control, 5);
+    } finally {
+      // The other tests use clients that the server does not know.
+      await control('RequireTrustedClients off');
+    }
+  }, 20_000);
+});
+
+describe.each([['None', MessageSecurityModeEnum.None], ...securedModes] as const)(
+  'encrypted user token on a channel with %s',
+  (_name, mode) => {
+    it('accepts a password of more than 64 bytes', async () => {
+      await verifyLongPassword(endpointUrl, mode, control);
+    }, 20_000);
+
+    it('accepts an issued token', async () => {
+      await verifyIssuedToken(endpointUrl, mode, control);
+    }, 20_000);
+  },
+);
+
+describe('rejected Hello message', () => {
+  it('makes the client give up', async () => {
+    // The server only knows its URL with the scheme opc.wss.
+    await verifyUnknownEndpointUrl(endpointUrl.replace('opc.wss:', 'wss:'));
+  }, GIVE_UP_TIMEOUT_MS);
+});
+
 describe('getEndpoints', () => {
-  it('discovers the endpoints exposed by the uaNet RefServer', async () => {
+  it('discovers the endpoints exposed by the uaNet2 RefServer', async () => {
     const client = await createClient();
 
     await verifyGetEndpoints(client, endpointUrl);
   });
 
-  it('reads the Integer variable from the uaNet RefServer', async () => {
+  it('reads the Integer variable from the uaNet2 RefServer', async () => {
     const client = await createClient();
 
     await verifyReadInteger(client);
+  });
+
+  // The server returns its endpoints with a trailing slash.
+  it('connects with an endpoint URL without a trailing slash', async () => {
+    await verifyReadInteger(await createClientFor(endpointUrl.replace(/\/$/, '')));
   });
 });
 
@@ -127,22 +167,19 @@ describe('session', () => {
   });
 
   it('can be closed before its activation, but only from its own channel', async () => {
-    await verifyCloseUnactivatedSession(endpointUrl, control, StatusCode.BadSecureChannelIdInvalid);
+    await verifyCloseUnactivatedSession(endpointUrl, control, StatusCode.BadSessionIdInvalid);
   });
 
   it('is not activated with an invalid user identity token', async () => {
     await verifyInvalidUserTokens(endpointUrl, {
-      'unknown type': StatusCode.BadUserAccessDenied,
       'malformed userName': StatusCode.BadDecodingError,
       'malformed anonymous': StatusCode.BadDecodingError,
-      // UA-.NETStandard accepts anonymous users with any policyId.
-      anonymous: StatusCode.Good,
     });
   });
 });
 
 describe('connection loss', () => {
-  beforeAll(() => startConnectionProxy(proxyPort, 62544));
+  beforeAll(() => startConnectionProxy(proxyPort, 62557));
   afterAll(() => sendProxyCommand(proxyPort, 'Stop'));
 
   it.each(connectionLosses)('is repaired without a subscription if the connection %s', async (_name, loseConnection) => {
@@ -161,7 +198,7 @@ describe('connection loss', () => {
   }, 40_000);
 
   it('makes connect() fail at once', async () => {
-    await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
+    await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control, redialsAfterTlsHello ? 2 : 1);
   }, 20_000);
 
   it.each([
@@ -258,7 +295,7 @@ describe('publish', () => {
 });
 
 describe('write', () => {
-  it('writes and reads back an Int64 array on the uaNet RefServer', async () => {
+  it('writes and reads back an Int64 array on the uaNet2 RefServer', async () => {
     const client = await createClient();
 
     await verifyReadWriteInt64Array(client);
@@ -266,7 +303,7 @@ describe('write', () => {
 });
 
 describe('subscribe', () => {
-  it('receives changing values for the Integer variable from the uaNet RefServer', async () => {
+  it('receives changing values for the Integer variable from the uaNet2 RefServer', async () => {
     const client = await createClient();
 
     await verifySubscribeChangingNumber(client);
@@ -277,7 +314,7 @@ describe('detect shutdown', () => {
   it('detects a server shutdown announcement and reconnects afterwards', async () => {
     const client = await createClientFor(endpointUrl, (configuration) => {
       // Poll far faster than the 25 s production default so the test doesn't have to
-      // wait that long for the keep-alive read to observe the shutdown. uaNet doesn't
+      // wait that long for the keep-alive read to observe the shutdown. uaNet2 doesn't
       // report a real EstimatedReturnTime (that field is nonstandard — opcjs-only, see
       // ServerStatusDataType, OPC UA Part 5 §12.10), so the reconnect falls back to
       // shutdownReconnectDelayMs; shrink that too.
@@ -291,25 +328,25 @@ describe('detect shutdown', () => {
 });
 
 describe('common address space', () => {
-  it('exposes the common address space on the uaNet RefServer', async () => {
+  it('exposes the common address space on the uaNet2 RefServer', async () => {
     const client = await createClient();
 
-    await verifyCommonAddressSpaceOf(client, { hasMethods: true });
+    await verifyCommonAddressSpaceOf(client, { hasMethods: true, hasDiagnosticInfo: false });
   }, 30_000);
 });
 
 describe('control channel', () => {
-  it('tracks sessions, adds namespaces and closes sessions of the uaNet RefServer', async () => {
+  it('tracks sessions, adds namespaces and closes sessions of the uaNet2 RefServer', async () => {
     const client = await createClient();
 
     await verifyControlChannel(client, control);
   }, 30_000);
 
-  it('rejects sessions above the limit set via SetMaxSessions on the uaNet RefServer', async () => {
+  it('rejects sessions above the limit set via SetMaxSessions on the uaNet2 RefServer', async () => {
     await verifySessionLimit(createClient, control);
   }, 30_000);
 
-  it('expires idle sessions after the timeout set via SetMaxSessionTimeout on the uaNet RefServer', async () => {
+  it('expires idle sessions after the timeout set via SetMaxSessionTimeout on the uaNet2 RefServer', async () => {
     const client = await createClient();
 
     await verifySessionTimeout(client, control);
@@ -317,9 +354,10 @@ describe('control channel', () => {
 });
 
 describe('browse', () => {
-  it('browses Root, Types recursively and a leaf variable on the uaNet RefServer', async () => {
+  it('browses Root, Types recursively and a leaf variable on the uaNet2 RefServer', async () => {
     await verifyBrowse(await createClient());
-  }, 30_000);
+    // More than 3000 requests one after another, which take 20 to 30 s in Chromium.
+  }, 90_000);
 });
 
 

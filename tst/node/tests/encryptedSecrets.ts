@@ -6,7 +6,7 @@
 import { expect } from 'vitest';
 import { type Client, type IssuerConfiguration, IssuerToken, UserIdentity } from 'opcjs-client';
 import { type EndpointDescription, MessageSecurityModeEnum, ServiceError, StatusCode, UserTokenTypeEnum } from 'opcjs-base';
-import { discoverEndpoint } from './basic256Sha256.js';
+import { discoverEndpoint, isWebSocketEndpoint } from './basic256Sha256.js';
 import { expectServerStateReadable, trustClient, withNewClientCertificate } from './clientTrust.js';
 import { type ControlCommand, createClientFor } from './shared.js';
 
@@ -19,7 +19,7 @@ async function discoverTokenEndpoint(
     tokenType: UserTokenTypeEnum,
 ): Promise<EndpointDescription> {
     const endpoint = mode === MessageSecurityModeEnum.None
-        ? (await client.getEndpoints()).find(({ securityMode }) => securityMode === mode)
+        ? (await client.getEndpoints()).find((candidate) => candidate.securityMode === mode && isWebSocketEndpoint(candidate))
         : await discoverEndpoint(client, mode);
     const tokenPolicy = endpoint?.userIdentityTokens?.find((policy) => policy.tokenType === tokenType);
     expect(tokenPolicy?.securityPolicyUri).toMatch(/#Basic256Sha256$/);
@@ -99,6 +99,6 @@ export async function verifyIssuedToken(
         statusCodes: [StatusCode.BadIdentityTokenRejected],
     });
     // The parameters to request a token are taken from the UserTokenPolicy.
-    expect(issuer?.resourceId).toBe('urn:localhost:opcjs:SecurityRefServer');
+    expect(issuer?.resourceId).toBe('urn:localhost:opcjs:RefServer');
     expect(issuer?.requestTypes).toEqual(['authorization_code']);
 }

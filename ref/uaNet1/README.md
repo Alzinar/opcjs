@@ -1,9 +1,10 @@
-# ref/uaNet
+# ref/uaNet1
 
-Reference OPC UA servers built from scratch with the OPC Foundation
+Reference OPC UA server and client built from scratch with version 1.5 of the OPC Foundation
 [UA-.NETStandard](https://github.com/OPCFoundation/UA-.NETStandard) stack
-(`OPCFoundation.NetStandard.Opc.Ua.*` NuGet packages), used to exercise the
-`opcjs` client against a real, independently-implemented server.
+(`OPCFoundation.NetStandard.Opc.Ua.*` NuGet packages), used to exercise `opcjs`
+against a real, independently-implemented stack. [`../uaNet2`](../uaNet2/README.md) does the
+same with version 2.0.
 
 Generated/received certificates are stored under the repo-root `tmp/` folder (see
 [`../README.md`](../README.md#certificates)), not in the OS temp directory.
@@ -24,20 +25,15 @@ port 62549) are served by `ControlServer.cs`.
 - `RefServerHost.cs` — `StandardServer` subclass that wires up the custom
   node manager.
 - `RefNodeManager.cs` — `CustomNodeManager2` subclass that creates the common address space.
-- `WebSockets/` — `opc.wss://` transport listener/channel implementation
-  (`ITransportListener`/`ITransportChannel` plugged into the SDK's static
-  `TransportBindings` registry), hosted over Kestrel/ASP.NET Core. Needed
-  because `opcjs-client` only speaks OPC UA over WebSocket, never raw
-  `opc.tcp://`. The Kestrel HTTPS listener reuses the same OPC UA
-  application instance certificate as its TLS certificate.
-- `OpcChannelOriginTracker.cs` — tracks whether a WebSocket channel
-  originated from a loopback address; a dependency of the WebSocket
-  listener, unused otherwise in this minimal server.
+
+Version 1.5 has no `opc.wss://` transport, which `opcjs-client` needs, so the server takes it from the
+NuGet package `UA.NETStandard.WebSocket`. Its Kestrel listener uses the OPC UA application instance
+certificate for TLS as well.
 
 ### Running
 
 ```bash
-cd ref/uaNet/RefServer
+cd ref/uaNet1/RefServer
 dotnet run
 ```
 
@@ -48,26 +44,6 @@ For opt-in username/password impersonation tests, set both `OPCUA_REF_USERNAME` 
 `OPCUA_REF_PASSWORD` before starting the server or running the `tst/node` tests. The server then
 advertises a `UserName` token policy using `SecurityPolicy#None` and retains anonymous access.
 This is test-only configuration; do not expose these endpoints on an untrusted network.
-
-## SecurityRefServer
-
-A server for the security tests that `RefServer` cannot cover, on
-`opc.wss://localhost:62551/SecurityRefServer` (control port 62552). It uses version 2 of the stack,
-because version 1.5 cannot decrypt secrets in the `RsaEncryptedSecret` format, which OPC UA requires for
-issued tokens and passwords of more than 64 bytes. `RefServer` stays on version 1.5, whose behaviour
-differs in other details.
-
-- Accepts no client certificate until it was added with `TrustClient`.
-- Offers SecurityPolicy None and Basic256Sha256 (`Sign` and `SignAndEncrypt`), with user name and JWT
-  tokens that have to be encrypted. Users and tokens are created with `CreateUser` and `IssueToken`, have
-  random secrets and are only kept in memory.
-- `MultiPolicyWssListenerFactory.cs` — offers all these endpoints on one address, which the
-  WebSocket binding of the stack does not do on its own.
-
-```bash
-cd ref/uaNet/SecurityRefServer
-dotnet run
-```
 
 ## RefClient
 
@@ -93,7 +69,7 @@ announcement, get rejected while its certificate is not trusted — against [`re
 
 ```bash
 (cd ref/opcjs/RefServer && npm install && npm run build)
-cd ref/uaNet/RefClient
+cd ref/uaNet1/RefClient
 dotnet test
 ```
 

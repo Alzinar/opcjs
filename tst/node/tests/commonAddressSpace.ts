@@ -21,7 +21,7 @@ export const OBJECTS_FOLDER_CHILDREN = [
     'Temperature', 'Price', 'Mode',
 ];
 
-/** Present on uaNet only: opcjs-server has no Call service yet. */
+/** Present on uaNet1 and uaNet2 only: opcjs-server has no Call service yet. */
 export const METHODS_OBJECT = id('Methods');
 export const ADD_METHOD = id('Methods.Add');
 export const SLOW_METHOD = id('Methods.Slow');
@@ -79,14 +79,21 @@ export function project(value: unknown): unknown {
     return value;
 }
 
+/** What differs between the RefServers. */
+export type AddressSpaceOptions = {
+    hasMethods: boolean;
+    /** Whether `Scalar_DiagnosticInfo` has a value, although a Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9). */
+    hasDiagnosticInfo?: boolean;
+};
+
 type ExpectedValue = { nodeId: NodeId; expected: unknown };
 
-export function expectedValues(): ExpectedValue[] {
+export function expectedValues({ hasDiagnosticInfo = true }: AddressSpaceOptions): ExpectedValue[] {
     const result: ExpectedValue[] = [
         { nodeId: id('Scalar_Variant'), expected: 'variant' },
         { nodeId: id('Scalar_ExtensionObject'), expected: { low: 1.5, high: 9.5 } },
         { nodeId: id('Scalar_DataValue'), expected: { value: 7, statusCode: StatusCode.Good } },
-        { nodeId: id('Scalar_DiagnosticInfo'), expected: { symbolicId: 1, additionalInfo: 'info' } },
+        { nodeId: id('Scalar_DiagnosticInfo'), expected: hasDiagnosticInfo ? { symbolicId: 1, additionalInfo: 'info' } : undefined },
         { nodeId: NodeId.newNumeric(NS, 1000), expected: 1 },
         { nodeId: id('Id_String'), expected: 2 },
         { nodeId: new NodeId(NS, '1b4e28ba-2fa1-11d2-883f-b9a761bde3fb'), expected: 3 },
@@ -129,7 +136,8 @@ export function expectedValues(): ExpectedValue[] {
 async function readProjected(client: Client, nodeId: NodeId): Promise<unknown> {
     const [result] = await client.read([nodeId]);
     expect(result?.statusCode, `read of ${nodeId.toString()}`).toBe(StatusCode.Good);
-    return project((result.value as Variant).value);
+    // A variable without a value has no Variant.
+    return project((result.value as Variant | undefined)?.value);
 }
 
 /**
@@ -137,9 +145,9 @@ async function readProjected(client: Client, nodeId: NodeId): Promise<unknown> {
  * the expected initial value, and the Objects folder organizes the expected children.
  * `Integer`, `Triangle` (change on their own) and `Int64Array` (written by other tests) are not value-checked.
  */
-export async function verifyCommonAddressSpace(client: Client, options: { hasMethods: boolean }): Promise<void> {
+export async function verifyCommonAddressSpace(client: Client, options: AddressSpaceOptions): Promise<void> {
     const mismatches: string[] = [];
-    for (const { nodeId, expected } of expectedValues()) {
+    for (const { nodeId, expected } of expectedValues(options)) {
         const actual = await readProjected(client, nodeId);
         if (JSON.stringify(actual, bigintReplacer) !== JSON.stringify(expected, bigintReplacer)) {
             mismatches.push(`${nodeId.toString()}: expected ${JSON.stringify(expected, bigintReplacer)}, got ${JSON.stringify(actual, bigintReplacer)}`);
