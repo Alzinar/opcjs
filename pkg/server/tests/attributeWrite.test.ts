@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 
 import {
+  ChannelSecurity,
   DataValue,
   NodeId,
   StatusCode,
@@ -25,6 +26,7 @@ function makeSession(): Session {
     sessionId: new NodeId(0, 1),
     authenticationToken: new NodeId(0, 2),
     serverNonce: new Uint8Array(32),
+    security: ChannelSecurity.none,
     revisedTimeoutMs: 60_000,
     boundChannelId: 1,
     isActivated: true,

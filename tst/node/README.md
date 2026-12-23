@@ -26,8 +26,13 @@ npm run tsc             # type-check the tests
   method and event suites are `describe.skip` in `opcjs.test.ts` because `opcjs-server`
   has no user authentication, Call service or event support. See
   [`ref/README.md`](../../ref/README.md#what-the-specs-cover) for the full table.
+- `tests/uaNetSecurity.test.ts` — untrusted clients, long passwords and issued tokens against
+  `ref/uaNet/SecurityRefServer`.
 - `tests/certificateStore.test.ts` — certificate management through the platform's
   default certificate store; needs no server.
+- `tests/basic256Sha256.ts` — assertions for secured channels, used by both RefServer test files.
+- `tests/clientTrust.ts`, `tests/encryptedSecrets.ts` — assertions for servers that only accept trusted
+  clients, and for encrypted user tokens.
 - `tests/shared.ts` — the platform-neutral assertions used by the test files.
 - `tests/rawClient.ts` — minimal protocol client for the session, attribute read and
   publish suites, which check details the public `opcjs-client` API hides.

@@ -10,7 +10,8 @@ import {
   renewOwnCertificate,
   validateCertificateChain,
 } from './certificateCrypto.js'
-import type { CertificateSubject, CertificateValidationResult, ICertificateStore } from './iCertificateStore.js'
+import { importRsaOaepSha1PrivateKey } from '../cryption/rsaOaepSha1.js'
+import type { CertificateSubject, CertificateValidationResult, ICertificateStore, OwnCertificate } from './iCertificateStore.js'
 
 /**
  * Node.js `ICertificateStore` implementation backed by the standard OPC UA PKI
@@ -105,7 +106,7 @@ export class FileSystemCertificateStore implements ICertificateStore {
     return this.readDerFiles(this.rejectedCertsDir)
   }
 
-  async getOwn(): Promise<{ certificate: Uint8Array; privateKey: CryptoKey } | null> {
+  async getOwn(): Promise<OwnCertificate | null> {
     let certificate: Uint8Array
     try {
       certificate = new Uint8Array(await fsp.readFile(pathMod.join(this.ownCertsDir, FileSystemCertificateStore.OWN_CERT_FILE)))
@@ -114,7 +115,7 @@ export class FileSystemCertificateStore implements ICertificateStore {
     }
     const keyDer = new Uint8Array(await fsp.readFile(pathMod.join(this.ownPrivateDir, FileSystemCertificateStore.OWN_KEY_FILE)))
     const privateKey = await importPrivateKeyPkcs8(keyDer)
-    return { certificate, privateKey }
+    return { certificate, privateKey, decryptionKey: await importRsaOaepSha1PrivateKey(keyDer) }
   }
 
   async generateOwn(subject: CertificateSubject): Promise<void> {

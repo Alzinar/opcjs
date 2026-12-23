@@ -1,11 +1,14 @@
-import { EndpointDescription, IssuedIdentityToken, NodeId, UserTokenTypeEnum } from "opcjs-base";
+import { EndpointDescription, IssuedIdentityToken, NodeId, UserIdentityToken, UserTokenTypeEnum } from "opcjs-base";
 import { IssuerConfiguration } from "../configuration/issuerConfiguration";
 import { SessionService } from "../services/sessionService";
 import { UserIdentity } from "../userIdentity";
+import { omitAlgorithmOfLongPassword, protectUserToken } from "./userTokenProtection";
 
 export class Session {
     async activateSession(identity: UserIdentity): Promise<void> {
-        const token = identity.getUserIdentityToken();
+        // Work on a copy: the identity is used again on reconnect and must keep its clear-text secret.
+        const identityToken = identity.getUserIdentityToken();
+        const token = Object.assign(Object.create(Object.getPrototypeOf(identityToken)), identityToken) as UserIdentityToken;
         const tokenType = identity.getTokenType();
         const tokenPolicy = this.endpoint.userIdentityTokens?.find(t => t.tokenType === tokenType);
         if (!tokenPolicy) {
@@ -27,7 +30,15 @@ export class Session {
             issuerToken.tokenData = new TextEncoder().encode(tokenData.json);
         }
 
-        await this.sessionServices.activateSession(token);
+        const secretFormat = await protectUserToken(token, tokenPolicy, this.endpoint, this.serverNonce);
+        try {
+            this.serverNonce = await this.sessionServices.activateSession(token, this.serverNonce);
+        } catch (error) {
+            if (!omitAlgorithmOfLongPassword(token, secretFormat, error)) {
+                throw error;
+            }
+            this.serverNonce = await this.sessionServices.activateSession(token, this.serverNonce);
+        }
     }
 
     getAuthToken(): NodeId {
@@ -40,6 +51,11 @@ export class Session {
 
     getEndpoint(): EndpointDescription {
         return this.endpoint;
+    }
+
+    /** Last nonce received from the server; needed to activate the session again. */
+    getServerNonce(): Uint8Array | null {
+        return this.serverNonce;
     }
 
     /**
@@ -72,5 +88,6 @@ export class Session {
         public sessionId: number,
         private authToken: NodeId,
         private endpoint: EndpointDescription,
-        private sessionServices: SessionService) { }
+        private sessionServices: SessionService,
+        private serverNonce: Uint8Array | null = null) { }
 }

@@ -21,6 +21,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  ChannelSecurity,
   EndpointDescription,
   type ICertificateStore,
   type IOpcType,
@@ -43,6 +44,7 @@ import { SECURITY_POLICY_NONE_URI } from '../src/securityConfiguration.js'
 function makeChannel() {
   return {
     getSecurityPolicy: () => SECURITY_POLICY_NONE_URI,
+    getSecurity: () => ChannelSecurity.none,
     getSecurityMode: () => 0,
     getEndpointUrl: () => 'opc.wss://test',
     issueServiceRequest: () => Promise.reject(new Error('not used')) as Promise<IOpcType>,

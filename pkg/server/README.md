@@ -4,12 +4,12 @@ OPC UA 1.05 server library for Node.js.
 
 ## Features
 
-- WebSocket transport (via `ws`) with SecurityPolicy None
-- Anonymous authentication
+- WebSocket transport (via `ws`) with SecurityPolicy None and Basic256Sha256 (`Sign`, `SignAndEncrypt`)
+- Anonymous authentication. Any other user identity token is rejected with `BadIdentityTokenInvalid`
 - Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus`, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`)
 - Service set support:
   - **Discovery**: `GetEndpoints`, `FindServers`
-  - **Session**: `CreateSession`, `ActivateSession` (including re-activating with a new identity token), `CloseSession`
+  - **Session**: `CreateSession`, `ActivateSession` (including re-activating with a new identity token), `CloseSession` (also before the activation)
   - **Attribute**: `Read` (with `TimestampsToReturn`, `IndexRange`, `maxAge`), `Write` (with `IndexRange`, `AccessLevelEx.WriteFullArrayOnly` enforcement, and conditional StatusCode/Timestamp write-through)
   - **View**: `Browse`, `BrowseNext` (with continuation points), `TranslateBrowsePathsToNodeIds`, `RegisterNodes`, `UnregisterNodes`
   - **Subscription**: `CreateSubscription`, `ModifySubscription`, `DeleteSubscriptions`, `SetPublishingMode`, `Publish`, `Republish`
@@ -53,7 +53,7 @@ addressSpace.addVariable(
 
 ## Certificate Management
 
-`ConfigurationServer.certificateStore` accepts an `ICertificateStore` (from `opcjs-base`) so the server can present its own application instance certificate in `CreateSessionResponse.serverCertificate`:
+`ConfigurationServer.certificateStore` accepts an `ICertificateStore` (from `opcjs-base`) with the application instance certificate of the server. It enables endpoints with SecurityPolicy Basic256Sha256 in addition to None:
 
 ```ts
 import { ConfigurationServer } from 'opcjs-server'
@@ -64,10 +64,19 @@ if (!(await certificateStore.getOwn())) {
   await certificateStore.generateOwn({ applicationUri: 'urn:example:MyServer', commonName: 'MyServer' })
 }
 
-const config = ConfigurationServer.fromOptions({ productName: 'MyServer', company: 'example', certificateStore })
+// Clients have to be trusted before they can open a secured channel.
+await certificateStore.addTrusted(clientCertificateDer)
+
+const config = ConfigurationServer.fromOptions({
+  productName: 'MyServer',
+  company: 'example',
+  applicationUri: 'urn:example:MyServer', // has to match the certificate
+  certificateStore,
+  allowSecurityPolicyNone: false, // optional: require a secured channel for Sessions
+})
 ```
 
-When `certificateStore` is not configured, `serverCertificate` is `null` (SecurityPolicy None behaviour, unchanged). Validating incoming client certificates (chain/CRL/RBAC) is not implemented yet — see the Security Administration and Security Role Server Authorization conformance units.
+Without an own certificate, only SecurityPolicy None is offered and `serverCertificate` is `null`. Client certificates are validated with `ICertificateStore.validate()` when a secured channel is opened; the reason for a rejection is only logged. User authentication and roles are not implemented yet — see the Security Administration and Security Role Server Authorization conformance units.
 
 ## Server capacities
 

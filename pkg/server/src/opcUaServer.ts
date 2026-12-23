@@ -24,8 +24,9 @@ import { WebSocketListener } from './transport/webSocketListener.js'
  * {@link ServerOptions} bag which is converted via
  * {@link ConfigurationServer.fromOptions}.
  *
- * Uses WebSocket transport with SecurityPolicy None and anonymous
- * authentication.  Start with {@link start} and stop cleanly with {@link stop}.
+ * Uses WebSocket transport with anonymous authentication. Offers SecurityPolicy
+ * None and, when a certificate store is configured, Basic256Sha256.  Start with
+ * {@link start} and stop cleanly with {@link stop}.
  *
  * The address space can be replaced before calling {@link start} by assigning
  * to the {@link addressSpace} property.  Defaults to {@link AddressSpace}
@@ -128,7 +129,7 @@ export class OpcUaServer {
       // endpointUrl is evaluated lazily here — the listener is already bound so
       // this.listener.boundPort returns the actual OS-assigned port.
       const url = this.endpointUrl
-      new ConnectionHandler(ws, url, this.config, (req, channelId) => dispatcher.dispatch(req, channelId))
+      new ConnectionHandler(ws, url, this.config, (req, channelId, security) => dispatcher.dispatch(req, channelId, security))
     })
 
     await this.listener.start()

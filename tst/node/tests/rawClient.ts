@@ -21,6 +21,7 @@ import {
   BinaryReader,
   BinaryWriter,
   CloseSessionRequest,
+  CloseSessionResponse,
   CreateMonitoredItemsRequest,
   CreateMonitoredItemsResponse,
   CreateSessionRequest,
@@ -53,6 +54,7 @@ import {
   SecureChannelMessageEncoder,
   SecureChannelTypeDecoder,
   SecureChannelTypeEncoder,
+  ServiceError,
   SignatureData,
   StatusCode,
   SubscriptionAcknowledgement,
@@ -106,12 +108,33 @@ export class RawClient {
   private sc?: SecureChannelFacade
   private ws?: WebSocketFascade
   private authToken?: NodeId
+  private ownSessionId?: NodeId
+  private anonymousPolicyId = 'anonymous'
+
+  /** Identifies the Session publicly, unlike the {@link authenticationToken}. */
+  get sessionId(): NodeId | undefined {
+    return this.ownSessionId
+  }
+
+  /**
+   * Secret that authorizes the requests of a Session. Set another one to act as an attacker who
+   * tries to use a foreign Session.
+   */
+  get authenticationToken(): NodeId | undefined {
+    return this.authToken
+  }
+
+  set authenticationToken(token: NodeId | undefined) {
+    this.authToken = token
+  }
 
   /**
    * Opens the WebSocket transport, performs the OPC UA Hello/Ack handshake,
    * opens a SecureChannel, then creates and activates an anonymous session.
+   *
+   * @param options.activate - `false` leaves it to the test to activate the session.
    */
-  async connect(endpointUrl: string): Promise<void> {
+  async connect(endpointUrl: string, { activate = true } = {}): Promise<void> {
     const { encoder, decoder } = makeCodecs()
 
     // ── 1. WebSocket transport ─────────────────────────────────────────────
@@ -161,10 +184,13 @@ export class RawClient {
     await this.sc.openSecureChannel()
 
     // ── 5. CreateSession + ActivateSession ───────────────────────────────────
-    await this.createAndActivateSession(endpointUrl)
+    await this.createSession(endpointUrl)
+    if (activate) {
+      await this.activateSession()
+    }
   }
 
-  private async createAndActivateSession(endpointUrl: string): Promise<void> {
+  private async createSession(endpointUrl: string): Promise<void> {
     const clientDesc = new ApplicationDescription()
     clientDesc.applicationUri = 'urn:opcjs:testclient'
     clientDesc.productUri = 'urn:opcjs:testclient:product'
@@ -191,13 +217,28 @@ export class RawClient {
     }
 
     this.authToken = createResp.authenticationToken as NodeId
-
-    const anonToken = new AnonymousIdentityToken()
+    this.ownSessionId = createResp.sessionId
     // The policyId is chosen by the server, so take it from the endpoints it advertises.
-    anonToken.policyId = createResp.serverEndpoints
+    this.anonymousPolicyId = createResp.serverEndpoints
       .flatMap(endpoint => endpoint.userIdentityTokens ?? [])
       .find(policy => policy.tokenType === UserTokenTypeEnum.Anonymous)?.policyId ?? 'anonymous'
+  }
 
+  /** Creates a user identity token that the server has to accept. */
+  createAnonymousToken(): AnonymousIdentityToken {
+    const token = new AnonymousIdentityToken()
+    token.policyId = this.anonymousPolicyId
+    return token
+  }
+
+  /**
+   * Activates the Session with the current {@link authenticationToken}.
+   *
+   * @param userIdentityToken - Default: the anonymous user.
+   */
+  async activateSession(
+    userIdentityToken = ExtensionObject.newBinary(this.createAnonymousToken()),
+  ): Promise<void> {
     // For SecurityPolicy None, clientSignature and userTokenSignature are empty (no crypto).
     const emptySignature = new SignatureData()
 
@@ -206,12 +247,13 @@ export class RawClient {
     activateReq.clientSignature = emptySignature
     activateReq.clientSoftwareCertificates = []
     activateReq.localeIds = []
-    activateReq.userIdentityToken = ExtensionObject.newBinary(anonToken)
+    activateReq.userIdentityToken = userIdentityToken
     activateReq.userTokenSignature = emptySignature
 
     const activateResp = await this.sc!.issueServiceRequest(activateReq) as ActivateSessionResponse
-    if (activateResp.responseHeader?.serviceResult !== StatusCode.Good) {
-      throw new Error(`ActivateSession failed: ${activateResp.responseHeader?.serviceResult}`)
+    const serviceResult = activateResp.responseHeader?.serviceResult
+    if (serviceResult !== StatusCode.Good) {
+      throw new ServiceError(`ActivateSession failed: ${serviceResult}`, serviceResult)
     }
   }
 
@@ -330,16 +372,25 @@ export class RawClient {
     return await this.sc!.issueServiceRequest(req) as DeleteSubscriptionsResponse
   }
 
+  /** Closes the Session with the current {@link authenticationToken}, but not the connection. */
+  async closeSession(): Promise<void> {
+    const closeReq = new CloseSessionRequest()
+    closeReq.requestHeader = makeRequestHeader(this.authToken)
+    closeReq.deleteSubscriptions = true
+    const closeResp = await this.sc!.issueServiceRequest(closeReq) as CloseSessionResponse
+    const serviceResult = closeResp.responseHeader?.serviceResult
+    if (serviceResult !== StatusCode.Good) {
+      throw new ServiceError(`CloseSession failed: ${serviceResult}`, serviceResult)
+    }
+  }
+
   /**
    * Closes the session and disconnects from the server.
    */
   async disconnect(): Promise<void> {
     if (this.sc && this.authToken) {
       try {
-        const closeReq = new CloseSessionRequest()
-        closeReq.requestHeader = makeRequestHeader(this.authToken)
-        closeReq.deleteSubscriptions = true
-        await this.sc.issueServiceRequest(closeReq)
+        await this.closeSession()
       } catch {
         // Server-side teardown won't respond after close; ignore
       }
@@ -349,5 +400,6 @@ export class RawClient {
     this.sc = undefined
     this.ws = undefined
     this.authToken = undefined
+    this.ownSessionId = undefined
   }
 }

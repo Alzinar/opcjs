@@ -49,28 +49,35 @@ When the existing session has expired, or the server returns `Bad_SessionIdInval
 | OPC 10000-4 §5.7.3 | ActivateSession | Reactivation on a new SecureChannel |
 | OPC 10000-4 §5.7.4 | CloseSession | Graceful session teardown |
 | OPC 10000-4 §6 | Service Behaviours | Reconnect and re-subscription behaviors |
+| OPC 10000-6 §7.1.5 | Error handling | Error messages of the server |
 
 Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.6.2  
 Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.7.3
 
 ## Implementation
 
-**File**: `src/client.ts`  
+**Files**:
+- `src/client.ts` — recovery of the session
+- `src/transportConnection.ts` — opens one connection (WebSocket and Hello/Acknowledge)
+- `src/connectionAttempts.ts` — repeats rejected connection attempts and gives up
 
 Key method: `withSessionRefresh()` — wraps every service call and catches:
-- `SessionInvalidError` → calls `reconnectAndReactivate()`
+- `SessionInvalidError` → creates a new session on the same channel
 - Transport-level errors (WebSocket close/error) → calls `reconnectAndReactivate()`
 
+Requests that fail at the same time share one recovery, so that no surplus session stays open on the server. `connect()` and `disconnect()` end a recovery that is under way; it then closes the session and channel it has opened.
+
 `reconnectAndReactivate()`:
-1. Calls `tcpConnectionHandler.reconnect()` to re-open the WebSocket/TCP layer.
-2. Calls `secureChannelFacade.reopen()` — sends `OpenSecureChannel` (Issue on new channel).
-3. Attempts `sessionHandler.activateExistingSession()` with the existing `authenticationToken`.
-4. Falls back to `sessionHandler.createAndActivateNewSession()` if step 3 fails.
+1. Closes the old connection and opens a new one with a new SecureChannel.
+2. Attempts `sessionHandler.tryActivateExistingSession()` with the existing `authenticationToken`.
+3. Falls back to `sessionHandler.createNewSession()` if step 2 fails.
+
+If the server rejects the Hello message (OPC 10000-6 §7.1.2.5), the attempt is repeated after 2 seconds. After 10 rejections in a row the client gives up: waiting and later requests fail with a `HelloRejectedError` until `connect()` is called. Network failures are not repeated by the reconnect itself, but by the next request.
 
 ## Backlog
 
-- [ ] Configurable reconnect backoff strategy (currently retries immediately).
-- [ ] Maximum reconnect attempt count / give-up policy.
+- [ ] Configurable reconnect backoff strategy (currently a fixed delay of 2 seconds after a rejection).
+- [ ] Notify the application when the client gives up; only requests report it so far.
 - [ ] Restore MonitoredItems after a full session re-creation.
 
 ## Related Conformance Units

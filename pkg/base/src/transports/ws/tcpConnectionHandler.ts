@@ -1,8 +1,11 @@
 import { BinaryWriter } from "../../codecs/binary/binaryWriter";
 import { SecureChannelContext } from "../../secureChannel/secureChannelContext";
+import { SecureChannelError } from "../../secureChannel/secureChannelError";
+import { StatusCodeToString } from "../../types/statusCode";
 import { getLogger } from "../../utils/logger/loggerProvider";
 import { MsgAck } from "../messages/msgAck";
 import { MsgBase } from "../messages/msgBase";
+import { MsgError } from "../messages/msgError";
 import { MsgHello } from "../messages/msgHello";
 import {
   MsgTypeAck,
@@ -71,6 +74,12 @@ export class TcpConnectionHandler {
 
       case MsgTypeError:
         this.logger.error("Error message received from server:", msg);
+        if (msg instanceof MsgError) {
+          this.context.remoteError = new SecureChannelError(
+            `Server closed the connection: ${StatusCodeToString(msg.error)} ${msg.reason ?? ""}`.trim(),
+            msg.error,
+          );
+        }
         if (this.connectResolve) {
           this.connectResolve(false);
           this.connectResolve = undefined;

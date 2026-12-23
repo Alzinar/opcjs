@@ -22,10 +22,12 @@ export const certificateStoreOptions: CreateDefaultCertificateStoreOptions = {
 };
 
 /** Creates an empty certificate store in a temporary directory; `dispose` deletes it. */
-export async function createTemporaryCertificateStore(): Promise<{ store: ICertificateStore; dispose: () => Promise<void> }> {
+export async function createTemporaryCertificateStore(
+    unknownCertificatePolicy?: 'reject' | 'trust',
+): Promise<{ store: ICertificateStore; dispose: () => Promise<void> }> {
     const pkiBaseDir = await mkdtemp(path.join(tmpdir(), 'opcjs-cert-store-'));
     return {
-        store: await createDefaultCertificateStore({ pkiBaseDir }),
+        store: await createDefaultCertificateStore({ pkiBaseDir, unknownCertificatePolicy }),
         dispose: () => rm(pkiBaseDir, { recursive: true, force: true }),
     };
 }

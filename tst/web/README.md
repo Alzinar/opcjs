@@ -16,7 +16,10 @@ no UI; `npm test` launches the browser, runs the specs and exits.
   requests an (optional) TLS client certificate; Chromium cancels a WebSocket
   opening handshake when that happens and no certificate gets selected, so
   Playwright presents an OPC UA-style certificate (generated with
-  `opcjs-base`) for `https://localhost:62544`.
+  `opcjs-base`) for port 62544 of `localhost` and of the machine's host name, which the
+  server uses in its endpoint URLs.
+- `OPCUA_REF_USERNAME` and `OPCUA_REF_PASSWORD` are handed over to the page through Vitest's `test.env`,
+  so the user name tests run in the browser, too.
 - The RefServers use self-signed TLS certificates; Chromium is launched with
   `--ignore-certificate-errors`.
 

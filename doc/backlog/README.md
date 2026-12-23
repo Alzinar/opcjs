@@ -202,6 +202,14 @@ Each facet has its own folder; each conformance unit has its own document.
 | ✅ | [Base Info Fixed SamplingInterval](./embedded-datachange-subscription-2022-server-facet/base-info-fixed-sampling-interval.md) |
 | ✅ | [Base Info SemanticChange Bit](./embedded-datachange-subscription-2022-server-facet/base-info-semantic-change-bit.md) |
 
+## Conformance Groups
+
+Groups collect related conformance units across facets and security policies.
+
+| Folder | Group | Conformance Units |
+|--------|-------|-------------------|
+| [security-algorithms/](./security-algorithms/) | Security Algorithms | 15 ✅ · 43 ❌ |
+
 ## Subscriptions and event monitoring
 
 Both `Client.subscribe` and `Client.subscribeEvent` return a `Subscription` with the

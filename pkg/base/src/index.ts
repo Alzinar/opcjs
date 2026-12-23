@@ -58,6 +58,7 @@ export { TcpMessageInjector } from './transports/ws/tcpMessageInjector.js';
 export { TcpConnectionHandler } from './transports/ws/tcpConnectionHandler.js';
 export { SecureChannelFacade } from './secureChannel/secureChannelFacade.js';
 export { ChannelClosedError } from './secureChannel/pendingRequests.js';
+export type { SecurityNegotiator } from './secureChannel/secureChannelContext.js';
 export { SecureChannelContext } from './secureChannel/secureChannelContext.js';
 export { SecureChannelMessageDecoder } from './secureChannel/secureChannelMessageDecoder.js';
 export { SecureChannelMessageEncoder } from './secureChannel/secureChannelMessageEncoder.js';
@@ -68,6 +69,7 @@ export {SecureChannelChunkWriter} from './secureChannel/secureChannelChunkWriter
 
 // Transport-layer message types (needed by server for TCP handshake)
 export { MsgAck } from './transports/messages/msgAck.js';
+export { MsgError } from './transports/messages/msgError.js';
 export { MsgHello } from './transports/messages/msgHello.js';
 export { MsgHeader as TcpMsgHeader } from './transports/messages/msgHeader.js';
 
@@ -88,11 +90,27 @@ export {
   MsgTypeCloseFinal,
 } from './secureChannel/messages/msgType.js';
 
-// Certificate (needed by server for SecurityPolicy.getAlgorithmSymmetric)
-export { Certificate } from './certificates/certificate.js';
+// Security policies (used by client and server to open secured channels)
+export { ChannelSecurity, getSenderCertificate, verifyReceiverThumbprint } from './security/channelSecurity.js';
+export type { ChannelCertificates } from './security/channelSecurity.js';
+export { createApplicationIdentity, loadApplicationIdentity } from './security/applicationIdentity.js';
+export type { ApplicationIdentity } from './security/applicationIdentity.js';
+export { CertificatePolicyError } from './security/certificatePolicyError.js';
+export { findSecurityPolicy } from './security/securityPolicies.js';
+export type { SecurityPolicy, SymmetricAlgorithms } from './security/securityPolicy.js';
+export { SECURITY_POLICY_NONE_URI } from './security/securityPolicyNone.js';
+export { SECURITY_POLICY_BASIC256SHA256_URI } from './security/securityPolicyBasic256Sha256.js';
+export { createSessionNonce, isSessionNonceValid, signSessionData, verifySessionSignature } from './security/sessionSignature.js';
+export { encryptRsaSecret } from './security/rsaEncryptedSecret.js';
+export { encryptTokenSecret, MAX_LEGACY_SECRET_LENGTH } from './security/tokenSecret.js';
+export { SecurityChecksFailedError } from './cryption/securityChecksFailedError.js';
+export { ServiceError } from './secureChannel/serviceError.js';
+export { SecureChannelError } from './secureChannel/secureChannelError.js';
+export { certificateMatchesApplicationUri, certificateMatchesHostName, parseCertificate, splitCertificateChain } from './certificates/certificateCrypto.js';
+export { areBytesEqual } from './utils/bytes.js';
 
 // Certificate Management (Security Admin – Certificate Management conformance unit)
-export type { ICertificateStore, CertificateSubject, CertificateValidationResult } from './certificates/iCertificateStore.js';
+export type { ICertificateStore, OwnCertificate, CertificateSubject, CertificateValidationResult } from './certificates/iCertificateStore.js';
 export { createDefaultCertificateStore } from './certificates/createDefaultCertificateStore.js';
 export type { CreateDefaultCertificateStoreOptions } from './certificates/createDefaultCertificateStore.js';
 export { IndexedDbCertificateStore } from './certificates/indexedDbCertificateStore.js';

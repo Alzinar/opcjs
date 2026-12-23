@@ -1,4 +1,4 @@
-import type { NodeId } from 'opcjs-base'
+import type { ChannelSecurity, NodeId } from 'opcjs-base'
 
 import type { ContinuationPointEntry } from '../services/viewService.js'
 
@@ -20,11 +20,13 @@ export type Session = {
    * Generated independently of `sessionId` — clients must keep it secret.
    */
   readonly authenticationToken: NodeId
-  /** 32-byte random nonce sent to the client in `CreateSessionResponse`. */
-  readonly serverNonce: Uint8Array
+  /** Random nonce last sent to the client in a CreateSession or ActivateSession response. */
+  serverNonce: Uint8Array
+  /** Policy, mode and certificates of the secure channel that created this session. */
+  readonly security: ChannelSecurity
   /** Negotiated session timeout in milliseconds. */
   readonly revisedTimeoutMs: number
-  /** channelId of the secure channel that first activated this session. */
+  /** channelId of the only secure channel that may currently use this session. */
   boundChannelId: number
   /** True once `ActivateSession` has succeeded at least once. */
   isActivated: boolean

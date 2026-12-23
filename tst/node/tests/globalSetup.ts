@@ -1,9 +1,9 @@
 /**
  * Vitest global setup for the integration tests in Node.js (this package) and Chromium (tst/web).
  *
- * Starts the RefServer (ref/uaNet/RefServer) via `dotnet run` before any test
- * runs and shuts it down once all tests have completed. No test is allowed to
- * proceed until the server prints "Server started." to its standard output.
+ * Starts the RefServers (see ref/README.md) before any test runs and shuts them down once all
+ * tests have completed. No test is allowed to proceed until each server prints "Server started."
+ * to its standard output.
  *
  * Set the environment variable OPCUA_EXTERNAL_SERVER=1 to skip the automatic
  * server lifecycle management. This is useful when you want to start and
@@ -19,7 +19,10 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let serverProcess: ChildProcess | null = null;
+let securityServerProcess: ChildProcess | null = null;
 let opcjsServerProcess: ChildProcess | null = null;
+
+const securityServerPattern = 'uaNet/SecurityRefServer/bin/.*/SecurityRefServer$';
 
 const serverLogging = process.env.OPCUA_SERVER_LOGGING === '1';
 
@@ -120,6 +123,7 @@ export async function setup(): Promise<void> {
     }
 
     const serverDir = path.resolve(__dirname, '../../../ref/uaNet/RefServer');
+    const securityServerDir = path.resolve(__dirname, '../../../ref/uaNet/SecurityRefServer');
     const opcjsServerDir = path.resolve(__dirname, '../../../ref/opcjs/RefServer');
 
     log('DEBUG', 'globalSetup', 'Killing any leftover server processes...');
@@ -127,12 +131,18 @@ export async function setup(): Promise<void> {
     // `dotnet run` produces an apphost binary at bin/<Config>/<tfm>/RefServer, while a
     // published/copied build is invoked as `dotnet RefServer.dll` — match both.
     await killLeftovers('uaNet/RefServer/bin/.*/RefServer$|RefServer\\.dll');
+    await killLeftovers(securityServerPattern);
     await killLeftovers('opcjs/RefServer/dist/index\\.js');
     // Give the OS a moment to release the ports.
     await new Promise<void>((resolve) => setTimeout(resolve, 500));
 
     log('DEBUG', 'globalSetup', 'Starting RefServer...');
     serverProcess = await startServer('RefServer', 'dotnet', ['run'], serverDir, 'Server started.');
+
+    log('DEBUG', 'globalSetup', 'Starting SecurityRefServer...');
+    securityServerProcess = await startServer(
+        'SecurityRefServer', 'dotnet', ['run'], securityServerDir, 'Server started.',
+    );
 
     log('DEBUG', 'globalSetup', 'Starting opcjs RefServer...');
     opcjsServerProcess = await startServer(
@@ -157,6 +167,18 @@ export async function teardown(): Promise<void> {
         // terminated by killing the `dotnet run` process itself — clean it up too.
         await killLeftovers('uaNet/RefServer/bin/.*/RefServer$');
         log('DEBUG', 'globalSetup', 'RefServer stopped.');
+    }
+
+    if (securityServerProcess) {
+        log('DEBUG', 'globalSetup', 'Stopping SecurityRefServer...');
+        const proc = securityServerProcess;
+        securityServerProcess = null;
+        await new Promise<void>((resolve) => {
+            proc.on('exit', () => resolve());
+            proc.kill('SIGKILL');
+        });
+        await killLeftovers(securityServerPattern);
+        log('DEBUG', 'globalSetup', 'SecurityRefServer stopped.');
     }
 
     if (opcjsServerProcess) {

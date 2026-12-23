@@ -12,6 +12,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REF_SERVER_DIR="$REPO_ROOT/ref/uaNet/RefServer"
+SECURITY_REF_SERVER_DIR="$REPO_ROOT/ref/uaNet/SecurityRefServer"
 OPCJS_SERVER_DIR="$REPO_ROOT/ref/opcjs/RefServer"
 NODE_TESTS_DIR="$SCRIPT_DIR/node"
 WEB_TESTS_DIR="$SCRIPT_DIR/web"
@@ -22,6 +23,7 @@ cleanup() {
     # The clients' vitest globalSetup already stops all RefServers on a normal
     # exit; this catches anything left behind by an interrupted/failed run.
     pkill -9 -f "uaNet/RefServer/bin/.*/RefServer$" 2>/dev/null || true
+    pkill -9 -f "uaNet/SecurityRefServer/bin/.*/SecurityRefServer$" 2>/dev/null || true
     pkill -9 -f "RefServer\.dll" 2>/dev/null || true
     pkill -9 -f "opcjs/RefServer/dist/index\.js" 2>/dev/null || true
     rm -rf "$REPO_ROOT/tmp"
@@ -33,6 +35,9 @@ echo "[test:int] Building opcjs-base / opcjs-client / opcjs-server (skipped by N
 
 echo "[test:int] Building RefServer..."
 (cd "$REF_SERVER_DIR" && dotnet build) || exit 1
+
+echo "[test:int] Building SecurityRefServer..."
+(cd "$SECURITY_REF_SERVER_DIR" && dotnet build) || exit 1
 
 echo "[test:int] Installing/building the opcjs RefServer..."
 (cd "$OPCJS_SERVER_DIR" && npm install && npm run build) || exit 1

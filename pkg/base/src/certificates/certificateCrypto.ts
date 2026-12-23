@@ -26,6 +26,62 @@ export function parseCertificate(der: Uint8Array): x509.X509Certificate {
   return new x509.X509Certificate(der as Uint8Array<ArrayBuffer>)
 }
 
+/**
+ * Splits a certificate chain into its DER-encoded certificates, the leaf first.
+ *
+ * Peers may append the issuer certificates to their ApplicationInstanceCertificate; the length
+ * in each DER header tells where the next one starts (OPC 10000-6 §6.7.2.3, Table 58).
+ *
+ * @throws If the bytes are not a sequence of DER structures.
+ */
+export function splitCertificateChain(chain: Uint8Array): [Uint8Array, ...Uint8Array[]] {
+  const certificates: Uint8Array[] = []
+  let offset = 0
+  while (offset < chain.length) {
+    const length = readDerSequenceLength(chain.subarray(offset))
+    certificates.push(chain.slice(offset, offset + length))
+    offset += length
+  }
+  const [leaf, ...issuers] = certificates
+  if (!leaf) {
+    throw new Error('No certificate given.')
+  }
+  return [leaf, ...issuers]
+}
+
+/** Returns the total length of the DER SEQUENCE at the start of `data`, including its header. */
+function readDerSequenceLength(data: Uint8Array): number {
+  const DER_SEQUENCE_TAG = 0x30
+  const LONG_FORM_FLAG = 0x80
+  const MAX_LENGTH_BYTES = 3
+
+  const firstLengthByte = data[1]
+  if (data[0] !== DER_SEQUENCE_TAG || firstLengthByte === undefined) {
+    throw new Error('Certificate is not a DER sequence.')
+  }
+  let headerLength = 2
+  let contentLength = firstLengthByte
+  if (firstLengthByte >= LONG_FORM_FLAG) {
+    const lengthByteCount = firstLengthByte - LONG_FORM_FLAG
+    if (lengthByteCount === 0 || lengthByteCount > MAX_LENGTH_BYTES) {
+      throw new Error('Certificate has an unsupported DER length.')
+    }
+    headerLength += lengthByteCount
+    contentLength = data.subarray(2, headerLength).reduce((value, byte) => value * 256 + byte, 0)
+  }
+  if (headerLength + contentLength > data.length) {
+    throw new Error('Certificate is truncated.')
+  }
+  return headerLength + contentLength
+}
+
+/** Returns the SHA-1 thumbprint that identifies a certificate on the wire (OPC 10000-6 §6.7.2.3). */
+export async function getThumbprint(certificateDer: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(
+    await crypto.subtle.digest('SHA-1', certificateDer as Uint8Array<ArrayBuffer>),
+  )
+}
+
 /** Returns the DER encoding of a parsed certificate. */
 export function certificateToDer(cert: x509.X509Certificate): Uint8Array {
   return new Uint8Array(cert.rawData)
@@ -52,6 +108,18 @@ export function certificateMatchesApplicationUri(cert: x509.X509Certificate, app
   const san = cert.getExtension(x509.SubjectAlternativeNameExtension)
   if (!san) return false
   return san.names.items.some((entry) => entry.type === 'url' && entry.value === applicationUri)
+}
+
+/**
+ * Checks whether the certificate was issued for `hostName`, a DNS name or an IP address. IPv6
+ * addresses may be enclosed in brackets, as in `URL.hostname`.
+ */
+export function certificateMatchesHostName(cert: x509.X509Certificate, hostName: string): boolean {
+  const san = cert.getExtension(x509.SubjectAlternativeNameExtension)
+  const expected = hostName.toLowerCase().replace(/^\[|\]$/g, '')
+  return (san?.names.items ?? []).some(
+    (entry) => (entry.type === 'dns' || entry.type === 'ip') && entry.value.toLowerCase() === expected,
+  )
 }
 
 /** Recovers the subject fields used to (re-)generate a certificate, for use by `renewOwn()`. */

@@ -49,6 +49,26 @@ For opt-in username/password impersonation tests, set both `OPCUA_REF_USERNAME` 
 advertises a `UserName` token policy using `SecurityPolicy#None` and retains anonymous access.
 This is test-only configuration; do not expose these endpoints on an untrusted network.
 
+## SecurityRefServer
+
+A server for the security tests that `RefServer` cannot cover, on
+`opc.wss://localhost:62551/SecurityRefServer` (control port 62552). It uses version 2 of the stack,
+because version 1.5 cannot decrypt secrets in the `RsaEncryptedSecret` format, which OPC UA requires for
+issued tokens and passwords of more than 64 bytes. `RefServer` stays on version 1.5, whose behaviour
+differs in other details.
+
+- Accepts no client certificate until it was added with `TrustClient`.
+- Offers SecurityPolicy None and Basic256Sha256 (`Sign` and `SignAndEncrypt`), with user name and JWT
+  tokens that have to be encrypted. Users and tokens are created with `CreateUser` and `IssueToken`, have
+  random secrets and are only kept in memory.
+- `MultiPolicyWssListenerFactory.cs` — offers all these endpoints on one address, which the
+  WebSocket binding of the stack does not do on its own.
+
+```bash
+cd ref/uaNet/SecurityRefServer
+dotnet run
+```
+
 ## RefClient
 
 An xUnit test project that uses the same NuGet packages as `RefServer`
@@ -56,7 +76,7 @@ An xUnit test project that uses the same NuGet packages as `RefServer`
 `Opc.Ua.Client` added) to run the same checks as
 [`tst/node/tests/opcjs.test.ts`](../../tst/node/tests/opcjs.test.ts)
 — get endpoints, read `Integer`, subscribe to the changing `Integer`, detect a shutdown
-announcement — against [`ref/opcjs/RefServer`](../opcjs/README.md#refserver).
+announcement, get rejected while its certificate is not trusted — against [`ref/opcjs/RefServer`](../opcjs/README.md#refserver).
 
 - `OpcjsServerFixture.cs` — starts `ref/opcjs/RefServer` (`node dist/index.js`, build it
   first with `npm run build`) once per run, or uses an already running one when

@@ -46,6 +46,136 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
         }
     }
 
+    [Theory]
+    [InlineData(MessageSecurityMode.Sign)]
+    [InlineData(MessageSecurityMode.SignAndEncrypt)]
+    public async Task ExchangesDataWithTheOpcjsRefServerUsingBasic256Sha256(MessageSecurityMode mode)
+    {
+        using ISession session = await server.ConnectAsync(mode);
+        try
+        {
+            Assert.Equal(SecurityPolicies.Basic256Sha256, session.Endpoint.SecurityPolicyUri);
+            Assert.Equal(mode, session.Endpoint.SecurityMode);
+
+            DataValue integer = await session.ReadValueAsync(IntegerNodeId(session));
+            Assert.True(StatusCode.IsGood(integer.StatusCode));
+
+            // Does not fit into a single chunk, so several of them have to be secured.
+            var arrayNodeId = new NodeId("LargeDoubleArray", (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri));
+            DataValue array = await session.ReadValueAsync(arrayNodeId);
+            double[] values = Assert.IsType<double[]>(array.Value);
+            Assert.Equal(20_000, values.Length);
+
+            WriteResponse response = await session.WriteAsync(
+                null,
+                [new WriteValue { NodeId = arrayNodeId, AttributeId = Attributes.Value, Value = new DataValue(new Variant(values)) }],
+                CancellationToken.None);
+            Assert.True(StatusCode.IsGood(response.Results[0]));
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// The server must refuse the secure channel of an untrusted client, and tell it no more than
+    /// Bad_SecurityChecksFailed (OPC 10000-4 §6.1.3, OPC 10000-6 §6.7.3).
+    /// </summary>
+    [Theory]
+    [InlineData(MessageSecurityMode.Sign)]
+    [InlineData(MessageSecurityMode.SignAndEncrypt)]
+    public async Task IsRejectedByTheOpcjsRefServerUntilItTrustsTheClientCertificate(MessageSecurityMode mode)
+    {
+        // A directory of its own gives this run a certificate that the server has never seen.
+        ApplicationConfiguration configuration = await server.CreateConfiguration($"untrusted-pki-{Guid.NewGuid():N}");
+
+        var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+            () => server.ConnectAsync(configuration, server.StrictEndpointUrl, mode));
+        Assert.Equal(StatusCodes.BadSecurityChecksFailed, rejection.StatusCode);
+
+        await server.TrustClient(configuration);
+
+        using ISession session = await server.ConnectAsync(configuration, server.StrictEndpointUrl, mode);
+        try
+        {
+            Assert.Equal(mode, session.Endpoint.SecurityMode);
+            DataValue value = await session.ReadValueAsync(VariableIds.Server_ServerStatus_State);
+            Assert.True(StatusCode.IsGood(value.StatusCode));
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// A user identity token that does not conform to an offered UserTokenPolicy is invalid
+    /// (OPC 10000-4 §7.40 and §7.41). Without a token, the user is anonymous (§5.7.3.2).
+    /// </summary>
+    [Fact]
+    public async Task RejectsUserIdentityTokensThatTheOpcjsRefServerDoesNotSupport()
+    {
+        using ISession owner = await server.ConnectAsync();
+        try
+        {
+            var client = new SessionClient(owner.TransportChannel, server.Telemetry);
+            RequestHeader session = await CreateUnactivatedSession(client);
+            UserIdentityToken[] tokens =
+            [
+                new UserNameIdentityToken { PolicyId = "unknown", UserName = "nobody", Password = [1] },
+                new IssuedIdentityToken { PolicyId = "unknown", TokenData = [1] },
+                new AnonymousIdentityToken { PolicyId = "unknown" },
+            ];
+
+            foreach (UserIdentityToken token in tokens)
+            {
+                var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+                    () => ActivateSession(client, session, new ExtensionObject(token)));
+                Assert.Equal(StatusCodes.BadIdentityTokenInvalid, rejection.StatusCode);
+            }
+
+            await ActivateSession(client, session, null);
+            await client.CloseSessionAsync(session, true, CancellationToken.None);
+        }
+        finally
+        {
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// A session that was not activated can be closed, but only from the secure channel that created
+    /// it (OPC 10000-4 §5.7.4.1).
+    /// </summary>
+    [Fact]
+    public async Task ClosesASessionOfTheOpcjsRefServerThatWasNotActivated()
+    {
+        using ISession owner = await server.ConnectAsync();
+        using ISession stranger = await server.ConnectAsync();
+        try
+        {
+            var client = new SessionClient(owner.TransportChannel, server.Telemetry);
+            int sessionsBefore = await server.CountSessions();
+            RequestHeader session = await CreateUnactivatedSession(client);
+
+            var otherClient = new SessionClient(stranger.TransportChannel, server.Telemetry);
+            var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+                () => otherClient.CloseSessionAsync(session, true, CancellationToken.None));
+            Assert.Equal(StatusCodes.BadSecureChannelIdInvalid, rejection.StatusCode);
+            Assert.Equal(sessionsBefore + 1, await server.CountSessions());
+
+            await client.CloseSessionAsync(session, true, CancellationToken.None);
+
+            Assert.Equal(sessionsBefore, await server.CountSessions());
+        }
+        finally
+        {
+            await stranger.CloseAsync(CancellationToken.None);
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task WritesAndReadsBackAnInt64ArrayOnTheOpcjsRefServer()
     {
@@ -149,6 +279,28 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
             await session.CloseAsync(CancellationToken.None);
         }
     }
+
+    /// <summary>Creates a session and returns the header for its requests.</summary>
+    private async Task<RequestHeader> CreateUnactivatedSession(SessionClient client)
+    {
+        CreateSessionResponse response = await client.CreateSessionAsync(
+            null,
+            new ApplicationDescription { ApplicationUri = "urn:opcjs:RefClient", ApplicationType = ApplicationType.Client },
+            null,
+            server.EndpointUrl,
+            "Unactivated",
+            null,
+            null,
+            60_000,
+            0,
+            CancellationToken.None);
+        return new RequestHeader { AuthenticationToken = response.AuthenticationToken };
+    }
+
+    /// <summary>Activates a session on a channel without security, which needs no signatures.</summary>
+    private static Task ActivateSession(SessionClient client, RequestHeader session, ExtensionObject? userIdentityToken) =>
+        client.ActivateSessionAsync(
+            session, new SignatureData(), [], [], userIdentityToken, new SignatureData(), CancellationToken.None);
 
     private static NodeId IntegerNodeId(ISession session) =>
         new("Integer", (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri));

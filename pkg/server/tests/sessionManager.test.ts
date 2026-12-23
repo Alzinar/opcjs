@@ -1,17 +1,28 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
 import {
+  ActivateSessionRequest,
   AnonymousIdentityToken,
+  CloseSessionRequest,
+  CreateSessionRequest,
   ExtensionObject,
+  initLoggerProvider,
+  LoggerFactory,
   NodeId,
+  NodeIdType,
+  RequestHeader,
+  SignatureData,
+  StatusCode,
   UserNameIdentityToken,
 } from 'opcjs-base'
+import type { LogRecord } from 'opcjs-base'
 
 import { ConfigurationServer } from '../src/configuration/configurationServer.js'
 import {
   validateAnonymousToken,
   AuthenticationError,
 } from '../src/security/anonymousAuthenticator.js'
+import { SessionService } from '../src/services/sessionService.js'
 import { SessionManager, SessionError } from '../src/sessions/sessionManager.js'
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -30,8 +41,20 @@ function makeConfig(overrides?: {
   return cfg
 }
 
-function makeAnonToken(): ExtensionObject {
-  return new ExtensionObject(new NodeId(0, 319), undefined, new AnonymousIdentityToken())
+function makeAnonToken(policyId = 'anonymous'): ExtensionObject {
+  const token = new AnonymousIdentityToken()
+  token.policyId = policyId
+  return ExtensionObject.newBinary(token)
+}
+
+/** A token of a type that the server does not offer. */
+function makeUserNameToken(policyId: string): ExtensionObject {
+  const token = new UserNameIdentityToken()
+  token.policyId = policyId
+  token.userName = 'alice'
+  token.password = new Uint8Array()
+  token.encryptionAlgorithm = ''
+  return ExtensionObject.newBinary(token)
 }
 
 // ── validateAnonymousToken ────────────────────────────────────────────────────
@@ -41,21 +64,27 @@ describe('validateAnonymousToken', () => {
     expect(() => validateAnonymousToken(makeAnonToken())).not.toThrow()
   })
 
-  it('throws AuthenticationError when token is null', () => {
-    expect(() => validateAnonymousToken(null)).toThrow(AuthenticationError)
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['empty', ExtensionObject.newEmpty()],
+  ])('interprets a token that is %s as anonymous', (_name, token) => {
+    expect(() => validateAnonymousToken(token)).not.toThrow()
   })
 
-  it('throws AuthenticationError when token is undefined', () => {
-    expect(() => validateAnonymousToken(undefined)).toThrow(AuthenticationError)
-  })
-
-  it('throws AuthenticationError when token wraps a non-anonymous type', () => {
-    const usernameToken = new UserNameIdentityToken()
-    usernameToken.userName = 'alice'
-    usernameToken.password = new Uint8Array()
-    usernameToken.encryptionAlgorithm = ''
-    const token = new ExtensionObject(new NodeId(0, 322), undefined, usernameToken)
-    expect(() => validateAnonymousToken(token)).toThrow(AuthenticationError)
+  it.each([
+    ['of a type that is not offered', makeUserNameToken('username')],
+    ['that names the policy of another type', makeUserNameToken('anonymous')],
+    ['with an unknown policyId', makeAnonToken('unknown')],
+    ['without a policyId', makeAnonToken('')],
+    ['that is not a user identity token', ExtensionObject.newBinary(new SignatureData())],
+  ])('rejects a token %s with BadIdentityTokenInvalid', (_name, token) => {
+    expect(() => validateAnonymousToken(token)).toThrow(
+      expect.objectContaining({
+        name: 'AuthenticationError',
+        statusCode: StatusCode.BadIdentityTokenInvalid,
+      }),
+    )
   })
 })
 
@@ -118,11 +147,7 @@ describe('SessionManager', () => {
     const mgr = new SessionManager(makeConfig())
     const s = mgr.createSession(1, 60_000)
 
-    const usernameToken = new UserNameIdentityToken()
-    usernameToken.userName = 'bob'
-    usernameToken.password = new Uint8Array()
-    usernameToken.encryptionAlgorithm = ''
-    const badToken = new ExtensionObject(new NodeId(0, 322), undefined, usernameToken)
+    const badToken = makeUserNameToken('username')
 
     expect(() => mgr.activateSession(s.authenticationToken, badToken, 1)).toThrow(
       AuthenticationError,
@@ -188,5 +213,118 @@ describe('SessionManager', () => {
     vi.advanceTimersByTime(600)
 
     expect(() => mgr.validateSession(s.authenticationToken)).toThrow(SessionError)
+  })
+})
+
+// ── authenticationToken (OPC 10000-4 §5.7.2, §7.35) ───────────────────────────
+
+describe('authenticationToken', () => {
+  const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+  const activatedSession = (mgr: SessionManager) => {
+    const session = mgr.createSession(1, 60_000)
+    return mgr.activateSession(session.authenticationToken, makeAnonToken(), 1)
+  }
+
+  it('is a random ByteString of at least 32 bytes', () => {
+    const mgr = new SessionManager(makeConfig({ maxSessions: 50 }))
+    const tokens = Array.from({ length: 50 }, () => mgr.createSession(1, 60_000).authenticationToken)
+
+    for (const token of tokens) {
+      expect(token.identifierType).toBe(NodeIdType.ByteString)
+      expect((token.identifier as Uint8Array).length).toBeGreaterThanOrEqual(32)
+    }
+    expect(new Set(tokens.map((token) => token.toString())).size).toBe(tokens.length)
+    // Every byte varies, so no part of the token is a counter or a constant.
+    for (let index = 0; index < 32; index++) {
+      const values = new Set(tokens.map((token) => (token.identifier as Uint8Array)[index]))
+      expect(values.size).toBeGreaterThan(10)
+    }
+  })
+
+  it('does not give access to a session with a guessed or slightly different token', () => {
+    const mgr = new SessionManager(makeConfig())
+    const { sessionId, authenticationToken } = activatedSession(mgr)
+    const almost = Uint8Array.from(authenticationToken.identifier as Uint8Array)
+    almost[31] ^= 1
+    const guesses = [
+      sessionId,
+      ...[1, 2, 3].map((offset) => NodeId.newNumeric(0, (sessionId.identifier as number) + offset)),
+      new NodeId(0, almost),
+      new NodeId(1, authenticationToken.identifier),
+      // The text form of the right identifier, but as a String instead of a ByteString.
+      NodeId.newString(0, authenticationToken.toString().replace('ns=0;b=', '')),
+    ]
+
+    for (const guess of guesses) {
+      expect(() => mgr.validateSession(guess)).toThrow(
+        expect.objectContaining({ statusCode: StatusCode.BadSessionIdInvalid }),
+      )
+    }
+    expect(mgr.validateSession(new NodeId(0, authenticationToken.identifier)).sessionId).toBe(
+      sessionId,
+    )
+  })
+
+  it('is never written to the log or to an error message', async () => {
+    vi.useFakeTimers()
+    const records: LogRecord[] = []
+    const loggerFactory = new LoggerFactory({
+      defaultLevel: 'TRACE',
+      sink: { log: (record) => records.push(record) },
+    })
+    const config = ConfigurationServer.getSimple('TestServer', 'test', loggerFactory)
+    initLoggerProvider(loggerFactory)
+    const mgr = new SessionManager(config)
+    const service = new SessionService(mgr, config, 'opc.wss://localhost:4840/opcua')
+
+    const header = (token?: NodeId) => {
+      const requestHeader = new RequestHeader()
+      requestHeader.authenticationToken = token ?? new NodeId()
+      requestHeader.requestHandle = 1
+      return requestHeader
+    }
+    const create = async () => {
+      const request = new CreateSessionRequest()
+      request.requestHeader = header()
+      request.requestedSessionTimeout = 60_000
+      return (await service.createSession(request, 1)).authenticationToken
+    }
+    const errors: string[] = []
+    const collectError = (action: () => unknown) => {
+      try {
+        action()
+      } catch (error) {
+        errors.push(String(error))
+      }
+    }
+
+    // One session is closed, the other one is never activated and times out.
+    const closed = await create()
+    const activate = new ActivateSessionRequest()
+    activate.requestHeader = header(closed)
+    activate.userIdentityToken = makeAnonToken()
+    await service.activateSession(activate, 1)
+    collectError(() => mgr.validateSession(closed, 2))
+    const close = new CloseSessionRequest()
+    close.requestHeader = header(closed)
+    service.closeSession(close)
+    collectError(() => mgr.validateSession(closed))
+
+    const expired = await create()
+    collectError(() => mgr.validateSession(expired))
+    vi.advanceTimersByTime(config.maxSessionTimeoutMs)
+    collectError(() => mgr.validateSession(expired))
+
+    expect(errors).toHaveLength(4)
+    const messages = records.map(({ message }) => message)
+    expect(messages.some((message) => message.includes('timed out'))).toBe(true)
+    expect(messages.some((message) => message.includes('closed'))).toBe(true)
+    // Binary values, e.g. of a NodeId passed as an argument, are compared in their base64 form.
+    const output = JSON.stringify([errors, records], (_key, value: unknown) =>
+      value instanceof Uint8Array ? toBase64(value) : value,
+    )
+    for (const token of [closed, expired]) {
+      expect(output).not.toContain(toBase64(token.identifier as Uint8Array))
+    }
   })
 })

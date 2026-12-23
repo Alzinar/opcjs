@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  ChannelSecurity,
   CreateMonitoredItemsRequest,
   CreateMonitoredItemsResponse,
   CreateSubscriptionRequest,
@@ -46,6 +47,7 @@ const createChannel = (
       : [publishResponse]
   const channel: ISecureChannel = {
     getSecurityPolicy: () => 'None',
+    getSecurity: () => ChannelSecurity.none,
     getSecurityMode: () => MessageSecurityModeEnum.None,
     getEndpointUrl: () => 'opc.test',
     issueServiceRequest: async (request) => {

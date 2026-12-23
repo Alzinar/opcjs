@@ -43,6 +43,14 @@ always dials back down to `ws://` for this one test.
 - `index.ts` — starts the server on `ws://localhost:62547/RefServer` and
   prints "Server started." once ready.
 
+The same process runs a second, "strict" server on `ws://localhost:62550/RefServer`. It has no
+custom nodes, refuses SecurityPolicy None, and only accepts clients that were added to its own trust
+list with the control command `TrustClient`.
+
+A third endpoint, `ws://localhost:62553/RefServer`, forwards connections to the first server, but can
+pretend to be too busy: the control command `RejectHello <n>` makes it answer the next `n` Hello
+messages with an Error message (`busyEndpoint.ts`).
+
 ### Running
 
 ```bash

@@ -61,6 +61,7 @@ Online: https://reference.opcfoundation.org/Core/Part6/v105/docs/6.1
   - `applicationInstanceCertificate?: ApplicationInstanceCertificate`
   - `certificateStore?: ICertificateStore` / `validateServerCertificate?: (...)` — see [Security Admin – Certificate Management](./security-admin-certificate-management.md)
 - `src/client.ts` — enforces `allowSecurityPolicyNone` and `messageSecurityMode` at connection time.
+- `src/endpointSecurity.ts` — selects a secured endpoint (Basic256Sha256) when the configuration demands one, and validates the server certificate before the channel is opened.
 - `src/sessions/sessionHandler.ts` — enforces `allowedUserTokenTypes` during `ActivateSession`.
 
 ## Open Items

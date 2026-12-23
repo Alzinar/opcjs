@@ -14,17 +14,19 @@ import { IOpcType } from "../types/iOpcType";
 import { NodeId } from "../types/nodeId";
 import { MsgAsymmetric } from "./messages/msgAsymmetric";
 import { MsgHeader } from "./messages/msgHeader";
-import { MsgSecurityHeaderAsymmetric } from "./messages/msgSecurityHeaderAsymmetric";
 import { MsgSecurityHeaderSymmetric } from "./messages/msgSecurityHeaderSymmetric";
 import { MsgSequenceHeader } from "./messages/msgSequenceHeader";
 import { MsgSymmetric } from "./messages/msgSymmetric";
 import { MsgTypeAbort, MsgTypeFinal, MsgTypeOpenFinal } from "./messages/msgType";
 import { ChannelClosedError, PendingRequests } from "./pendingRequests";
+import { ServiceError } from "./serviceError";
 import { SecureChannelContext } from "./secureChannelContext";
 import { getLogger } from "../utils/logger/loggerProvider";
 import { MsgBase } from "./messages/msgBase";
 import { ISecureChannel } from "./iSecureChannel";
-import { Certificate } from "../certificates/certificate";
+import { ChannelSecurity } from "../security/channelSecurity";
+import { StatusCode, StatusCodeToString } from "../types/statusCode";
+import { SecureChannelError } from "./secureChannelError";
 
 /**
  * Facade for the OPC UA Secure Conversation layer.
@@ -57,16 +59,21 @@ export class SecureChannelFacade implements ISecureChannel {
   private renewalTimer: ReturnType<typeof setTimeout> | undefined
   /** Set once `close()` has been called, so a graceful shutdown isn't mistaken for a connection loss. */
   private closed = false
+  /** Why the connection was lost; set once no response can arrive any more. */
+  private connectionError: Error | undefined
 
   /**
    * Builds and sends an OpenSecureChannel request.
    * Called for both the initial Issue and subsequent Renew requests.
    *
-   * On success the context `channelId` and `tokenId` are updated and a new
+   * On success the context `channelId` and tokens are updated and a new
    * renewal is scheduled at 75 % of the server-revised token lifetime, per
    * OPC UA Part 4 Section 5.4.1 / Part 6 Section 6.7.3.
    */
   private async sendOpenSecureChannel(requestType: SecurityTokenRequestTypeEnum): Promise<void> {
+    const { policy, mode } = this.context.security
+    const clientNonce = policy.createNonce()
+
     const requestHeader = new RequestHeader()
     requestHeader.authenticationToken = NodeId.newTwoByte(0)
     requestHeader.timestamp = new Date()
@@ -80,40 +87,51 @@ export class SecureChannelFacade implements ISecureChannel {
     request.requestHeader = requestHeader
     request.clientProtocolVersion = 0
     request.requestType = requestType
-    request.securityMode = this.context.securityPolicy.getSecurityMode()
-    request.clientNonce = null
+    request.securityMode = mode
+    // Without security the nonce should be null (OPC 10000-6 §6.7.4).
+    request.clientNonce = clientNonce.length > 0 ? clientNonce : null
     request.requestedLifetime = 3600000
-
-    const { sequenceNumber, requestId } = this.context.nextIds()
-
-    // The asymmetric security algorithm must be set before encoding the message.
-    this.context.securityAlgorithm = this.context.securityPolicy.getAlgorithmAsymmetric(
-      new Uint8Array(),
-      new Uint8Array(),
-    )
 
     const msg = new MsgAsymmetric(
       new MsgHeader(MsgTypeOpenFinal, 0, this.context.channelId),
-      new MsgSecurityHeaderAsymmetric(
-        "http://opcfoundation.org/UA/SecurityPolicy#None",
-      ),
-      new MsgSequenceHeader(sequenceNumber, requestId),
+      await this.context.security.createSecurityHeader(),
+      new MsgSequenceHeader(0, this.context.nextRequestId()),
       request,
     )
 
-    const response = await this.pushMessage(msg) as OpenSecureChannelResponse
+    const response = await this.pushMessage(msg)
+    if (!(response instanceof OpenSecureChannelResponse)) {
+      throw new Error("Invalid response type for OpenSecureChannelRequest")
+    }
+    const serviceResult = response.responseHeader?.serviceResult ?? StatusCode.Good
+    if (serviceResult !== StatusCode.Good) {
+      throw new SecureChannelError(
+        `OpenSecureChannel failed: ${StatusCodeToString(serviceResult)}`,
+        serviceResult,
+      )
+    }
+    const serverNonce = response.serverNonce
+    if (!policy.isNonceValid(serverNonce)) {
+      throw new SecureChannelError(
+        "The server returned a nonce of the wrong length.",
+        StatusCode.BadNonceInvalid,
+      )
+    }
 
-    this.context.channelId = response.securityToken?.channelId as number
-    this.context.tokenId = response.securityToken?.tokenId as number
-    this.context.securityAlgorithm = this.context.securityPolicy.getAlgorithmSymmetric(
-      new Certificate(),
-      new Certificate(),
-    )
+    this.context.channelId = response.securityToken.channelId
+    this.context.tokens.add({
+      tokenId: response.securityToken.tokenId,
+      security: await policy.createSymmetricSecurity(
+        mode,
+        clientNonce,
+        serverNonce ?? new Uint8Array(0),
+      ),
+      lifetimeMs: response.securityToken.revisedLifetime,
+    })
 
     // Schedule the next renewal at 75 % of the server-revised lifetime so the
     // client always holds a valid token.  Cancel any previous timer first.
-    const revisedLifetimeMs = response.securityToken?.revisedLifetime as number
-    this.scheduleRenewal(revisedLifetimeMs)
+    this.scheduleRenewal(response.securityToken.revisedLifetime)
   }
 
   /**
@@ -121,6 +139,8 @@ export class SecureChannelFacade implements ISecureChannel {
    * `lifetimeMs`.  Any previously scheduled renewal is cancelled first.
    */
   private scheduleRenewal(lifetimeMs: number): void {
+    // close() may be called while the keys of a new token are being derived.
+    if (this.closed) return
     if (this.renewalTimer !== undefined) {
       clearTimeout(this.renewalTimer)
     }
@@ -131,7 +151,7 @@ export class SecureChannelFacade implements ISecureChannel {
     this.renewalTimer = setTimeout(() => {
       this.renewalTimer = undefined
       this.logger.info("Renewing SecurityToken...")
-      this.sendOpenSecureChannel(SecurityTokenRequestTypeEnum.Renew).catch((err: unknown) => {
+      this.renewSecurityToken().catch((err: unknown) => {
         this.logger.error("SecurityToken renewal failed:", err)
       })
     }, delayMs)
@@ -139,12 +159,21 @@ export class SecureChannelFacade implements ISecureChannel {
 
   /**
    * Sends the initial OpenSecureChannel request and resolves once the server
-   * replies.  Updates `context.channelId` and `context.tokenId` on success
+   * replies.  Updates `context.channelId` and `context.tokens` on success
    * and schedules automatic renewal at 75 % of the token lifetime.
    */
   public openSecureChannel(): Promise<void> {
     this.logger.debug("Sending OpenSecureChannelRequest (Issue)...")
     return this.sendOpenSecureChannel(SecurityTokenRequestTypeEnum.Issue)
+  }
+
+  /**
+   * Requests a new SecurityToken, and with it new keys, for the open channel. This happens
+   * automatically before the token expires; call it to renew earlier, e.g. after a large amount
+   * of data has been exchanged (OPC 10000-4 §5.6.2.2, `requestedLifetime`).
+   */
+  public renewSecurityToken(): Promise<void> {
+    return this.sendOpenSecureChannel(SecurityTokenRequestTypeEnum.Renew)
   }
 
   /**
@@ -167,11 +196,15 @@ export class SecureChannelFacade implements ISecureChannel {
   // ─── ISecureChannel implementation ─────────────────────────────────────────────
 
   getSecurityPolicy(): string {
-    return this.context.securityPolicy.getSecurityPolicyUri();
+    return this.context.security.policy.uri;
   }
 
   getSecurityMode(): MessageSecurityModeEnum {
-    return this.context.securityPolicy.getSecurityMode();
+    return this.context.security.mode;
+  }
+
+  getSecurity(): ChannelSecurity {
+    return this.context.security;
   }
 
   getEndpointUrl(): string {
@@ -183,11 +216,11 @@ export class SecureChannelFacade implements ISecureChannel {
    * matched response decoded by {@link SecureChannelReadable}.
    */
   issueServiceRequest(request: IOpcType): Promise<IOpcType> {
-    const { sequenceNumber, requestId } = this.context.nextIds();
     const msg = new MsgSymmetric(
       new MsgHeader(MsgTypeFinal, 0, this.context.channelId),
-      new MsgSecurityHeaderSymmetric(this.context.tokenId),
-      new MsgSequenceHeader(sequenceNumber, requestId),
+      // Token and sequence number are assigned by SecureChannelMessageEncoder.
+      new MsgSecurityHeaderSymmetric(0),
+      new MsgSequenceHeader(0, this.context.nextRequestId()),
       request,
     );
 
@@ -207,7 +240,7 @@ export class SecureChannelFacade implements ISecureChannel {
           // forever. A `close()`-initiated shutdown is not a failure, so it doesn't
           // reject anything here.
           if (!this.closed) {
-            this.pending.failAll(new ChannelClosedError("SecureChannel connection closed"));
+            this.handleConnectionLost(new ChannelClosedError("SecureChannel connection closed"));
           }
           break;
         }
@@ -231,8 +264,13 @@ export class SecureChannelFacade implements ISecureChannel {
           if (response instanceof ServiceFault) {
             // A ServiceFault is the server’s error reply for one specific request.
             // Only fail that request — do not tear down all pending requests.
-            // todo: better error out, log error
-            this.pending.fail(requestId, new Error(`ServiceFault: ${JSON.stringify(response)}`))
+            this.pending.fail(
+              requestId,
+              new ServiceError(
+                `ServiceFault: ${JSON.stringify(response)}`,
+                response.responseHeader?.serviceResult,
+              ),
+            )
           } else {
             this.pending.settle(requestId, response)
           }
@@ -242,16 +280,29 @@ export class SecureChannelFacade implements ISecureChannel {
       // A read error after an explicit close() is an expected side effect of tearing
       // down the channel, not a failure worth reporting.
       if (this.closed) return
-      const error = e instanceof Error ? e : new Error(String(e));
-      this.pending.failAll(error);
+      this.handleConnectionLost(e);
     }
   }
 
+  /**
+   * Rejects the requests that wait for a response, and all later ones. If the server sent an Error
+   * message, that is the actual reason, however the socket was closed after it.
+   */
+  private handleConnectionLost(reason: unknown): void {
+    this.connectionError ??=
+      this.context.remoteError ?? (reason instanceof Error ? reason : new Error(String(reason)));
+    this.pending.failAll(this.connectionError);
+  }
+
   private async pushMessage(msg: MsgBase): Promise<IOpcType> {
-    // Register before writing to avoid a race.
+    if (this.connectionError) {
+      throw this.connectionError;
+    }
+    // Register before writing to avoid a race. Waiting for both at once also handles a response
+    // promise that is rejected while the write is still blocked.
     const responsePromise = this.pending.register(msg.sequenceHeader.requestId);
-    await this.writer.write(msg);
-    return responsePromise;
+    const [response] = await Promise.all([responsePromise, this.writer.write(msg)]);
+    return response;
   }
 
   // ─── Constructor ────────────────────────────────────────────────────────────────
@@ -263,5 +314,12 @@ export class SecureChannelFacade implements ISecureChannel {
     this.writer = this.writerTransform.writable.getWriter();
     this.reader = this.readerTransform.readable.getReader();
     void this.routeFrames();
+    // A write only reaches the first stage of the pipeline. If a later stage fails, e.g. because the
+    // socket is no longer open, the error arrives here, and no response will follow.
+    this.writer.closed.catch((error: unknown) => {
+      if (!this.closed) {
+        this.handleConnectionLost(error);
+      }
+    });
   }
 }

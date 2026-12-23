@@ -29,17 +29,20 @@ let temporaryStoreCount = 0;
  * Creates an empty certificate store in its own IndexedDB database. The store never closes its
  * connection, which would block deleting the database; it vanishes with the browser context.
  */
-export async function createTemporaryCertificateStore(): Promise<{ store: ICertificateStore; dispose: () => Promise<void> }> {
+export async function createTemporaryCertificateStore(
+    unknownCertificatePolicy?: 'reject' | 'trust',
+): Promise<{ store: ICertificateStore; dispose: () => Promise<void> }> {
     const databaseName = `tst-web-temporary-pki-${temporaryStoreCount++}`;
     return {
-        store: await createDefaultCertificateStore({ databaseName }),
+        store: await createDefaultCertificateStore({ databaseName, unknownCertificatePolicy }),
         dispose: async () => { /* nothing to clean up, see above */ },
     };
 }
 
-export const referenceCredentials = {
-    userName: undefined,
-    password: undefined,
+/** Taken from the environment of the test run by `test.env` in ../vitest.config.ts. */
+export const referenceCredentials: { userName?: string; password?: string } = {
+    userName: import.meta.env.OPCUA_REF_USERNAME,
+    password: import.meta.env.OPCUA_REF_PASSWORD,
 };
 
 // The browser can't open raw TCP sockets, so the control channels are driven from the

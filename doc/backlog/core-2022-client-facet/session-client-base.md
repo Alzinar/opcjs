@@ -48,7 +48,7 @@ Gracefully terminates a session.
 
 **Client responsibilities**:
 - Send `CloseSessionRequest` with `deleteSubscriptions = true` to allow the server to clean up any server-side resources.
-- Called during `client.disconnect()`.
+- Called during `client.disconnect()`, and for a new session that cannot be used, e.g. because the login was rejected.
 
 ### Request Header
 

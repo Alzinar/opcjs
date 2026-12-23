@@ -15,6 +15,20 @@ export type CertificateSubject = {
   validityDays?: number
 }
 
+/** Own application instance certificate with its private key. */
+export type OwnCertificate = {
+  /** DER-encoded certificate. */
+  certificate: Uint8Array
+  /** Private key for RSASSA-PKCS1-v1_5 signatures with SHA-256. */
+  privateKey: CryptoKey
+  /**
+   * The same private key for RSA-OAEP decryption with SHA-1, needed for every SecurityPolicy
+   * except None. It is separate because WebCrypto binds a key to one algorithm, and optional so
+   * that stores written for SecurityPolicy None keep working.
+   */
+  decryptionKey?: CryptoKey
+}
+
 /** Outcome of {@link ICertificateStore.validate}. */
 export type CertificateValidationResult = {
   status: 'trusted' | 'rejected'
@@ -49,7 +63,7 @@ export interface ICertificateStore {
   listRejected(): Promise<Uint8Array[]>
 
   /** Returns this application's own certificate and private key, or `null` if none has been generated yet. */
-  getOwn(): Promise<{ certificate: Uint8Array; privateKey: CryptoKey } | null>
+  getOwn(): Promise<OwnCertificate | null>
 
   /** Generates a self-signed application instance certificate + key pair and stores it as "own". */
   generateOwn(subject: CertificateSubject): Promise<void>

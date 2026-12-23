@@ -16,6 +16,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ChannelSecurity,
   EndpointDescription,
   type ICertificateStore,
   type IOpcType,
@@ -44,6 +45,7 @@ function makeChannel(
 ) {
   return {
     getSecurityPolicy: () => policy,
+    getSecurity: () => ChannelSecurity.none,
     getSecurityMode: () => mode,
     getEndpointUrl: () => 'opc.wss://test',
     issueServiceRequest: () => Promise.reject(new Error('not used')) as Promise<IOpcType>,

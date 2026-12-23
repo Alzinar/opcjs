@@ -1,11 +1,13 @@
 import {
+  exportPrivateKeyPkcs8,
   generateSelfSignedCertificate,
   getThumbprintHex,
   parseCertificate,
   renewOwnCertificate,
   validateCertificateChain,
 } from './certificateCrypto.js'
-import type { CertificateSubject, CertificateValidationResult, ICertificateStore } from './iCertificateStore.js'
+import { importRsaOaepSha1PrivateKey } from '../cryption/rsaOaepSha1.js'
+import type { CertificateSubject, CertificateValidationResult, ICertificateStore, OwnCertificate } from './iCertificateStore.js'
 
 const STORE_OWN = 'own'
 const STORE_TRUSTED = 'trusted'
@@ -13,7 +15,11 @@ const STORE_REJECTED = 'rejected'
 const DB_VERSION = 1
 const OWN_RECORD_KEY = 'own'
 
-type OwnRecord = { certificate: Uint8Array; privateKey: CryptoKey }
+/** Imports an extractable signing key again for decryption, as WebCrypto keys have one algorithm. */
+async function toDecryptionKey(signingKey: CryptoKey): Promise<CryptoKey> {
+  return importRsaOaepSha1PrivateKey(await exportPrivateKeyPkcs8(signingKey))
+}
+
 
 /**
  * Browser `ICertificateStore` implementation backed by IndexedDB. Mirrors the
@@ -92,16 +98,24 @@ export class IndexedDbCertificateStore implements ICertificateStore {
     return this.getAllEntries(STORE_REJECTED)
   }
 
-  async getOwn(): Promise<{ certificate: Uint8Array; privateKey: CryptoKey } | null> {
-    const record = await this.withStore<OwnRecord | undefined>(STORE_OWN, 'readonly', (store) =>
+  async getOwn(): Promise<OwnCertificate | null> {
+    const record = await this.withStore<OwnCertificate | undefined>(STORE_OWN, 'readonly', (store) =>
       store.get(OWN_RECORD_KEY),
     )
+    if (record && !record.decryptionKey && record.privateKey.extractable) {
+      // Stored by a version that only supported SecurityPolicy None.
+      return { ...record, decryptionKey: await toDecryptionKey(record.privateKey) }
+    }
     return record ?? null
   }
 
   async generateOwn(subject: CertificateSubject): Promise<void> {
     const { certificateDer, keyPair } = await generateSelfSignedCertificate(subject)
-    const record: OwnRecord = { certificate: certificateDer, privateKey: keyPair.privateKey }
+    const record: OwnCertificate = {
+      certificate: certificateDer,
+      privateKey: keyPair.privateKey,
+      decryptionKey: await toDecryptionKey(keyPair.privateKey),
+    }
     await this.withStore(STORE_OWN, 'readwrite', (store) => store.put(record, OWN_RECORD_KEY))
   }
 

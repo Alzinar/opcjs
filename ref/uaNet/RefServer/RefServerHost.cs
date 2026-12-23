@@ -43,7 +43,7 @@ internal sealed class RefServerHost : StandardServer
             }
 
             if (string.Equals(token.UserName, userName, StringComparison.Ordinal) &&
-                token.Password is { } suppliedPassword &&
+                token.DecryptedPassword is { } suppliedPassword &&
                 CryptographicOperations.FixedTimeEquals(suppliedPassword, password))
             {
                 IUserIdentity identity = new UserIdentity(token);

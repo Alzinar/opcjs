@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ISecureChannel } from 'opcjs-base'
-import { MessageSecurityModeEnum, NodeId, StatusCode } from 'opcjs-base'
+import { ChannelSecurity, MessageSecurityModeEnum, NodeId, StatusCode } from 'opcjs-base'
 
 import { ServiceBase } from '../src/services/serviceBase.js'
 import { SessionInvalidError } from '../src/sessions/sessionInvalidError.js'
@@ -24,6 +24,7 @@ function makeChannel(): ISecureChannel {
   return {
     issueServiceRequest: vi.fn(),
     getSecurityPolicy: () => 'http://opcfoundation.org/UA/SecurityPolicy#None',
+    getSecurity: () => ChannelSecurity.none,
     getSecurityMode: () => MessageSecurityModeEnum.None,
     getEndpointUrl: () => 'opc.wss://test',
   }

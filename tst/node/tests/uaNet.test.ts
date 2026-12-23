@@ -7,10 +7,12 @@
  * before Vitest executes any test in this suite.
  */
 
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Client } from 'opcjs-client';
-import { TimestampsToReturnEnum } from 'opcjs-base';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
+import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
+import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { referenceCredentials, sendControlCommandTcp, setServerStateTcp } from './platform.js';
 
 const endpointUrl = 'wss://localhost:62544/RefServer/';
@@ -33,6 +35,38 @@ const refPassword = referenceCredentials.password;
 describe('drop connections', () => {
   it('drops open connections of the uaNet RefServer', async () => {
     await verifyDropConnections(endpointUrl, control);
+  });
+});
+
+describe.each(securedModes)('Basic256Sha256 with %s', (_name, mode) => {
+  it('reads a value', async () => {
+    await verifySecuredRead(endpointUrl, mode);
+  });
+
+  it('writes and reads a value that spans several chunks', async () => {
+    await verifySecuredChunks(endpointUrl, mode);
+  }, 20_000);
+
+  it('keeps working when the security token is renewed', async () => {
+    await verifyTokenRenewal(endpointUrl, mode);
+  }, 40_000);
+
+  it('reconnects after the connection was dropped', async () => {
+    await verifySecuredReconnect(endpointUrl, mode, control);
+  }, 20_000);
+
+  it.skipIf(!refUserName || !refPassword)('accepts a user name and password', async () => {
+    await verifySecuredUserName(endpointUrl, mode, refUserName ?? '', refPassword ?? '');
+  });
+});
+
+describe('Basic256Sha256', () => {
+  it('is selected when the client does not allow SecurityPolicy None', async () => {
+    await verifyAutomaticEndpointSelection(endpointUrl);
+  });
+
+  it('is not used with a server that the client does not trust', async () => {
+    await verifyUntrustedServerRejected(endpointUrl, control);
   });
 });
 
@@ -66,6 +100,34 @@ describe('session', () => {
 
   it('serves multiple independent sessions', async () => {
     await verifyIndependentSessions(endpointUrl);
+  });
+
+  it('uses authentication tokens that cannot be guessed', async () => {
+    await verifySecretAuthenticationTokens(endpointUrl);
+  });
+
+  it('keeps a single session when calls overlap connect()', async () => {
+    await verifySingleSessionOfOverlappingCalls(endpointUrl, control);
+  });
+
+  it('is closed by a client that reconnected in the meantime', async () => {
+    await verifySessionClosedAfterReconnect(endpointUrl, control);
+  }, 20_000);
+
+  it('is closed when the login is rejected', async () => {
+    // Without credentials, the server does not offer user names, which the client notices on its own.
+    await verifySessionClosedAfterRejectedLogin(endpointUrl, control, refUserName && refPassword
+      ? { statusCode: StatusCode.BadIdentityTokenRejected }
+      : { message: expect.stringContaining('not supported by server') });
+  });
+
+  it('can be closed before its activation, but only from its own channel', async () => {
+    await verifyCloseUnactivatedSession(endpointUrl, control, StatusCode.BadSecureChannelIdInvalid);
+  });
+
+  it('is not activated with an invalid user identity token', async () => {
+    // UA-.NETStandard accepts anonymous users with any policyId.
+    await verifyInvalidUserTokens(endpointUrl, false);
   });
 });
 

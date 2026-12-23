@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ChannelSecurity,
   CreateSubscriptionRequest,
   DataValue,
   DeleteSubscriptionsRequest,
@@ -182,6 +183,7 @@ describe('SubscriptionService.publish', () => {
       sessionId: NodeId.newNumeric(0, 1),
       authenticationToken: auth,
       serverNonce: new Uint8Array(32),
+      security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
       isActivated: true,

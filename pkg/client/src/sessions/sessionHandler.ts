@@ -1,12 +1,15 @@
 import { ConfigurationClient } from "../configuration/configurationClient";
 import { EndpointDescription, ICertificateStore, ISecureChannel, NodeId, UserTokenTypeEnum, getLogger } from "opcjs-base";
-import { SessionService } from "../services/sessionService";
+import { type CreatedSession, SessionService } from "../services/sessionService";
 import { UserIdentity } from "../userIdentity";
 import { Session } from "./session";
 import { CertificateRequiredError } from "./certificateRequiredError.js";
-import { ServerCertificateRejectedError } from "./serverCertificateRejectedError.js";
+import { verifyDiscoveredEndpoints } from "../endpointSecurity.js";
+import { validateServerCertificate } from "../serverCertificateValidation.js";
 
 export class SessionHandler {
+    /** Services of a client without a Session, used to create one. */
+    private readonly servicesWithoutSession: SessionService;
     private sessionServices: SessionService;
     private logger = getLogger("sessions.SessionHandler");
 
@@ -17,7 +20,9 @@ export class SessionHandler {
         // back to this client's own certificate store (if one already has a generated "own" cert),
         // and finally to the OPC UA 1.0 compatibility path: attempt without a certificate, and only
         // if the server signals that one is required, surface a clear error.
-        let certificateToSend = this.configuration.securityConfiguration?.applicationInstanceCertificate ?? null
+        // On a secured channel, it has to be the certificate the channel was opened with.
+        let certificateToSend = this.secureChannel.getSecurity().certificates?.local.certificate
+            ?? this.configuration.securityConfiguration?.applicationInstanceCertificate ?? null
         if (!certificateToSend) {
             const own = await this.certificateStore.getOwn()
             if (own) certificateToSend = own.certificate
@@ -44,27 +49,38 @@ export class SessionHandler {
             throw err
         }
 
-        this.sessionServices = this.sessionServices.recreate(sessionResult.authToken)
+        const previousServices = this.sessionServices
+        this.sessionServices = previousServices.recreate(sessionResult.authToken)
+        const session = new Session(sessionResult.sessionId, sessionResult.authToken, sessionResult.endpoint, this.sessionServices, sessionResult.serverNonce);
+        try {
+            await this.verifyAndActivate(session, sessionResult, identity)
+            return session;
+        } catch (error) {
+            await this.closeUnusedSession()
+            this.sessionServices = previousServices
+            throw error
+        }
+    }
 
-        const session = new Session(sessionResult.sessionId, sessionResult.authToken, sessionResult.endpoint, this.sessionServices);
+    private async verifyAndActivate(session: Session, { endpoint, serverEndpoints }: CreatedSession, identity: UserIdentity): Promise<void> {
+        if (this.discoveredEndpoints) {
+            verifyDiscoveredEndpoints(this.discoveredEndpoints, serverEndpoints, endpoint.transportProfileUri)
+        }
 
         // Enforce user-token type restrictions from the client security configuration
         // before activating; the endpoint is now known from CreateSession.
-        this.validateUserTokenPolicy(identity, sessionResult.endpoint)
+        this.validateUserTokenPolicy(identity, endpoint)
 
         // Security Admin – Certificate Management (OPC 10000-6 §6.2): validate the server's
         // certificate before activating the session. Skipped when the endpoint has no
         // certificate (SecurityPolicy None with no cert, the current default case).
-        await this.validateServerCertificate(sessionResult.endpoint)
+        await this.validateServerCertificate(endpoint)
 
         await session.activateSession(identity);
-        return session;
     }
 
     /**
-     * Validates the server certificate received in `CreateSessionResponse.endpoint.serverCertificate`
-     * using the configured `validateServerCertificate` override, or the default that delegates to
-     * `ICertificateStore.validate()`.
+     * Validates the server certificate received in `CreateSessionResponse.endpoint.serverCertificate`.
      *
      * @throws {ServerCertificateRejectedError} when validation reports `'rejected'`.
      */
@@ -72,15 +88,12 @@ export class SessionHandler {
         const serverCertificate = endpoint.serverCertificate
         if (!serverCertificate || serverCertificate.length === 0) return
 
-        const validate = this.configuration.securityConfiguration?.validateServerCertificate
-            ?? ((cert: Uint8Array, certStore: ICertificateStore, uri?: string) => certStore.validate(cert, uri))
-
-        const expectedApplicationUri = endpoint.server?.applicationUri ?? undefined
-        const result = await validate(serverCertificate, this.certificateStore, expectedApplicationUri)
-        if (result.status === 'rejected') {
-            this.logger.warn(`Server certificate rejected: ${result.reason ?? 'no reason given'}`)
-            throw new ServerCertificateRejectedError(result.reason)
-        }
+        await validateServerCertificate(
+            this.configuration.securityConfiguration,
+            this.certificateStore,
+            serverCertificate,
+            endpoint.server?.applicationUri ?? undefined,
+        )
     }
 
     /**
@@ -98,16 +111,20 @@ export class SessionHandler {
         existingSessionId: number,
         existingEndpoint: EndpointDescription,
         identity: UserIdentity,
+        serverNonce: Uint8Array | null = null,
     ): Promise<Session | null> {
         // Build a SessionService bound to the existing auth token so the RequestHeader
         // carries it and the server can correlate the ActivateSession to the right session.
-        const serviceForExistingSession = this.sessionServices.recreate(existingAuthToken)
+        // closeSession() and cancel() need it as well.
+        const previousServices = this.sessionServices
+        this.sessionServices = previousServices.recreate(existingAuthToken)
         try {
-            const session = new Session(existingSessionId, existingAuthToken, existingEndpoint, serviceForExistingSession)
+            const session = new Session(existingSessionId, existingAuthToken, existingEndpoint, this.sessionServices, serverNonce)
             await session.activateSession(identity)
             return session
         } catch (err) {
             this.logger.debug('ActivateSession for existing session failed:', err)
+            this.sessionServices = previousServices
             return null
         }
     }
@@ -118,6 +135,15 @@ export class SessionHandler {
      */
     async closeSession(deleteSubscriptions = true): Promise<void> {
         await this.sessionServices.closeSession(deleteSubscriptions)
+    }
+
+    /**
+     * Closes the session of this handler, if it has one, because the client will not use it. Never
+     * fails, see {@link SessionService.closeUnusedSession}.
+     */
+    async closeUnusedSession(): Promise<void> {
+        if (this.sessionServices === this.servicesWithoutSession) return
+        await this.sessionServices.closeUnusedSession()
     }
 
     /**
@@ -170,7 +196,14 @@ export class SessionHandler {
 
     // Resolved once by Client at startup (connect()) and passed in here — the store's
     // existence/creation is checked on startup, not lazily inside the session handler.
-    constructor(secureChannel: ISecureChannel, private configuration: ConfigurationClient, private certificateStore: ICertificateStore) {
-        this.sessionServices = new SessionService(NodeId.newTwoByte(0), secureChannel, configuration);
+    // `discoveredEndpoints` are the endpoints GetEndpoints returned, if it was called.
+    constructor(
+        private secureChannel: ISecureChannel,
+        private configuration: ConfigurationClient,
+        private certificateStore: ICertificateStore,
+        private discoveredEndpoints?: EndpointDescription[],
+    ) {
+        this.servicesWithoutSession = new SessionService(NodeId.newTwoByte(0), secureChannel, configuration);
+        this.sessionServices = this.servicesWithoutSession;
     }
 }

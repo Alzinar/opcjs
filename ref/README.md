@@ -5,8 +5,13 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 - [`uaNet/RefServer`](uaNet/README.md) — a minimal OPC UA server built from scratch with
   the OPC Foundation UA-.NETStandard NuGet packages, exposing the [common address space](#common-address-space)
   over both `opc.tcp://` and `opc.wss://`.
+- [`uaNet/SecurityRefServer`](uaNet/README.md#securityrefserver) — a server without the common address space for
+  tests that need version 2 of the UA-.NETStandard stack: it only accepts trusted clients and decrypts long
+  passwords and issued tokens.
 - [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space (minus the `Methods`
-  object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet).
+  object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). Like uaNet's, it offers SecurityPolicy None
+  and Basic256Sha256 (`Sign` and `SignAndEncrypt`). A second endpoint only accepts trusted clients, and a third one
+  rejects connections on demand.
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
   `opcjs-client`, running in Node.js, to try out by hand against RefServer.
 - [`tst/node`](../tst/node) — the test package: runs the specs against both RefServers in Node.js.
@@ -17,7 +22,7 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 
 ## Common address space
 
-Both RefServers expose the same nodes in the custom namespace `http://opcjs.dev/UA/RefServer/`
+`uaNet/RefServer` and `opcjs/RefServer` expose the same nodes in the custom namespace `http://opcjs.dev/UA/RefServer/`
 (ns=2, string NodeIds equal to the browse name unless noted). Everything is writable unless noted.
 The expected initial values are encoded in
 [`tst/node/tests/commonAddressSpace.ts`](../tst/node/tests/commonAddressSpace.ts),
@@ -53,6 +58,10 @@ tests manipulate the running server. The protocol is one command line per reques
 |--------|-----------|------|
 | `opcjs/RefServer` | HTTP `POST /control` with the line as body (reply payload is the response body); `POST /server-state` takes JSON `{ state, estimatedReturnTime? }` | 62548 |
 | `uaNet/RefServer` | raw TCP | 62549 |
+| `uaNet/SecurityRefServer` | raw TCP | 62552 |
+
+`uaNet/SecurityRefServer` only knows `TrustClient`, `CreateUser` and `IssueToken`, `uaNet/RefServer` all
+others except `RejectHello`, and `opcjs/RefServer` all except `CreateUser` and `IssueToken`.
 
 | Command | Effect | Reply payload |
 |---------|--------|---------------|
@@ -63,6 +72,10 @@ tests manipulate the running server. The protocol is one command line per reques
 | `AddNamespace <uri>` | Append a URI to `Server/NamespaceArray` | its index |
 | `SetMaxSessions <n>` | Limit concurrent sessions (default 100) | — |
 | `SetMaxSessionTimeout <ms>` | Upper bound the client's requested session timeout (60 s) is revised to (default 1 h) | — |
+| `RejectHello <n>` | Answer the Hello message of the next `n` connections to the third endpoint of `opcjs/RefServer` (port 62553) with `BadTcpServerTooBusy` | the previous, remaining number |
+| `TrustClient <certificate>` | Add a base64 encoded DER certificate to the trust list (`opcjs/RefServer`: of its second endpoint) | — |
+| `CreateUser <name> <length>` | Create or replace a user with a random password | the password |
+| `IssueToken` | Create the only JSON Web Token that is accepted from now on | the token |
 
 `DropConnections` also severs connections that earlier tests of the same file left open, so its test
 runs first in each test file. The tests use `sendControlCommandTcp`/`sendControlCommandHttp`
@@ -81,7 +94,7 @@ certificate in the browser's IndexedDB instead (a fresh, empty profile per run).
 The tests live in `tst/node/tests` (Vitest) and are executed twice: once in
 Node.js by `tst/node` and once in headless Chromium by `tst/web`. A `globalSetup.ts`
 (shared by both) automatically
-starts `uaNet/RefServer` (`dotnet run`), and the built
+starts `uaNet/RefServer` and `uaNet/SecurityRefServer` (`dotnet run`), and the built
 `opcjs/RefServer` (`node dist/index.js`) before the suite and stops them afterward —
 no manual server setup is required.
 
@@ -93,9 +106,14 @@ no manual server setup is required.
 | Suite | Helper(s) | Covers |
 |---|---|---|
 | drop connections | `verifyDropConnections` | `DropConnections` control command severs open connections |
+| Basic256Sha256 (with `Sign` and `SignAndEncrypt`) | `verifySecuredRead`, `verifySecuredChunks`, `verifyTokenRenewal`, `verifySecuredReconnect`, `verifySecuredUserName` (needs credentials; uaNet only), `verifyAutomaticEndpointSelection`, `verifyUntrustedServerRejected` in `basic256Sha256.ts` | Secured channels: single and multi-chunk messages, new SecurityToken with an active subscription, reconnect, encrypted password, endpoint selection, untrusted server certificate |
+| client certificate (with `Sign` and `SignAndEncrypt`) | `verifyUntrustedClientRejected` in `clientTrust.ts` | Untrusted client rejected with `BadSecurityChecksFailed`, accepted once trusted (opcjs, and uaNet in `uaNetSecurity.test.ts`) |
+| encrypted user token (with `None`, `Sign` and `SignAndEncrypt`) | `verifyLongPassword`, `verifyIssuedToken` in `encryptedSecrets.ts` | Password of more than 64 bytes and issued token as `RsaEncryptedSecret`, wrong ones rejected, reconnect (`uaNetSecurity.test.ts` only: `opcjs-server` has no user authentication, and version 1.5 of UA-.NETStandard cannot decrypt the format) |
 | getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
 | impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`; uaNet only) |
-| session | `verifySessionLifecycle`, `verifyIndependentSessions` | Create/activate/close a session, concurrent sessions |
+| session | `verifySessionLifecycle`, `verifyIndependentSessions`, `verifySecretAuthenticationTokens` | Create/activate/close a session, concurrent sessions, random authentication tokens |
+| session | `verifySessionClosedAfterReconnect`, `verifySingleSessionOfOverlappingCalls`, `verifySessionClosedAfterRejectedLogin`, `verifyCloseUnactivatedSession`, `verifyInvalidUserTokens` in `sessionClosing.ts` | No session stays open after a reconnect, overlapping calls or a rejected login, closing a session before its activation, unsupported user identity tokens |
+| rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections` (opcjs), `verifyUnknownEndpointUrl` (uaNet, in `uaNetSecurity.test.ts`: `uaNet/RefServer` accepts every URL) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers |
 | attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
 | publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
@@ -130,8 +148,8 @@ npm run test:int
 ```
 
 Runs [`tst/test.sh`](../tst/test.sh), which builds `opcjs-base`/`opcjs-client`/`opcjs-server`
-(via Nx, so a step is skipped when already up to date), builds `uaNet/RefServer`
-(`dotnet build`), and `opcjs/RefServer` (`npm install && npm run build`), installs `tst/node`'s and
+(via Nx, so a step is skipped when already up to date), builds `uaNet/RefServer` and
+`uaNet/SecurityRefServer` (`dotnet build`), and `opcjs/RefServer` (`npm install && npm run build`), installs `tst/node`'s and
 `tst/web`'s dependencies (plus Playwright's headless Chromium), and runs all three test
 suites one after the other — then always stops any leftover server process and deletes the
 generated-certificates folder (`/tmp/`) afterward, whether the tests passed or failed. The

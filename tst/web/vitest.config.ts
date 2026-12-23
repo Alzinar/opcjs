@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import type { BrowserCommand } from 'vitest/node';
 import { playwright } from '@vitest/browser-playwright';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from '../node/tests/serverControl.js';
@@ -14,6 +15,9 @@ const tlsPkiBaseDir = path.resolve(here, '../..', 'tmp', 'tst', 'web', 'tls-pki'
 
 const tlsClientCertificate = await loadTlsClientCertificate(tlsPkiBaseDir);
 
+// uaNet/RefServer advertises its endpoints with the host name of the machine instead of localhost.
+const uaNetHostNames = ['localhost', hostname().toLowerCase()];
+
 // The browser can't open raw TCP sockets and the HTTP control endpoint sends no CORS
 // headers, so tests/platform.ts drives the RefServers' control channels through these.
 const sendControlCommandTcpCommand: BrowserCommand<[number, string]> =
@@ -25,6 +29,14 @@ const setServerStateTcpCommand: BrowserCommand<[number, ServerState, number?]> =
 const setServerStateHttpCommand: BrowserCommand<[string, ServerState, number?]> =
     (_ctx, url, state, estimatedReturnTime) => setServerStateHttp(url, state, estimatedReturnTime);
 
+// The browser has no access to the environment, so the optional credentials of the uaNet RefServer
+// are handed over. They only exist in memory.
+const referenceCredentials: Record<string, string> = {};
+for (const name of ['OPCUA_REF_USERNAME', 'OPCUA_REF_PASSWORD']) {
+    const value = process.env[name];
+    if (value) referenceCredentials[name] = value;
+}
+
 export default defineConfig({
     resolve: {
         alias: [
@@ -35,6 +47,7 @@ export default defineConfig({
     },
     test: {
         dir: sharedTestsDir,
+        env: referenceCredentials,
         include: ['**/*.test.ts'],
         fileParallelism: false,
         globalSetup: [path.join(sharedTestsDir, 'globalSetup.ts')],
@@ -47,7 +60,10 @@ export default defineConfig({
                 // (the provider already sets ignoreHTTPSErrors for the page context).
                 launchOptions: { args: ['--ignore-certificate-errors'] },
                 contextOptions: {
-                    clientCertificates: [{ origin: 'https://localhost:62544', ...tlsClientCertificate }],
+                    clientCertificates: uaNetHostNames.map((hostName) => ({
+                        origin: `https://${hostName}:62544`,
+                        ...tlsClientCertificate,
+                    })),
                 },
             }),
             instances: [{ browser: 'chromium' }],

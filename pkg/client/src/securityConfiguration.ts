@@ -1,7 +1,6 @@
 import type { ICertificateStore, MessageSecurityModeEnum, UserTokenTypeEnum } from 'opcjs-base'
 
-/** URI for the SecurityPolicy None profile. */
-export const SECURITY_POLICY_NONE_URI = 'http://opcfoundation.org/UA/SecurityPolicy#None'
+export { SECURITY_POLICY_BASIC256SHA256_URI, SECURITY_POLICY_NONE_URI } from 'opcjs-base'
 
 /**
  * OPC UA client security configuration (OPC UA Part 2, Security Administration CU).
@@ -35,12 +34,11 @@ export type SecurityConfiguration = {
    * Allow connecting when the negotiated SecurityPolicy is `None` (unencrypted,
    * unsigned channel).
    *
-   * Set to `false` to require a secure channel — `connect()` will throw rather
-   * than establish a cleartext connection.
-   *
-   * Currently the only supported security policy is `None`. Setting this to `false`
-   * will therefore cause `connect()` to always throw until non-None policies are
-   * added to this client implementation.
+   * Set to `false` to require a secure channel. Unless an endpoint is passed to
+   * `connect()`, the client then discovers the endpoints of the server and uses the
+   * most secure one it supports (Basic256Sha256, preferably with `SignAndEncrypt`).
+   * `connect()` throws if there is none. Discovery itself is not secured, but its
+   * result is verified over the secured channel.
    *
    * Default: `true` (SecurityPolicy None is permitted).
    */
@@ -49,10 +47,9 @@ export type SecurityConfiguration = {
   /**
    * Required `MessageSecurityMode` for the secure channel.
    *
-   * When set, `connect()` verifies that the channel's negotiated mode matches
-   * this value and throws otherwise.
-   *
-   * Currently only `MessageSecurityModeEnum.None` is supported.
+   * `Sign` and `SignAndEncrypt` make `connect()` look for a matching endpoint, like
+   * `allowSecurityPolicyNone: false`. In any case `connect()` throws if the mode of
+   * the channel differs from this value.
    *
    * Default: no requirement (any mode is accepted).
    */
@@ -78,14 +75,8 @@ export type SecurityConfiguration = {
    * DER-encoded PKCS#8 private key matching `applicationInstanceCertificate`
    * (Security Certificate Administration conformance unit).
    *
-   * Stored alongside the certificate so both halves of the site-issued
-   * key pair are available together in the client's certificate store.
-   *
-   * @note Reserved for future use. This client only supports SecurityPolicy
-   *       None, which does not sign requests, so the private key is not yet
-   *       used to compute `ActivateSessionRequest.clientSignature` /
-   *       `userTokenSignature`. It will be used once non-None security
-   *       policies are implemented.
+   * Required together with `applicationInstanceCertificate` for secured channels.
+   * Without both, the own certificate of the certificate store is used.
    */
   privateKey?: Uint8Array
 
@@ -102,8 +93,9 @@ export type SecurityConfiguration = {
   certificateStore?: ICertificateStore
 
   /**
-   * Overridable hook used to validate a server's certificate received in
-   * `CreateSessionResponse` (OPC 10000-6 §6.2 validation procedure).
+   * Overridable hook used to validate a server's certificate, before a secured
+   * channel is opened and when received in `CreateSessionResponse` (OPC 10000-6 §6.2
+   * validation procedure).
    *
    * This is a caller-overridable callback rather than part of `ICertificateStore`
    * itself, so a user can plug in custom validation logic (e.g. pinning, extra

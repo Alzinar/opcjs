@@ -19,13 +19,26 @@ internal sealed class TlsTerminatingProxy : IDisposable
 
     public int Port { get; }
 
-    /// <summary>Public part (DER) of the self-signed certificate; must be trusted by the client.</summary>
-    public byte[] CertificateDer { get; }
-
-    public TlsTerminatingProxy(int targetPort)
+    /// <param name="targetPort">Port of the server on this computer.</param>
+    /// <param name="certificate">
+    /// Certificate from <see cref="CreateCertificate"/>, which stays owned by the caller. It must be
+    /// trusted by the client, and shared by all proxies: the client could not tell two self-signed
+    /// certificates with the same subject apart.
+    /// </param>
+    public TlsTerminatingProxy(int targetPort, X509Certificate2 certificate)
     {
         _targetPort = targetPort;
+        _certificate = certificate;
 
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        _ = AcceptLoopAsync(_cts.Token);
+    }
+
+    /// <summary>Creates a self-signed certificate for <c>localhost</c>, including its private key.</summary>
+    public static X509Certificate2 CreateCertificate()
+    {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var san = new SubjectAlternativeNameBuilder();
@@ -36,14 +49,8 @@ internal sealed class TlsTerminatingProxy : IDisposable
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
             [new Oid("1.3.6.1.5.5.7.3.1")], false));
         using var selfSigned = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-        CertificateDer = selfSigned.Export(X509ContentType.Cert);
         // Round-trip through PFX so the private key is usable by SslStream on every platform.
-        _certificate = X509CertificateLoader.LoadPkcs12(selfSigned.Export(X509ContentType.Pfx), null);
-
-        _listener = new TcpListener(IPAddress.Loopback, 0);
-        _listener.Start();
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        _ = AcceptLoopAsync(_cts.Token);
+        return X509CertificateLoader.LoadPkcs12(selfSigned.Export(X509ContentType.Pfx), null);
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -85,7 +92,6 @@ internal sealed class TlsTerminatingProxy : IDisposable
     {
         _cts.Cancel();
         _listener.Stop();
-        _certificate.Dispose();
         _cts.Dispose();
     }
 }

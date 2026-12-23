@@ -1,29 +1,31 @@
 import {
   ActivateSessionRequest,
   ActivateSessionResponse,
-  ApplicationDescription,
-  ApplicationTypeEnum,
+  areBytesEqual,
+  certificateMatchesApplicationUri,
+  ChannelSecurity,
   CloseSessionRequest,
   CloseSessionResponse,
   CreateSessionRequest,
   CreateSessionResponse,
-  EndpointDescription,
-  LocalizedText,
+  createSessionNonce,
+  isSessionNonceValid,
   MessageSecurityModeEnum,
   NodeId,
-  SignatureData,
+  parseCertificate,
+  signSessionData,
+  splitCertificateChain,
   StatusCode,
-  UserTokenPolicy,
-  UserTokenTypeEnum,
   getLogger,
 } from 'opcjs-base'
 import type { ILogger } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
+import { AuthenticationError } from '../security/anonymousAuthenticator.js'
 import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
-import { SECURITY_POLICY_NONE, TRANSPORT_PROFILE_WS } from './constants.js'
+import { makeEndpointDescriptions } from './endpointDescriptions.js'
 import { makeResponseHeader } from './responseHeader.js'
 
 /**
@@ -52,33 +54,51 @@ export class SessionService {
   /**
    * Handles `CreateSessionRequest`.
    *
-   * Creates a new (non-activated) session with a unique `sessionId` and
+   * Creates a new (non-activated) session with a unique `sessionId` and a secret
    * `authenticationToken`.  Returns the server's endpoint description array
    * so the client can verify it connected to the right server.
    *
    * Does not require an existing session; callable without authentication.
+   * On a secured channel, the response proves possession of the server
+   * certificate by signing the client's certificate and nonce.
    *
    * @see OPC UA Part 4 §5.6.2
    */
-  async createSession(request: CreateSessionRequest, channelId: number): Promise<CreateSessionResponse> {
+  async createSession(
+    request: CreateSessionRequest,
+    channelId: number,
+    security = ChannelSecurity.none,
+  ): Promise<CreateSessionResponse> {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
 
+    if (security.mode === MessageSecurityModeEnum.None && !this.config.allowSecurityPolicyNone) {
+      throw new SessionError(
+        'Sessions without security are not allowed',
+        StatusCode.BadSecurityPolicyRejected,
+      )
+    }
+    if (security.certificates) {
+      this.verifyCreateSessionRequest(request, security.certificates.remoteCertificate)
+    }
+
+    // On a secured channel the certificate has to be the one the channel uses. Without security
+    // it is only informative (Security Admin – Certificate Management, OPC 10000-6 §6.2).
+    const serverCertificate =
+      security.certificates?.local.certificate ??
+      (await this.config.certificateStore?.getOwn())?.certificate ??
+      null
+    const serverSignature = await signSessionData(
+      security,
+      request.clientNonce ?? new Uint8Array(0),
+    )
+    const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrl)
+
+    // Created last, so that a failure above does not leave an unusable session behind.
     const session = this.sessionManager.createSession(
       channelId,
       request.requestedSessionTimeout ?? this.config.maxSessionTimeoutMs,
+      security,
     )
-
-    const serverDescription = this.makeApplicationDescription()
-    const endpoint = this.makeEndpointDescription(serverDescription)
-
-    const serverSignature = new SignatureData()
-    serverSignature.algorithm = null
-    serverSignature.signature = null
-
-    // Security Admin – Certificate Management (OPC 10000-6 §6.2): serve this
-    // server's own application instance certificate when a store is configured.
-    // Full incoming client-certificate validation is out of scope here.
-    const own = this.config.certificateStore ? await this.config.certificateStore.getOwn() : null
 
     const response = new CreateSessionResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
@@ -86,8 +106,8 @@ export class SessionService {
     response.authenticationToken = session.authenticationToken
     response.revisedSessionTimeout = session.revisedTimeoutMs
     response.serverNonce = session.serverNonce
-    response.serverCertificate = own?.certificate ?? null
-    response.serverEndpoints = [endpoint]
+    response.serverCertificate = serverCertificate
+    response.serverEndpoints = serverEndpoints
     response.serverSoftwareCertificates = []
     response.serverSignature = serverSignature
     response.maxRequestMessageSize = 0
@@ -103,40 +123,46 @@ export class SessionService {
    * Handles `ActivateSessionRequest`.
    *
    * Validates the identity token and binds the session to the supplied channel.
-   * Returns a fresh `serverNonce`.
+   * Returns a fresh `serverNonce`. On a secured channel, the client has to
+   * prove possession of its certificate by signing the server's certificate
+   * and last nonce.
    *
    * Bypasses full-activation check — the session must *exist* but need not be
    * activated yet (first ActivateSession after CreateSession).
    *
    * @see OPC UA Part 4 §5.6.3
    */
-  activateSession(request: ActivateSessionRequest, channelId: number): ActivateSessionResponse {
+  async activateSession(
+    request: ActivateSessionRequest,
+    channelId: number,
+    security = ChannelSecurity.none,
+  ): Promise<ActivateSessionResponse> {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const authToken = request.requestHeader?.authenticationToken ?? new NodeId()
 
     const response = new ActivateSessionResponse()
 
     try {
+      await this.sessionManager.verifyClientSignature(authToken, request.clientSignature, security)
       const session = this.sessionManager.activateSession(
         authToken,
         request.userIdentityToken,
         channelId,
+        security,
       )
 
-      const newNonce = new Uint8Array(32)
-      for (let i = 0; i < 32; i++) {
-        newNonce[i] = Math.floor(Math.random() * 256)
-      }
+      // A nonce can only be used once (OPC UA Part 4 §5.7.3.1).
+      session.serverNonce = createSessionNonce()
 
       response.responseHeader = makeResponseHeader(requestHandle)
-      response.serverNonce = newNonce
+      response.serverNonce = session.serverNonce
       response.results = []
       response.diagnosticInfos = []
 
       this.logger.debug(`Session activated: ${session.sessionId.toString()}`)
     } catch (err) {
       const code =
-        err instanceof SessionError
+        err instanceof SessionError || err instanceof AuthenticationError
           ? err.statusCode
           : StatusCode.BadUnexpectedError
 
@@ -153,8 +179,8 @@ export class SessionService {
    * Handles `CloseSessionRequest`.
    *
    * Closes the session identified by the `authenticationToken` in the request
-   * header.  The session must already be validated by the dispatcher before
-   * this method is called.
+   * header, which need not be activated.  The dispatcher must have checked before
+   * that it belongs to the channel of the request.
    *
    * @see OPC UA Part 4 §5.6.4
    */
@@ -167,8 +193,6 @@ export class SessionService {
     }
     this.sessionManager.closeSession(authToken)
 
-    this.logger.debug(`Session closed (token=${authToken.toString()})`)
-
     const response = new CloseSessionResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     return response
@@ -176,35 +200,38 @@ export class SessionService {
 
   // ── private helpers ─────────────────────────────────────────────────────
 
-  private makeApplicationDescription(): ApplicationDescription {
-    const desc = new ApplicationDescription()
-    desc.applicationUri = this.config.applicationUri
-    desc.productUri = this.config.applicationUri
-    desc.applicationName = new LocalizedText('en', this.config.productName)
-    desc.applicationType = ApplicationTypeEnum.Server
-    desc.gatewayServerUri = null
-    desc.discoveryProfileUri = null
-    desc.discoveryUrls = [this.endpointUrl]
-    return desc
+  /**
+   * Checks the certificate and nonce of a client on a secured channel
+   * (OPC UA Part 4 §5.7.2.1 and §5.7.2.2).
+   */
+  private verifyCreateSessionRequest(
+    request: CreateSessionRequest,
+    remoteCertificate: Uint8Array,
+  ): void {
+    if (!isSameCertificate(request.clientCertificate, remoteCertificate)) {
+      throw new SessionError(
+        'The client certificate differs from the one of the SecureChannel',
+        StatusCode.BadSecurityChecksFailed,
+      )
+    }
+    const applicationUri = request.clientDescription?.applicationUri ?? ''
+    if (!certificateMatchesApplicationUri(parseCertificate(remoteCertificate), applicationUri)) {
+      throw new SessionError(
+        'The client certificate was not issued for the applicationUri of the client',
+        StatusCode.BadCertificateUriInvalid,
+      )
+    }
+    if (!isSessionNonceValid(request.clientNonce)) {
+      throw new SessionError('The client nonce has an invalid length', StatusCode.BadNonceInvalid)
+    }
   }
+}
 
-  private makeEndpointDescription(server: ApplicationDescription): EndpointDescription {
-    const anonPolicy = new UserTokenPolicy()
-    anonPolicy.policyId = 'anonymous'
-    anonPolicy.tokenType = UserTokenTypeEnum.Anonymous
-    anonPolicy.issuedTokenType = null
-    anonPolicy.issuerEndpointUrl = null
-    anonPolicy.securityPolicyUri = null
-
-    const ep = new EndpointDescription()
-    ep.endpointUrl = this.endpointUrl
-    ep.server = server
-    ep.serverCertificate = null
-    ep.securityMode = MessageSecurityModeEnum.None
-    ep.securityPolicyUri = SECURITY_POLICY_NONE
-    ep.userIdentityTokens = [anonPolicy]
-    ep.transportProfileUri = TRANSPORT_PROFILE_WS
-    ep.securityLevel = 0
-    return ep
+/** Compares a received certificate, which may be followed by its issuers, with a leaf certificate. */
+function isSameCertificate(received: Uint8Array | null | undefined, expected: Uint8Array): boolean {
+  try {
+    return areBytesEqual(splitCertificateChain(received ?? new Uint8Array(0))[0], expected)
+  } catch {
+    return false
   }
 }

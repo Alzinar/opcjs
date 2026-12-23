@@ -1,68 +1,23 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
-import { ICertificate } from "../certificates/iCertificate";
-import { EncryptionAlgorithmUnauthenticated } from "../cryption/encryptionAlgorithmUnauthenticated";
-import { IEncryptionAlgorithm } from "../cryption/iEncryptionAlgorithm";
-import { MessageSecurityModeEnum } from "../schema/enums";
+import { ChunkSecurity } from '../cryption/chunkSecurity.js'
 
-export class SecurityPolicyNone{
-    getSecurityMode(): MessageSecurityModeEnum{
-        return MessageSecurityModeEnum.None;
-    }
+import type { SecurityPolicy } from './securityPolicy.js'
 
-    getSecurityPolicyUri(): string{
-        return 'http://opcfoundation.org/UA/SecurityPolicy#None';
-    }
+/** URI of SecurityPolicy None. */
+export const SECURITY_POLICY_NONE_URI = 'http://opcfoundation.org/UA/SecurityPolicy#None'
 
-    getSecurityLevel(): number{
-        return 1;
-    }
-
-    getCertificate(): Uint8Array{
-        return new Uint8Array();
-    }
-
-    createNonce(): Uint8Array{
-        return new Uint8Array();
-    }
-
-    verifyNonce(nonce: Uint8Array): boolean{
-        return true;
-    }
-
-    getAlgorithmSymmetric(
-        localCertificate: ICertificate,
-        remoteCertificate: ICertificate
-    ): IEncryptionAlgorithm {
-        return new EncryptionAlgorithmUnauthenticated(
-            1,
-            1,
-            false,
-            (cleartext: Uint8Array) => cleartext,
-            (ciphertext: Uint8Array) => ciphertext,
-            (message: Uint8Array) => new Uint8Array(),
-            (message: Uint8Array, signature: Uint8Array) => true,
-            0,
-            0,
-            ''           
-        )
-    }
-
-    getAlgorithmAsymmetric(
-        localNonce: Uint8Array,
-        remoteNonce: Uint8Array
-    ): IEncryptionAlgorithm {
-        return new EncryptionAlgorithmUnauthenticated(
-            1,
-            1,
-            false,
-            (cleartext: Uint8Array) => cleartext,
-            (ciphertext: Uint8Array) => ciphertext,
-            (message: Uint8Array) => new Uint8Array(),
-            (message: Uint8Array, signature: Uint8Array) => true,
-            0,
-            0,
-            ''           
-        )
-    }
-    
+/** SecurityPolicy None: messages are neither signed nor encrypted. */
+export const securityPolicyNone: SecurityPolicy = {
+  uri: SECURITY_POLICY_NONE_URI,
+  securityLevel: 0,
+  asymmetricSignatureUri: '',
+  asymmetricEncryptionUri: '',
+  createNonce: () => new Uint8Array(0),
+  // Nonces are ignored with SecurityMode None (OPC 10000-6 §6.7.4).
+  isNonceValid: () => true,
+  checkCertificate: () => undefined,
+  createAsymmetricSecurity: () => Promise.resolve(ChunkSecurity.none),
+  createSymmetricSecurity: () => Promise.resolve(ChunkSecurity.none),
+  sign: () => Promise.resolve(new Uint8Array(0)),
+  verify: () => Promise.resolve(true),
+  encrypt: (_certificate, plainText) => Promise.resolve(plainText),
 }

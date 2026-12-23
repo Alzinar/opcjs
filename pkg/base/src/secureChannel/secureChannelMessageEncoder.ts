@@ -1,12 +1,15 @@
-import { BinaryWriter } from "../codecs/binary/binaryWriter";
 import { MsgBase } from "./messages/msgBase";
+import { MsgAsymmetric } from "./messages/msgAsymmetric";
+import { MsgSecurityHeaderSymmetric } from "./messages/msgSecurityHeaderSymmetric";
+import { MsgSymmetric } from "./messages/msgSymmetric";
 import { SecureChannelContext } from "./secureChannelContext";
 
 /**
  * Framing-only transform for pipe use.
  *
- * Accepts a stream of pre-encoded binary body {@link Uint8Array}s, wraps each
- * in a symmetric OPC UA message frame, and emits the framed bytes.
+ * Accepts messages with pre-encoded binary bodies, secures them and emits the framed bytes.
+ * This is the last step in which the order of chunks is fixed, so sequence numbers and the
+ * SecurityToken are assigned here.
  * Pipe the output directly to the wire transport.
  * No request/response correlation is performed — use {@link SecureChannelFacade}
  * for that. Pair with {@link BinaryEncoderTransform} upstream:
@@ -21,12 +24,16 @@ import { SecureChannelContext } from "./secureChannelContext";
 export class SecureChannelMessageEncoder extends TransformStream<MsgBase, Uint8Array> {
   constructor(context: SecureChannelContext) {
     super({
-      transform(msg, controller) {
-       
-        const msgEncoder = new BinaryWriter();
-        msg.encode(msgEncoder, context.securityAlgorithm!);
+      async transform(msg, controller) {
+        msg.sequenceHeader.sequenceNumber = context.nextSequenceNumber();
 
-        controller.enqueue(msgEncoder.getData());
+        if (msg instanceof MsgAsymmetric) {
+          controller.enqueue(await msg.encode(await context.security.getAsymmetricSecurity()));
+        } else if (msg instanceof MsgSymmetric) {
+          const { tokenId, security } = context.tokens.getForSending();
+          msg.securityHeader = new MsgSecurityHeaderSymmetric(tokenId);
+          controller.enqueue(await msg.encode(security));
+        }
       },
     });
   }

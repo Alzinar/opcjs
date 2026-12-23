@@ -1,5 +1,14 @@
-import { getLogger, NodeId, StatusCode } from 'opcjs-base'
-import type { ExtensionObject, ILogger } from 'opcjs-base'
+import {
+  areBytesEqual,
+  ChannelSecurity,
+  createSessionNonce,
+  getLogger,
+  MessageSecurityModeEnum,
+  NodeId,
+  StatusCode,
+  verifySessionSignature,
+} from 'opcjs-base'
+import type { ExtensionObject, ILogger, SignatureData } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
@@ -21,18 +30,35 @@ export class SessionError extends Error {
   }
 }
 
-/** Monotonically increasing counter for session NodeId identifiers. */
+/** Shortest length that OPC UA Part 4 §7.35 allows for random authentication tokens, in bytes. */
+const AUTHENTICATION_TOKEN_LENGTH = 32
+
+/**
+ * Monotonically increasing counter for `sessionId` values. These are public, so nothing secret may
+ * be derived from them.
+ */
 let nextSessionNumericId = 1
+
+/**
+ * Creates a random `authenticationToken`. Whoever knows it can act as the client on a channel
+ * without security, so it must not be guessable (OPC UA Part 4 §7.35).
+ */
+function createAuthenticationToken(): NodeId {
+  return new NodeId(0, crypto.getRandomValues(new Uint8Array(AUTHENTICATION_TOKEN_LENGTH)))
+}
 
 /**
  * Manages the lifecycle of OPC UA sessions on the server.
  *
  * Responsibilities:
- * - Allocate unique `sessionId` and `authenticationToken` NodeIds
+ * - Allocate a unique `sessionId` and a secret, random `authenticationToken`
  * - Generate 32-byte server nonces
  * - Validate identity tokens on activation (anonymous only)
  * - Enforce `maxSessions` limit
  * - Clean up expired sessions via a timer
+ *
+ * The `authenticationToken` is a secret (OPC UA Part 4 §7.35), so log and error messages identify
+ * sessions by their `sessionId` only.
  *
  * @see OPC UA Part 4 §5.6 Session Services
  */
@@ -57,8 +83,13 @@ export class SessionManager {
    *
    * @param channelId - channelId of the secure channel from which the request arrived
    * @param requestedTimeoutMs - client-requested session timeout in milliseconds
+   * @param security - security of that channel
    */
-  createSession(channelId: number, requestedTimeoutMs: number): Session {
+  createSession(
+    channelId: number,
+    requestedTimeoutMs: number,
+    security = ChannelSecurity.none,
+  ): Session {
     if (this.sessions.size >= this.config.maxSessions) {
       throw new SessionError(
         `Session limit of ${this.config.maxSessions} reached`,
@@ -72,18 +103,14 @@ export class SessionManager {
     )
 
     const sessionId = NodeId.newNumeric(0, nextSessionNumericId++)
-    const authenticationToken = NodeId.newNumeric(0, nextSessionNumericId++)
-
-    const serverNonce = new Uint8Array(32)
-    for (let i = 0; i < 32; i++) {
-      serverNonce[i] = Math.floor(Math.random() * 256)
-    }
+    const authenticationToken = createAuthenticationToken()
 
     const now = new Date()
     const session: Session = {
       sessionId,
       authenticationToken,
-      serverNonce,
+      serverNonce: createSessionNonce(),
+      security,
       revisedTimeoutMs,
       boundChannelId: channelId,
       isActivated: false,
@@ -95,13 +122,34 @@ export class SessionManager {
 
     const key = authenticationToken.toString()
     this.sessions.set(key, session)
-    this.scheduleTimeout(key, revisedTimeoutMs)
+    this.scheduleTimeout(session)
 
     this.logger.debug(
-      `Session created: ${sessionId.toString()} (token=${key}, timeout=${revisedTimeoutMs}ms)`,
+      `Session created: ${sessionId.toString()} (timeout=${revisedTimeoutMs}ms)`,
     )
 
     return session
+  }
+
+  /**
+   * Verifies that the client owns the certificate the session was created with
+   * (OPC UA Part 4 §5.7.3.1). Always succeeds for SecurityPolicy None.
+   *
+   * Throws {@link SessionError} with `BadApplicationSignatureInvalid` if it does not.
+   */
+  async verifyClientSignature(
+    authToken: NodeId,
+    signature: SignatureData | null | undefined,
+    security: ChannelSecurity,
+  ): Promise<void> {
+    const session = this.findSession(authToken)
+    const ownCertificate = security.certificates?.local.certificate ?? new Uint8Array(0)
+    if (!(await verifySessionSignature(security, signature, ownCertificate, session.serverNonce))) {
+      throw new SessionError(
+        'The client signature is missing or invalid',
+        StatusCode.BadApplicationSignatureInvalid,
+      )
+    }
   }
 
   /**
@@ -116,13 +164,18 @@ export class SessionManager {
    * @param authToken - authenticationToken from the `ActivateSessionRequest` header
    * @param userIdentityToken - identity token extension object from the request
    * @param channelId - channelId of the secure channel sending the request
+   * @param security - security of that channel
    */
   activateSession(
     authToken: NodeId,
     userIdentityToken: ExtensionObject | null | undefined,
     channelId: number,
+    security = ChannelSecurity.none,
   ): Session {
     const session = this.findSession(authToken)
+    if (session.boundChannelId !== channelId) {
+      verifyChannelChange(session, security)
+    }
 
     validateAnonymousToken(userIdentityToken)
 
@@ -130,7 +183,7 @@ export class SessionManager {
     session.isActivated = true
     session.lastActivityAt = new Date()
 
-    this.rescheduleTimeout(authToken.toString(), session.revisedTimeoutMs)
+    this.rescheduleTimeout(session)
 
     this.logger.debug(`Session activated: ${session.sessionId.toString()}`)
 
@@ -146,12 +199,13 @@ export class SessionManager {
    */
   closeSession(authToken: NodeId): void {
     const key = authToken.toString()
-    if (!this.sessions.has(key)) {
+    const session = this.sessions.get(key)
+    if (session == null) {
       return
     }
     this.cancelTimeout(key)
     this.sessions.delete(key)
-    this.logger.debug(`Session closed: ${key}`)
+    this.logger.debug(`Session closed: ${session.sessionId.toString()}`)
   }
 
   /**
@@ -162,13 +216,35 @@ export class SessionManager {
    * processing any session-bearing request.
    *
    * @param authToken - authenticationToken from the request header
+   * @param channelId - channelId of the secure channel sending the request. When given, it must
+   *   be the one the session is bound to (OPC UA Part 4 §5.7.3.1).
    */
-  validateSession(authToken: NodeId): Session {
-    const session = this.findSession(authToken)
+  validateSession(authToken: NodeId, channelId?: number): Session {
+    const session =
+      channelId === undefined
+        ? this.findSession(authToken)
+        : this.validateSessionOwner(authToken, channelId)
     if (!session.isActivated) {
       throw new SessionError(
-        `Session ${authToken.toString()} has not been activated`,
+        `Session ${session.sessionId.toString()} has not been activated`,
         StatusCode.BadSessionClosed,
+      )
+    }
+    return session
+  }
+
+  /**
+   * Validates that the session for `authToken` exists and belongs to the secure channel, whether
+   * it has been activated or not. That is all CloseSession requires (OPC UA Part 4 §5.7.4.1).
+   *
+   * Throws {@link SessionError} if it does not.
+   */
+  validateSessionOwner(authToken: NodeId, channelId: number): Session {
+    const session = this.findSession(authToken)
+    if (session.boundChannelId !== channelId) {
+      throw new SessionError(
+        `Session ${session.sessionId.toString()} belongs to another secure channel`,
+        StatusCode.BadSecureChannelIdInvalid,
       )
     }
     return session
@@ -183,13 +259,12 @@ export class SessionManager {
    * @param authToken - authenticationToken from the processed request
    */
   touchSession(authToken: NodeId): void {
-    const key = authToken.toString()
-    const session = this.sessions.get(key)
+    const session = this.sessions.get(authToken.toString())
     if (session == null) {
       return
     }
     session.lastActivityAt = new Date()
-    this.rescheduleTimeout(key, session.revisedTimeoutMs)
+    this.rescheduleTimeout(session)
   }
 
   /** Number of sessions currently held (activated or not). */
@@ -219,29 +294,29 @@ export class SessionManager {
   // ── internal helpers ──────────────────────────────────────────────────────
 
   private findSession(authToken: NodeId): Session {
-    const key = authToken.toString()
-    const session = this.sessions.get(key)
+    const session = this.sessions.get(authToken.toString())
     if (session == null) {
       throw new SessionError(
-        `Session not found for token: ${key}`,
+        'No session exists for the given authenticationToken',
         StatusCode.BadSessionIdInvalid,
       )
     }
     return session
   }
 
-  private scheduleTimeout(key: string, timeoutMs: number): void {
+  private scheduleTimeout(session: Session): void {
+    const key = session.authenticationToken.toString()
     const timer = setTimeout(() => {
       this.sessions.delete(key)
       this.timers.delete(key)
-      this.logger.debug(`Session timed out and removed: ${key}`)
-    }, timeoutMs)
+      this.logger.debug(`Session timed out and removed: ${session.sessionId.toString()}`)
+    }, session.revisedTimeoutMs)
     this.timers.set(key, timer)
   }
 
-  private rescheduleTimeout(key: string, timeoutMs: number): void {
-    this.cancelTimeout(key)
-    this.scheduleTimeout(key, timeoutMs)
+  private rescheduleTimeout(session: Session): void {
+    this.cancelTimeout(session.authenticationToken.toString())
+    this.scheduleTimeout(session)
   }
 
   private cancelTimeout(key: string): void {
@@ -251,6 +326,49 @@ export class SessionManager {
       this.timers.delete(key)
     }
   }
+}
+
+/**
+ * Checks whether a session may move to another secure channel (OPC UA Part 4 §5.7.3.1).
+ *
+ * Throws {@link SessionError} if it may not.
+ */
+function verifyChannelChange(session: Session, security: ChannelSecurity): void {
+  if (!session.isActivated) {
+    throw new SessionError(
+      'The first activation must use the secure channel that created the session',
+      StatusCode.BadSecureChannelIdInvalid,
+    )
+  }
+  const original = session.security
+  if (security.policy.uri !== original.policy.uri || security.mode !== original.mode) {
+    throw new SessionError(
+      'The secure channel must have the security policy and mode of the original one',
+      StatusCode.BadSecurityPolicyRejected,
+    )
+  }
+  if (original.certificates && !hasSameClient(original, security)) {
+    throw new SessionError(
+      'The secure channel must use the client certificate of the original one',
+      StatusCode.BadSecurityChecksFailed,
+    )
+  }
+  // Only anonymous users are supported. Without encryption their session could be taken over by
+  // anyone who read the authenticationToken from the network.
+  if (security.mode === MessageSecurityModeEnum.Sign) {
+    throw new SessionError(
+      'Anonymous sessions cannot change a secure channel that only signs',
+      StatusCode.BadIdentityTokenRejected,
+    )
+  }
+}
+
+function hasSameClient(a: ChannelSecurity, b: ChannelSecurity): boolean {
+  const empty = new Uint8Array(0)
+  return areBytesEqual(
+    a.certificates?.remoteCertificate ?? empty,
+    b.certificates?.remoteCertificate ?? empty,
+  )
 }
 
 export { AuthenticationError }

@@ -58,6 +58,12 @@ Reconnects automatically on channel drops (Session Auto Reconnect, OPC UA Part 4
 1. Attempts `ActivateSession` on the new channel to reuse the existing session.
 2. Falls back to a full `CreateSession` + `ActivateSession` if reactivation fails.
 
+If the server rejects the connection itself (it answers the Hello message with an Error, e.g. because it does not know the endpoint URL or is too busy), the client tries again every 2 seconds and gives up after 10 rejections in a row. `connect()`, `getEndpoints()` and all requests waiting for a reconnect then reject with a `HelloRejectedError`, whose `statusCode` is the one sent by the server. After giving up, later requests reject immediately until `connect()` is called again. If the server cannot be reached at all, `connect()` rejects after the first attempt.
+
+If the login is rejected, the client closes the session it created before `connect()` throws the error.
+
+Requests such as `read()` that are sent while `connect()` is under way wait for it, and fail if it fails.
+
 ### Server shutdown detection
 
 The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/ServerStatus/EstimatedReturnTime` and schedules a reconnect — or fires `onPermanentShutdown` when the server sends `MinDateTime` (Base Info Client Estimated Return Time).
@@ -73,7 +79,11 @@ client.onPermanentShutdown = () => {
 
 ### `client.disconnect(): Promise<void>`
 
-Sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and shuts down the WebSocket transport.
+Ends any connection attempt still under way, sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and shuts down the WebSocket transport. If the server does not answer, it closes the connection after about 10 seconds at the latest.
+
+If the connection is lost at that moment, the session cannot be closed and stays open on the server until it times out. The same applies to a session that the server refuses to reactivate after a reconnect.
+
+Calling `connect()` on a connected client closes the existing connection first, including its subscriptions; call `subscribe()` again afterwards.
 
 ### `client.read(ids, options?): Promise<ReadValueResult[]>`
 
@@ -237,7 +247,7 @@ const identity = UserIdentity.newWithUserName('user', 'pass')
 
 // Issued token (e.g. OAuth / JWT)
 const identity = UserIdentity.newWithIssuerToken(async (config) => {
-  return { tokenData: new TextEncoder().encode(await fetchJwt(config)) }
+  return new IssuerToken(await fetchJwt(config))
 })
 ```
 
@@ -252,7 +262,7 @@ const config = ConfigurationClient.getSimple('MyApp', 'MyCompany')
 config.securityConfiguration = {
   // Require authentication — reject anonymous connections
   allowedUserTokenTypes: [UserTokenTypeEnum.UserName],
-  // Require an encrypted channel (throws until non-None policies are supported)
+  // Require a secured channel; the best endpoint is discovered automatically
   allowSecurityPolicyNone: false,
 }
 ```
@@ -260,14 +270,32 @@ config.securityConfiguration = {
 | Field | Default | Description |
 |-------|---------|-------------|
 | `allowedUserTokenTypes` | all types | Token types the client will accept |
-| `allowSecurityPolicyNone` | `true` | Allow unencrypted SecurityPolicy None channels |
-| `messageSecurityMode` | any | Required `MessageSecurityMode` |
+| `allowSecurityPolicyNone` | `true` | Allow unencrypted SecurityPolicy None channels. When `false`, `connect()` uses the most secure endpoint offered |
+| `messageSecurityMode` | any | Required `MessageSecurityMode`. `Sign` and `SignAndEncrypt` also select a matching endpoint automatically |
 | `applicationInstanceCertificate` | — | DER-encoded site-specific ApplicationInstanceCertificate (Security Certificate Administration conformance unit). Sent proactively as `clientCertificate` on every `CreateSession`; also used as the OPC UA 1.0 fallback when a server rejects an uncertified session. |
-| `privateKey` | — | DER-encoded PKCS#8 private key matching `applicationInstanceCertificate` (reserved for future use until a signing security policy is implemented) |
+| `privateKey` | — | DER-encoded PKCS#8 private key matching `applicationInstanceCertificate`. Both are used for secured channels instead of the own certificate of the store |
 | `certificateStore` | lazily created default | An `ICertificateStore` managing this client's own certificate and trusted/rejected CA lists (Security Admin – Certificate Management conformance unit) |
-| `validateServerCertificate` | `store.validate(cert, uri)` | Overridable hook to validate the server certificate from `CreateSessionResponse` |
+| `validateServerCertificate` | `store.validate(cert, uri)` | Overridable hook to validate the server certificate, before a secured channel is opened and from `CreateSessionResponse` |
 
-> **Security note:** `allowSecurityPolicyNone: true` (the default) allows cleartext communication. Set it to `false` once non-None security policies are available in this client implementation.
+> **Security note:** `allowSecurityPolicyNone: true` (the default) allows cleartext communication. Set it to `false` whenever the server supports Basic256Sha256.
+
+### Secured channels
+
+The client supports SecurityPolicy Basic256Sha256 with the modes `Sign` and `SignAndEncrypt`. Pass an endpoint to choose it explicitly:
+
+```ts
+import { MessageSecurityModeEnum } from 'opcjs-base'
+import { SECURITY_POLICY_BASIC256SHA256_URI } from 'opcjs-client'
+
+const endpoint = (await client.getEndpoints()).find(e =>
+  e.securityPolicyUri === SECURITY_POLICY_BASIC256SHA256_URI &&
+  e.securityMode === MessageSecurityModeEnum.SignAndEncrypt)
+await client.connect(endpoint)
+```
+
+Both applications have to trust each other's certificate: add the server certificate with `certificateStore.addTrusted()`, otherwise `connect()` throws `ServerCertificateRejectedError` before a channel is opened, and make the client certificate known to the server. Passwords and issued tokens are encrypted as demanded by the server, also on channels without security. If they cannot be protected as demanded, `connect()` throws instead of sending them.
+
+Issued tokens and passwords of more than 64 bytes are sent as `RsaEncryptedSecret` (OPC UA Part 4, §7.40.2.4), which not every server can decrypt: UA-.NETStandard supports it since version 2.0. That stack deviates from the specification by expecting no `encryptionAlgorithm` for such passwords. If a server answers `BadIdentityTokenInvalid`, the client therefore repeats the login once without the algorithm. The password remains encrypted.
 
 ## Certificate Management
 

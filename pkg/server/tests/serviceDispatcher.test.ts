@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 
 import {
+  ChannelSecurity,
   ActivateSessionRequest,
   ActivateSessionResponse,
   AnonymousIdentityToken,
@@ -22,6 +23,7 @@ import {
   ServiceFault,
   SignatureData,
   StatusCode,
+  UserNameIdentityToken,
   Variant,
   uaInt32,
 } from 'opcjs-base'
@@ -89,7 +91,9 @@ function makeRequestHeader(authToken?: NodeId, requestHandle = 0): RequestHeader
 }
 
 function makeAnonToken(): ExtensionObject {
-  return new ExtensionObject(new NodeId(0, 319), undefined, new AnonymousIdentityToken())
+  const token = new AnonymousIdentityToken()
+  token.policyId = 'anonymous'
+  return ExtensionObject.newBinary(token)
 }
 
 // ── DiscoveryService ──────────────────────────────────────────────────────────
@@ -245,6 +249,77 @@ describe('SessionService (via dispatcher)', () => {
     rdReq.nodesToRead = []
     const rdRes = await dispatcher.dispatch(rdReq, 1)
     expect(rdRes).toBeInstanceOf(ServiceFault)
+  })
+})
+
+// ── CreateSession without a successful activation ───────────────────────────
+
+describe('a session that was not activated', () => {
+  async function createSession(dispatcher: ServiceDispatcher, channelId: number): Promise<NodeId> {
+    const request = new CreateSessionRequest()
+    request.requestHeader = makeRequestHeader()
+    request.requestedSessionTimeout = 60_000
+    const response = (await dispatcher.dispatch(request, channelId)) as CreateSessionResponse
+    return response.authenticationToken
+  }
+
+  function makeCloseRequest(authToken: NodeId): CloseSessionRequest {
+    const request = new CloseSessionRequest()
+    request.requestHeader = makeRequestHeader(authToken)
+    request.deleteSubscriptions = true
+    return request
+  }
+
+  function makeUserNameToken(): ExtensionObject {
+    const token = new UserNameIdentityToken()
+    token.policyId = 'username'
+    token.userName = 'alice'
+    token.password = new Uint8Array()
+    token.encryptionAlgorithm = null
+    return ExtensionObject.newBinary(token)
+  }
+
+  it('is reported with BadIdentityTokenInvalid if the user token type is not supported', async () => {
+    const { dispatcher } = makeStack()
+    const request = new ActivateSessionRequest()
+    request.requestHeader = makeRequestHeader(await createSession(dispatcher, 1))
+    request.userIdentityToken = makeUserNameToken()
+
+    const response = (await dispatcher.dispatch(request, 1)) as ActivateSessionResponse
+
+    expect(response.responseHeader.serviceResult).toBe(StatusCode.BadIdentityTokenInvalid)
+  })
+
+  it('can be closed from the channel that created it', async () => {
+    const { dispatcher, sessionManager } = makeStack()
+    const authToken = await createSession(dispatcher, 1)
+
+    const response = (await dispatcher.dispatch(makeCloseRequest(authToken), 1)) as ServiceFault
+
+    expect(response.responseHeader.serviceResult).toBe(StatusCode.Good)
+    expect(sessionManager.sessionCount).toBe(0)
+  })
+
+  it('cannot be closed from another channel', async () => {
+    const { dispatcher, sessionManager } = makeStack()
+    const authToken = await createSession(dispatcher, 1)
+
+    const response = (await dispatcher.dispatch(makeCloseRequest(authToken), 2)) as ServiceFault
+
+    expect(response).toBeInstanceOf(ServiceFault)
+    expect(response.responseHeader.serviceResult).toBe(StatusCode.BadSecureChannelIdInvalid)
+    expect(sessionManager.sessionCount).toBe(1)
+  })
+
+  it('serves no other requests', async () => {
+    const { dispatcher } = makeStack()
+    const request = new ReadRequest()
+    request.requestHeader = makeRequestHeader(await createSession(dispatcher, 1))
+
+    const response = (await dispatcher.dispatch(request, 1)) as ServiceFault
+
+    expect(response).toBeInstanceOf(ServiceFault)
+    expect(response.responseHeader.serviceResult).toBe(StatusCode.BadSessionClosed)
   })
 })
 
@@ -462,6 +537,7 @@ describe('AttributeService', () => {
       sessionId: new NodeId(0, 1),
       authenticationToken: new NodeId(0, 2),
       serverNonce: new Uint8Array(32),
+      security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
       isActivated: true,
@@ -500,6 +576,7 @@ describe('AttributeService', () => {
       sessionId: new NodeId(0, 1),
       authenticationToken: new NodeId(0, 2),
       serverNonce: new Uint8Array(32),
+      security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
       isActivated: true,
@@ -536,6 +613,7 @@ describe('AttributeService', () => {
       sessionId: new NodeId(0, 1),
       authenticationToken: new NodeId(0, 2),
       serverNonce: new Uint8Array(32),
+      security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
       isActivated: true,
@@ -570,6 +648,7 @@ function makeTestSession() {
     sessionId: new NodeId(0, 1),
     authenticationToken: new NodeId(0, 2),
     serverNonce: new Uint8Array(32),
+    security: ChannelSecurity.none,
     revisedTimeoutMs: 60_000,
     boundChannelId: 1,
     isActivated: true,

@@ -3,6 +3,7 @@
  */
 
 export * from './client.js'
+export * from './helloRejectedError.js'
 export * from './configuration/configurationClient.js'
 export * from './configuration/issuerConfiguration.js'
 export * from './issuerToken.js'

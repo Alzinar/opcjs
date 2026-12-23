@@ -14,10 +14,12 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { NodeId, StatusCode } from 'opcjs-base'
+import { ChannelClosedError, NodeId, StatusCode } from 'opcjs-base'
 
 import { Client } from '../src/client.js'
 import { ConfigurationClient } from '../src/configuration/configurationClient.js'
+import type { Session } from '../src/sessions/session.js'
+import { SessionHandler } from '../src/sessions/sessionHandler.js'
 import { SessionInvalidError } from '../src/sessions/sessionInvalidError.js'
 import { UserIdentity } from '../src/userIdentity.js'
 
@@ -139,6 +141,74 @@ describe('Client – automatic session refresh', () => {
         .mockRejectedValueOnce(retryError)
 
       await expect(client.read([NodeId.newNumeric(0, 2258)])).rejects.toThrow('Server still unavailable')
+    })
+  })
+
+  describe('concurrent requests', () => {
+    /** Lets every request fail with `error` until the session was replaced. */
+    function failUntilRecovered(client: Client, error: Error) {
+      const mocks = setupClientMocks(client)
+      const internals = client as unknown as { session: unknown }
+      const oldSession = internals.session
+      mocks.attributeService.ReadValue.mockImplementation(async () => {
+        if (internals.session === oldSession) throw error
+        return [{ value: 1, statusCode: StatusCode.Good }]
+      })
+      return mocks
+    }
+
+    it('share one new session, since the others would stay open on the server', async () => {
+      const client = makeClient()
+      const { attributeService, sessionHandler } = failUntilRecovered(
+        client,
+        new SessionInvalidError(StatusCode.BadSessionIdInvalid),
+      )
+      const nodeId = NodeId.newNumeric(0, 2258)
+      // This request fails only after the others were already repeated.
+      let failLate: (error: Error) => void = () => undefined
+      attributeService.ReadValue.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          failLate = reject
+        }),
+      )
+
+      const late = client.read([nodeId])
+      await Promise.all([client.read([nodeId]), client.read([nodeId])])
+      failLate(new SessionInvalidError(StatusCode.BadSessionIdInvalid))
+      await late
+
+      expect(sessionHandler.createNewSession).toHaveBeenCalledOnce()
+    })
+
+    it('share one reconnect', async () => {
+      const client = makeClient()
+      setupClientMocks(client)
+      const readValue = vi
+        .fn()
+        .mockRejectedValueOnce(new ChannelClosedError('connection lost'))
+        .mockRejectedValueOnce(new ChannelClosedError('connection lost'))
+        .mockResolvedValue([{ value: 1, statusCode: StatusCode.Good }])
+      const channel = { sc: { close: vi.fn() }, ws: { close: vi.fn() } }
+      const openSessionChannel = vi.fn(async () => channel)
+      Object.assign(client, {
+        openSessionChannel,
+        resolveCertificateStore: async () => ({ getOwn: async () => null }),
+        session: undefined,
+        attributeService: { ReadValue: readValue },
+      })
+      const createNewSession = vi
+        .spyOn(SessionHandler.prototype, 'createNewSession')
+        .mockResolvedValue(makeMockSession() as unknown as Session)
+      const nodeId = NodeId.newNumeric(0, 2258)
+
+      try {
+        await Promise.all([client.read([nodeId]), client.read([nodeId])])
+
+        expect(openSessionChannel).toHaveBeenCalledOnce()
+        expect(createNewSession).toHaveBeenCalledOnce()
+      } finally {
+        createNewSession.mockRestore()
+      }
     })
   })
 

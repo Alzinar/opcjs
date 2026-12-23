@@ -17,7 +17,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { CancelResponse, type IOpcType, NodeId, StatusCode } from 'opcjs-base'
+import { ChannelSecurity, CancelResponse, type IOpcType, NodeId, StatusCode } from 'opcjs-base'
 
 import { Client } from '../src/client.js'
 import { ConfigurationClient } from '../src/configuration/configurationClient.js'
@@ -36,6 +36,7 @@ function makeConfig(): ConfigurationClient {
 function makeChannel(issueResponse?: () => Promise<IOpcType>) {
   return {
     getSecurityPolicy: () => SECURITY_POLICY_NONE_URI,
+    getSecurity: () => ChannelSecurity.none,
     getSecurityMode: () => 0,
     getEndpointUrl: () => 'opc.wss://test',
     issueServiceRequest: issueResponse ?? (() => Promise.reject(new Error('not used')) as Promise<IOpcType>),

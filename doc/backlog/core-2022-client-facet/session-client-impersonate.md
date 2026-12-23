@@ -41,6 +41,7 @@ A single long-lived session is shared (e.g. a background service) but different 
 | OPC 10000-4 §7.36 | UserIdentityToken | Union type for all token variants |
 | OPC 10000-4 §7.36.3 | UserNameIdentityToken | Username/password token, including encryption |
 | OPC 10000-4 §7.36.4 | X509IdentityToken | Certificate-based user identity |
+| OPC 10000-4 §7.40.2 | Encrypted token secrets | Legacy format and `RsaEncryptedSecret` |
 | OPC 10000-6 §6.5.2 | User token security | Token encryption and signing requirements |
 
 Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.7.3  
@@ -56,6 +57,14 @@ auto-reconnect or session refresh uses it instead of the original identity.
 
 `Session.impersonate(identity)` is the lower-level entry point; it delegates to
 `Session.activateSession()` which handles `IssuedToken` callback resolution.
+
+`src/sessions/userTokenProtection.ts` protects the secret of the token as demanded by the `UserTokenPolicy`:
+
+| Secret | SecurityPolicy None | Basic256Sha256 |
+|--------|---------------------|----------------|
+| Password of up to 64 bytes | Clear text; refused on channels that only sign | Legacy format (§7.40.2.2) |
+| Longer password | as above | `RsaEncryptedSecret` (§7.40.2.4) |
+| Issued token | as above | `RsaEncryptedSecret` (§7.40.2.4) |
 
 ## Related Conformance Units
 

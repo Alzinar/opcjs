@@ -31,7 +31,8 @@ The server must support at least one Security Policy. Support of `SecurityPolicy
 ## Implementation
 
 **Files**:
-- `pkg/server/src/services/constants.ts` — `SECURITY_POLICY_NONE` URI
-- `pkg/server/src/services/discoveryService.ts` — advertises `SecurityPolicy#None` in every `EndpointDescription`
+- `pkg/base/src/security/` — the SecurityPolicies, shared with the client
+- `pkg/server/src/services/endpointDescriptions.ts` — advertises an endpoint for every supported policy and mode
+- `pkg/server/src/secureChannel/securityNegotiator.ts` — chooses the policy of a channel and validates the client certificate
 
-Only `SecurityPolicy#None` is supported — this is explicitly recommended as sufficient by the spec, but no encrypted/signed policy (`Basic256Sha256`, ECC, etc.) is implemented yet.
+`SecurityPolicy#None` and `SecurityPolicy#Basic256Sha256` (`Sign` and `SignAndEncrypt`) are supported. The latter is offered when `ConfigurationServer.certificateStore` contains an own certificate. `allowSecurityPolicyNone: false` disables Sessions without security. A client whose certificate is not trusted only learns `BadSecurityChecksFailed` before the connection is closed; this is tested with `opcjs-client` and the UA-.NETStandard client. The Aes and ECC policies are not implemented yet.

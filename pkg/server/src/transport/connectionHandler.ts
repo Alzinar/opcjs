@@ -1,5 +1,7 @@
 import {
+  BinaryWriter,
   getLogger,
+  MsgError,
   SecureChannelChunkReader,
   SecureChannelChunkWriter,
   SecureChannelContext,
@@ -7,6 +9,7 @@ import {
   SecureChannelMessageEncoder,
   SecureChannelTypeDecoder,
   SecureChannelTypeEncoder,
+  StatusCode,
   TcpMessageDecoupler,
   TcpMessageInjector,
   WebSocketReadableStream,
@@ -17,6 +20,7 @@ import type { WebSocket as WsWebSocket } from 'ws'
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { NodeWebSocketAdapter } from './nodeWebSocketAdapter.js'
 import { TcpServerHandshakeTransform } from './tcpServerHandshakeTransform.js'
+import { createSecurityNegotiator } from '../secureChannel/securityNegotiator.js'
 import { SecureChannelServer, type ServerServiceHandler } from '../secureChannel/secureChannelServer.js'
 
 /**
@@ -58,13 +62,20 @@ export class ConnectionHandler {
     const writable = new WebSocketWritableStream(adapter)
 
     // ── Per-connection secure channel context ──────────────────────────────
-    const scContext = new SecureChannelContext(endpointUrl)
-    // Initialise with the asymmetric (pass-through for SecurityPolicy None)
-    // algorithm so the message decoder can process the incoming OPN frame.
-    scContext.securityAlgorithm = scContext.securityPolicy.getAlgorithmAsymmetric(
-      new Uint8Array(),
-      new Uint8Array(),
+    const scContext = new SecureChannelContext(
+      endpointUrl,
+      undefined,
+      createSecurityNegotiator(configuration),
     )
+    // The rejected message also errors the inbound pipeline, which closes the WebSocket.
+    scContext.onReceiveError = (error) => adapter.send(encodeErrorMessage(error))
+
+    // An error in one stage closes the connection by propagating to the other stages. It is
+    // logged where it occurs, and must not surface as an unhandled rejection that would end
+    // the server process.
+    const onPipelineClosed = (error: unknown): void => {
+      this.logger.debug('Connection pipeline closed:', error)
+    }
 
     // ── Outbound pipeline ──────────────────────────────────────────────────
     const tcpInjector = new TcpMessageInjector()
@@ -72,10 +83,10 @@ export class ConnectionHandler {
     const scChunkWriter = new SecureChannelChunkWriter(scContext)
     const scMessageEncoder = new SecureChannelMessageEncoder(scContext)
 
-    scTypeEncoder.readable.pipeTo(scChunkWriter.writable)
-    scChunkWriter.readable.pipeTo(scMessageEncoder.writable)
-    scMessageEncoder.readable.pipeTo(tcpInjector.writable)
-    tcpInjector.readable.pipeTo(writable)
+    scTypeEncoder.readable.pipeTo(scChunkWriter.writable).catch(onPipelineClosed)
+    scChunkWriter.readable.pipeTo(scMessageEncoder.writable).catch(onPipelineClosed)
+    scMessageEncoder.readable.pipeTo(tcpInjector.writable).catch(onPipelineClosed)
+    tcpInjector.readable.pipeTo(writable).catch(onPipelineClosed)
 
     // ── Inbound pipeline ───────────────────────────────────────────────────
     const scMessageDecoder = new SecureChannelMessageDecoder(scContext)
@@ -88,12 +99,30 @@ export class ConnectionHandler {
       .pipeThrough(new TcpMessageDecoupler(() => {}))
       .pipeThrough(new TcpServerHandshakeTransform(tcpInjector, scContext))
       .pipeTo(scMessageDecoder.writable)
-    scMessageDecoder.readable.pipeTo(scChunkReader.writable)
-    scChunkReader.readable.pipeTo(scTypeDecoder.writable)
+      .catch(onPipelineClosed)
+    scMessageDecoder.readable.pipeTo(scChunkReader.writable).catch(onPipelineClosed)
+    scChunkReader.readable.pipeTo(scTypeDecoder.writable).catch(onPipelineClosed)
 
     // ── SecureChannelServer drives the request/response loop ───────────────
     new SecureChannelServer(scContext, scTypeDecoder, scTypeEncoder, serviceHandler)
 
     this.logger.debug('Connection pipeline established')
   }
+}
+
+/**
+ * Encodes the Error message that announces the end of the connection (OPC UA Part 6 §7.1.2.5).
+ * It only contains the status code, as the reason of security failures must not be disclosed
+ * (OPC UA Part 6 §6.7.3).
+ */
+function encodeErrorMessage(error: unknown): Uint8Array {
+  const { statusCode } = (error ?? {}) as { statusCode?: unknown }
+  const message = new MsgError(
+    typeof statusCode === 'number' ? statusCode : StatusCode.BadTcpInternalError,
+    null,
+  )
+  const writer = new BinaryWriter()
+  message.encode(writer)
+  writer.writeUInt32At(writer.getLength(), 4)
+  return writer.getData()
 }

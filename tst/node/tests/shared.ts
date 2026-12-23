@@ -9,7 +9,11 @@ import {
 } from './commonAddressSpace.js';
 import { RawClient } from './rawClient.js';
 
-export async function createClientFor(endpoint: string, configure?: (configuration: ConfigurationClient) => void): Promise<Client> {
+export async function createClientFor(
+    endpoint: string,
+    configure?: (configuration: ConfigurationClient) => void,
+    identity = UserIdentity.newAnonymous(),
+): Promise<Client> {
     const configuration = ConfigurationClient.getSimple('RefClient', 'opcjs');
     configure?.(configuration);
     // Reference servers use self-signed certificates; trust them on first use rather
@@ -26,8 +30,8 @@ export async function createClientFor(endpoint: string, configure?: (configurati
         });
     }
 
-    configuration.securityConfiguration = { certificateStore };
-    return new Client(endpoint, configuration, UserIdentity.newAnonymous());
+    configuration.securityConfiguration = { certificateStore, ...configuration.securityConfiguration };
+    return new Client(endpoint, configuration, identity);
 }
 
 /** Connects `client`, reads `nodeId`'s Integer variable, and asserts the result. */
@@ -695,6 +699,42 @@ export async function verifyIndependentSessions(endpointUrl: string): Promise<vo
             ]);
             expect(firstResults[0].statusCode).toBe(StatusCode.Good);
             expect(secondResults[0].statusCode).toBe(StatusCode.Good);
+        });
+    });
+}
+
+/**
+ * Whoever knows the authenticationToken of a Session can take it over on a channel without
+ * security, so it must be random and at least 32 bytes long (OPC 10000-4 §7.35).
+ */
+export async function verifySecretAuthenticationTokens(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (victim) => {
+        await withRawClient(endpointUrl, async (attacker) => {
+            const ownToken = attacker.authenticationToken!;
+            const tokens = [victim.authenticationToken!, ownToken];
+            for (const token of tokens) {
+                expect(token.identifier).toBeInstanceOf(Uint8Array);
+                expect((token.identifier as Uint8Array).length).toBeGreaterThanOrEqual(32);
+            }
+            expect(tokens[0]?.toString()).not.toBe(tokens[1]?.toString());
+
+            // The victim's sessionId is public, and Sessions used to have the next number as token.
+            const sessionNumber = Number(victim.sessionId?.identifier);
+            const guesses = [0, 1, 2, 3].map((offset) => NodeId.newNumeric(0, sessionNumber + offset));
+            try {
+                for (const guess of guesses) {
+                    attacker.authenticationToken = guess;
+                    await expect(attacker.activateSession())
+                        .rejects.toMatchObject({ statusCode: StatusCode.BadSessionIdInvalid });
+                    await expect(attacker.read([NAMESPACE_ARRAY]))
+                        .rejects.toMatchObject({ statusCode: StatusCode.BadSessionIdInvalid });
+                }
+            } finally {
+                attacker.authenticationToken = ownToken;
+            }
+
+            const [result] = await victim.read([NAMESPACE_ARRAY]);
+            expect(result?.statusCode).toBe(StatusCode.Good);
         });
     });
 }

@@ -1,76 +1,43 @@
+import { BinaryReader } from "../../codecs/binary/binaryReader";
 import { BinaryWriter } from "../../codecs/binary/binaryWriter";
-import { IEncryptionAlgorithm } from "../../cryption/iEncryptionAlgorithm";
+import { ChunkSecurity } from "../../cryption/chunkSecurity";
 import { MsgHeader } from "./msgHeader";
 import { MsgSequenceHeader } from "./msgSequenceHeader";
 
+/** A MessageChunk of OPC UA Secure Conversation (OPC 10000-6 §6.7.2). */
 export abstract class MsgBase {
-    static DecryptAndVerify(
-        data: Uint8Array,
-        encryptionAlgorithm: IEncryptionAlgorithm,
-        headerLength: number): Uint8Array {
-
-        if (encryptionAlgorithm.IsAuthenticated()) {
-            throw new Error("Not implemented");
-        } else {
-            // decrypt
-            const dataToDecrypt = data.slice(headerLength, data.length);
-            const decryptedData = encryptionAlgorithm.Decrypt(dataToDecrypt);
-
-            // verify
-            const signatureLength = encryptionAlgorithm.GetSignatureLength();
-            const receivedData = decryptedData.slice(0, decryptedData.length - signatureLength);
-            if (signatureLength > 0) {
-                const receivedSignature = decryptedData.slice(decryptedData.length - signatureLength);
-                const verificationBytes = new Uint8Array([
-                    ...dataToDecrypt.slice(0, headerLength),
-                    ...decryptedData.slice(0, decryptedData.length - signatureLength)
-                ]);
-                const isValid = encryptionAlgorithm.VerifySignature(verificationBytes, receivedSignature);
-                if (!isValid) {
-                    throw new Error("Signature verification failed");
-                }
-            }
-
-            return receivedData;
-        }
+    /**
+     * Removes the security of the chunk in `buffer`, whose headers have been read already.
+     *
+     * @throws {SecurityChecksFailedError} If the chunk was not secured with the expected keys.
+     */
+    protected static async decodePayload(
+        buffer: BinaryReader,
+        security: ChunkSecurity,
+    ): Promise<{ sequenceHeader: MsgSequenceHeader, body: Uint8Array }> {
+        const headerLength = buffer.getPosition();
+        buffer.rewind();
+        const payload = new BinaryReader(await security.open(buffer.readRemainingBytes(), headerLength));
+        return {
+            sequenceHeader: MsgSequenceHeader.decode(payload),
+            body: payload.readRemainingBytes(),
+        };
     }
 
-    protected Encrypt(
-        buffer: BinaryWriter,
-        encryptionAlgorithm: IEncryptionAlgorithm, headerSize: number, paddingPosition: number): Uint8Array {
+    /** Encodes and secures the chunk. The body must be encoded already. */
+    public async encode(security: ChunkSecurity): Promise<Uint8Array> {
+        const headers = new BinaryWriter();
+        this.header.encode(headers);
+        this.encodeSecurityHeader(headers);
 
-        if (encryptionAlgorithm.IsAuthenticated()) {
-            // todo: implement authenticated encryption
-            throw new Error("Not implemented");
-        } else {
-            // add padding bytes
-            // https://reference.opcfoundation.org/Core/Part6/v105/docs/6.7.2.5.1
-            if (encryptionAlgorithm.HasPadding()) {
-                const bytesToWrite = buffer.getLength() - headerSize;
-                const padding = encryptionAlgorithm.GetPadding(bytesToWrite)
-                buffer.insertBytesAt(padding, paddingPosition);
-            }
-            
-            // write message size so signature is correct
-            const dataSize = buffer.getLength();
-            const encryptedDataSize = encryptionAlgorithm.GetEncryptedSize(dataSize);
-            buffer.writeUInt32At(encryptedDataSize, 4); // update message size
+        const payload = new BinaryWriter();
+        this.sequenceHeader.encode(payload);
+        payload.writeBytes(this.body as Uint8Array); // todo: will not work for non-binary body
 
-            // calculate signature
-            const signature = encryptionAlgorithm.CalculateSignature(buffer.getData());
-            buffer.writeBytes(signature);
-
-            // encrypt
-            const encryptedData = encryptionAlgorithm.Encrypt(
-                buffer.getData().slice(headerSize));
-
-            return encryptedData;
-        }
+        return security.secure(headers.getData(), payload.getData());
     }
 
-    public abstract encode(
-        buffer: BinaryWriter,
-        encryptionAlgorithm: IEncryptionAlgorithm): void;
+    protected abstract encodeSecurityHeader(buffer: BinaryWriter): void;
 
     constructor(public header: MsgHeader, public sequenceHeader: MsgSequenceHeader, public body: unknown) {}
 }

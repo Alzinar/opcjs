@@ -42,8 +42,16 @@ export type ServerOptions = {
    * certificate (Security Admin – Certificate Management conformance unit —
    * OPC UA Part 6, §6.2). When omitted, `CreateSessionResponse.serverCertificate`
    * remains `null` (current default behaviour).
+   *
+   * With an own certificate in the store, the server also offers endpoints with
+   * SecurityPolicy Basic256Sha256. Clients must be trusted by the store to use them.
    */
   certificateStore?: ICertificateStore
+  /**
+   * Whether Sessions may be created without security. Discovery always works without
+   * security. Default: `true`.
+   */
+  allowSecurityPolicyNone?: boolean
 }
 
 /**
@@ -79,6 +87,9 @@ export class ConfigurationServer extends Configuration {
    */
   public certificateStore?: ICertificateStore
 
+  /** Whether Sessions may be created with SecurityPolicy None. Default: `true`. */
+  public allowSecurityPolicyNone = true
+
   /** Creates a {@link ConfigurationServer} from a plain {@link ServerOptions} bag. */
   public static fromOptions(options: ServerOptions): ConfigurationServer {
     const company = options.company ?? 'opcua'
@@ -90,6 +101,9 @@ export class ConfigurationServer extends Configuration {
     if (options.sessionTimeoutMs !== undefined) cfg.maxSessionTimeoutMs = options.sessionTimeoutMs
     if (options.maxSessions !== undefined) cfg.maxSessions = options.maxSessions
     if (options.certificateStore !== undefined) cfg.certificateStore = options.certificateStore
+    if (options.allowSecurityPolicyNone !== undefined) {
+      cfg.allowSecurityPolicyNone = options.allowSecurityPolicyNone
+    }
     return cfg
   }
 

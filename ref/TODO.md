@@ -22,11 +22,11 @@ New shared test bodies go into `tst/node/tests/shared.ts`; the .NET equivalents 
   - [x] Timer-driven `Triangle` wave (and `Static_Int32` as a never-changing variable)
 - [x] Server control channel — see [Control channel](README.md#control-channel): `DropConnections`, `CloseSessions`, `SessionCount`, `AddNamespace <uri>`, `SetMaxSessions <n>`, `SetMaxSessionTimeout <ms>` on both servers, each smoke-tested (the client always requests a 60 s session timeout, so the server-side maximum is lowered instead; `opcjs` and `uaNet` also have a 1 s minimum)
 - [x] Optional: configurable user tokens (username/password) on uaNet for impersonate tests (`OPCUA_REF_USERNAME` / `OPCUA_REF_PASSWORD`).
-- [ ] Optional: opcjs RefServer with TLS (`wss://`) so security policies can be tested beyond None.
+- [ ] Optional: opcjs RefServer with TLS (`wss://`).
 - [ ] Update `doc/spec/interop-testing.md` "Tested features" list as items below are completed.
 
 Findings while building the prerequisites (to fix or work around in the tests below):
-- `opcjs-client` raises unhandled rejections (`WebSocket is not open`) when its connection is dropped underneath it (e.g. `DropConnections`, or an earlier test's lingering client). `DropConnections` is therefore verified with a bare WebSocket and runs first in each test file. Needed for the Auto Reconnect test.
+- `opcjs-client` raises unhandled rejections (`WebSocket is not open`) when its connection is dropped underneath it (e.g. `DropConnections`, or an earlier test's lingering client). `DropConnections` is therefore verified with a bare WebSocket and runs first in each test file. Fixed: pending requests are now rejected and the client reconnects (`verifySecuredReconnect`).
 - `opcjs-server`: `CreateSession` over the session limit used to throw instead of returning a `ServiceFault` with `BadTooManySessions` (client hung); fixed in `ServiceDispatcher` together with a unit test.
 - `opcjs-server` has no Call/Cancel service: the `Methods` object, Browse/Call and Cancel tests only run against uaNet.
 
@@ -38,6 +38,13 @@ Findings while building the prerequisites (to fix or work around in the tests be
 - [ ] SecureChannel renewal: short `requestedLifetime`, keep session busy past the renewal point, reads keep working
 - [ ] `HEL`/`ACK` limits negotiated against each server (buffer sizes, max message size)
 
+### SecurityPolicy Basic256Sha256 (client and server)
+- [x] Read, multi-chunk read/write, token renewal, reconnect, endpoint selection and untrusted server in Node.js and Chromium (`tst/node/tests/basic256Sha256.ts`); .NET client in `OpcjsRefServerTests.cs`
+- [x] Server rejects an untrusted client certificate and accepts it once trusted: opcjs-client against opcjs and uaNet (`tst/node/tests/clientTrust.ts`), .NET client against opcjs (`OpcjsRefServerTests.cs`)
+
+### Encrypted user tokens
+- [x] Issued token and password of more than 64 bytes (`RsaEncryptedSecret`) on channels with None, Sign and SignAndEncrypt, incl. rejection and reconnect (`tst/node/tests/encryptedSecrets.ts`, only against `uaNet/SecurityRefServer`)
+
 ### SecurityPolicy None / User Token Anonymous Client
 - [x] Connect + CreateSession + ActivateSession (anonymous), read `Integer` (`verifyReadInteger`)
 - [ ] `getEndpoints` then `connect(endpoint)` with the discovered endpoint (SecurityPolicy None, Anonymous token)
@@ -46,10 +53,11 @@ Findings while building the prerequisites (to fix or work around in the tests be
 ### Core 2022 Client Facet – required
 - [ ] Address Space Client NodeId IdTypes: read/write nodes with Numeric, String, Guid, Opaque ids
 - [ ] Security Administration: `allowedUserTokenTypes` / `messageSecurityMode` / `allowSecurityPolicyNone` rejections
-- [ ] Session Client Base: connect → read → disconnect → verify server-side session closed → reconnect
+- [x] Session Client Base: session closed on the server after disconnect, also after a reconnect, overlapping calls or a rejected login (`tst/node/tests/sessionClosing.ts`)
 - [ ] Session Client General Service Behaviour: read unknown NodeId → `BadNodeIdUnknown` per result; `requestHandle` echoed; invalid authentication token → `ServiceFault`
 - [ ] Session Client KeepAlive: idle longer than the server session timeout (short timeout via control channel), session survives
-- [ ] Session Client Auto Reconnect: drop connection via control channel, next `read` succeeds; subscription continues delivering data
+- [x] Session Client Auto Reconnect: drop connection via control channel, next `read` succeeds (`verifySessionClosedAfterReconnect`); client gives up after 10 rejected Hello messages (`tst/node/tests/helloRejection.ts`)
+- [ ] Session Client Auto Reconnect: subscription continues delivering data
 
 ### Core 2022 Client Facet – optional
 - [x] Session Client Detect Shutdown (`verifyDetectShutdown`, both servers)
@@ -63,7 +71,8 @@ Findings while building the prerequisites (to fix or work around in the tests be
 - [ ] Session Client Renew NodeIds: add namespace via control channel, assert `onNamespaceTableChanged` and `remapNodeId`
 
 ### Minimum UA 2025 Client Facet
-- [ ] Discovery Client Configure Endpoint: connect using a configured endpoint URL; wrong URL/path fails with a clear error
+- [x] Discovery Client Configure Endpoint: a URL that the server does not know fails (`verifyUnknownEndpointUrl`)
+- [ ] Discovery Client Configure Endpoint: connect using a configured endpoint URL
 - [ ] Security Default ApplicationInstance Certificate: client auto-generates own cert (assert files in `tmp/.../pki/own`) and server accepts it; browser variant uses IndexedDB
 
 ### Base Client Behaviour Facet
@@ -82,13 +91,14 @@ Each test should exist in both `tst/node/tests/opcjs.test.ts` and `uaNet/RefClie
 
 ### User Token Anonymous Server / SecurityPolicy None
 - [x] Anonymous session established, read `Integer`
-- [ ] Non-anonymous token (username) rejected with `BadIdentityTokenRejected`
+- [x] Tokens that do not conform to an offered policy (username, issued token, unknown `policyId`) rejected with `BadIdentityTokenInvalid`, null token accepted as anonymous (`verifyInvalidUserTokens`, `OpcjsRefServerTests.cs`)
 - [ ] `SecurityPolicy#None` endpoint advertised and usable; unknown policy URI rejected on OpenSecureChannel
 
 ### Core 2022 Server Facet – required
 - [x] Discovery Get Endpoints (`verifyGetEndpoints`); [ ] with `profileUris` / `localeIds` filters
 - [ ] Discovery Find Servers Self: `FindServers` returns only the server itself, application URI matches
-- [ ] Session Base: create → activate → close; session timeout expiry; `BadTooManySessions` above the limit (control channel); activate with invalid token
+- [x] Session Base: random authentication tokens, guessed ones are rejected (`verifySecretAuthenticationTokens`)
+- [x] Session Base: create → activate → close; session timeout expiry; `BadTooManySessions` above the limit (control channel); activate with invalid token; close before the activation (`verifyCloseUnactivatedSession`, `OpcjsRefServerTests.cs`)
 - [ ] Session General Service Behaviour: `requestHandle` echo, `timeoutHint`, invalid auth token → `BadSessionIdInvalid`, service called without session
 - [ ] Attribute Read: all attributes for Variable/Object/Method nodes; `TimestampsToReturn` variants; `maxAge`; bad attribute id; `IndexRange` on arrays
 - [ ] Address Space Full Array Only / Atomicity: read array atomically, multi-node write with partial failure

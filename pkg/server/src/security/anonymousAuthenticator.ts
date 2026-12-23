@@ -16,23 +16,28 @@ export class AuthenticationError extends Error {
   }
 }
 
+/** `policyId` of the only UserTokenPolicy the server offers. */
+export const ANONYMOUS_POLICY_ID = 'anonymous'
+
 /**
- * Validates that the supplied `userIdentityToken` extension object contains
- * an {@link AnonymousIdentityToken}.
+ * Validates that the supplied `userIdentityToken` identifies an anonymous user, the only kind of
+ * user the server supports.
  *
- * Throws an {@link AuthenticationError} with
- * `StatusCode.BadIdentityTokenInvalid` if the token is absent or is not an
- * `AnonymousIdentityToken`.
+ * A null or empty token always means anonymous (OPC UA Part 4 §5.7.3.2). Any other token has to
+ * conform to the UserTokenPolicy that it names (§7.40.3 and §7.41).
  *
- * @see OPC UA Part 4 §5.6.3 ActivateSession
+ * Throws an {@link AuthenticationError} with `StatusCode.BadIdentityTokenInvalid` if it does not.
  */
 export function validateAnonymousToken(token: ExtensionObject | null | undefined): void {
-  if (token == null) {
-    throw new AuthenticationError('No identity token supplied')
+  if (token?.data == null) {
+    return
   }
   if (!(token.data instanceof AnonymousIdentityToken)) {
     throw new AuthenticationError(
-      `Expected AnonymousIdentityToken, got ${token.data?.constructor.name ?? 'null'}`,
+      `Expected AnonymousIdentityToken, got ${token.data.constructor.name}`,
     )
+  }
+  if (token.data.policyId !== ANONYMOUS_POLICY_ID) {
+    throw new AuthenticationError('The identity token names an unknown UserTokenPolicy')
   }
 }

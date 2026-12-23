@@ -1,22 +1,10 @@
 import {
   NodeId,
   ISecureChannel,
-  TcpConnectionHandler,
   SecureChannelFacade,
-  SecureChannelContext,
-  SecureChannelMessageEncoder,
-  SecureChannelTypeDecoder,
-  SecureChannelMessageDecoder,
-  SecureChannelTypeEncoder,
   initLoggerProvider,
-  TcpMessageInjector,
-  TcpMessageDecoupler,
   getLogger,
   WebSocketFascade,
-  WebSocketReadableStream,
-  WebSocketWritableStream,
-  SecureChannelChunkReader,
-  SecureChannelChunkWriter,
   CallMethodRequest,
   Variant,
   BrowseDescription,
@@ -29,14 +17,26 @@ import {
   type ServerStatusDataType,
   type EndpointDescription,
   type ICertificateStore,
+  ChannelSecurity,
   createDefaultCertificateStore,
   type ExtensionObject,
   StatusCode,
 } from 'opcjs-base'
 
+import { ConnectionAttempts } from './connectionAttempts.js'
+import { HelloRejectedError } from './helloRejectedError.js'
+import { SharedOperation } from './sharedOperation.js'
+import { openTransportConnection, type TransportConnection } from './transportConnection.js'
+import { waitAtMost } from './waitAtMost.js'
 import { SessionHandler } from './sessions/sessionHandler.js'
 import { Session } from './sessions/session.js'
 import { SessionInvalidError } from './sessions/sessionInvalidError.js'
+import {
+  createChannelSecurity,
+  isSecurityRequired,
+  isUnsecured,
+  selectSecuredEndpoint,
+} from './endpointSecurity.js'
 import { SECURITY_POLICY_NONE_URI } from './securityConfiguration.js'
 import { AttributeService } from './services/attributeService.js'
 import { ReadValueResult } from './readValueResult.js'
@@ -72,6 +72,8 @@ const HAS_PROPERTY_REF_TYPE_ID = NodeId.newNumeric(0, 46)
  * A server that sends MinDateTime for EstimatedReturnTime does not expect to restart.
  */
 const OPC_UA_MIN_DATE_TIME_MS = -11_644_473_600_000
+/** How long closing a connection may wait for the server, in milliseconds. */
+const CLOSE_TIMEOUT_MS = 5_000
 
 /**
  * A spec-conformant server may reject any in-flight service request with a
@@ -110,8 +112,31 @@ export class Client {
   // Resolved once on first connect() ("checked on startup") and reused across reconnects;
   // see resolveCertificateStore().
   private certificateStore?: ICertificateStore
+  /** Endpoint passed to connect(); reused when the channel is opened again. */
+  private selectedEndpoint?: EndpointDescription
+  /** Result of the last getEndpoints() call, compared with the endpoints of the session. */
+  private discoveredEndpoints?: EndpointDescription[]
   /** Set to true while a shutdown-triggered reconnect is pending to avoid duplicate attempts. */
   private shutdownReconnectPending = false
+  private shutdownReconnectTimer?: ReturnType<typeof setTimeout>
+  /**
+   * Attempts to connect since the last connect(). Stopped by disconnect(), so that a reconnect still
+   * under way does not open a new session, and when the server keeps rejecting the connection.
+   */
+  private connectionAttempts = new ConnectionAttempts()
+  /** Several reconnects at a time would take the Session away from each other's channel. */
+  private readonly sharedReconnect = new SharedOperation()
+  /** Several new Sessions at a time would stay open on the server, except for the last one. */
+  private readonly sharedSessionRefresh = new SharedOperation()
+  /** The connect() call under way. Requests wait for it instead of opening their own connection. */
+  private connecting?: Promise<void>
+  /**
+   * Creation or activation of a Session under way. If the attempts are stopped, it ends within a
+   * limited time and closes what is not needed any more.
+   */
+  private establishingSession?: Promise<void>
+  /** Closing of all connections so far. */
+  private closing?: Promise<void>
   /** Set to true while a publish-loop-error reconnect is pending to avoid duplicate attempts. */
   private publishLoopReconnectPending = false
   /** Most recently read NamespaceArray from the server (Session Client Renew NodeIds). */
@@ -262,37 +287,86 @@ export class Client {
    * drops), this method attempts to reconnect the channel and reactivate the
    * existing session first — falling back to a brand-new session only when
    * reactivation fails — before retrying the operation once.
+   *
+   * While `connect()` is under way, `fn` is only executed after it; if it fails, so does this method.
    */
   private async withSessionRefresh<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.connecting) await this.connecting
+    const attempts = this.connectionAttempts
+    attempts.throwIfStopped()
+    const session = this.session
     try {
       return await fn()
     } catch (err) {
-      if (err instanceof SessionInvalidError) {
-        this.logger.info(`Session invalid (${err.statusCode.toString(16)}), refreshing session...`)
-        this.session = await this.sessionHandler!.createNewSession(this.identity)
-        this.initServices()
-        this.logger.info('Session refreshed, retrying operation.')
-
-        // Retry once with the new session.  If it fails again the error propagates.
-        return await fn()
+      if (attempts.stopReason) {
+        // The application disconnected, or the client gave up, while the request was under way.
+        throw attempts.stopReason instanceof HelloRejectedError ? attempts.stopReason : err
       }
 
-      // Possibly a channel drop: attempt reconnect + ActivateSession on existing session
-      // before giving up and creating a brand-new session (OPC UA Part 4 Session Auto Reconnect).
-      this.logger.info('Service call failed, attempting channel reconnect and session reactivation...')
-      try {
-        await this.reconnectAndReactivate()
-        this.initServices()
-        this.logger.info('Reconnected successfully, retrying operation.')
-      } catch (reconnectErr) {
-        // Reconnect itself failed; surface the original error so the caller
-        // gets a meaningful diagnostic (the reconnect error is logged separately).
-        this.logger.warn('Channel reconnect failed:', reconnectErr)
-        throw err
+      // Another request may have noticed the same problem and solved it in the meantime. Replacing
+      // the Session once more would leave the current one open on the server.
+      const isRecovered = this.session !== undefined && this.session !== session
+      if (!isRecovered) {
+        await this.recoverFrom(err)
       }
 
-      // Retry once after a successful reconnect.  If it fails again the error propagates.
+      // Retry once.  If it fails again the error propagates.
+      this.logger.info('Retrying operation.')
       return await fn()
+    }
+  }
+
+  /** Establishes a usable Session after a request failed with `error`. */
+  private async recoverFrom(error: unknown): Promise<void> {
+    // Without a session handler, the channel is gone as well.
+    if (error instanceof SessionInvalidError && this.sessionHandler) {
+      this.logger.info(`Session invalid (${error.statusCode.toString(16)}), refreshing session...`)
+      const { sessionHandler, connectionAttempts } = this
+      await this.sharedSessionRefresh.run(() =>
+        this.trackSession(this.refreshSession(sessionHandler, connectionAttempts)),
+      )
+      return
+    }
+
+    // Possibly a channel drop: attempt reconnect + ActivateSession on existing session
+    // before giving up and creating a brand-new session (OPC UA Part 4 Session Auto Reconnect).
+    this.logger.info('Service call failed, attempting channel reconnect and session reactivation...')
+    try {
+      await this.reconnectAndReactivate()
+      this.initServices()
+      this.logger.info('Reconnected successfully.')
+    } catch (reconnectError) {
+      this.logger.warn('Channel reconnect failed:', reconnectError)
+      // The original error is more meaningful to the caller, unless the client gave up for good.
+      throw reconnectError instanceof HelloRejectedError ? reconnectError : error
+    }
+  }
+
+  /**
+   * Replaces a Session that the server no longer knows, on the same channel. If the attempts are
+   * stopped in the meantime, `closeConnection()` closes the new Session as well.
+   */
+  private async refreshSession(
+    sessionHandler: SessionHandler,
+    attempts: ConnectionAttempts,
+  ): Promise<void> {
+    const session = await attempts.waitFor(
+      sessionHandler.createNewSession(this.identity),
+      CLOSE_TIMEOUT_MS,
+    )
+    attempts.throwIfStopped()
+    this.session = session
+    this.initServices()
+    this.logger.info('Session refreshed.')
+  }
+
+  /** Remembers the creation or activation of a Session until it has ended. */
+  private async trackSession(operation: Promise<void>): Promise<void> {
+    this.establishingSession = operation
+    try {
+      await operation
+    } finally {
+      if (this.establishingSession === operation) this.establishingSession = undefined
     }
   }
 
@@ -307,6 +381,7 @@ export class Client {
    * `SHUTDOWN_RECONNECT_DELAY_MS` to let the server finish its shutdown sequence.
    */
   private startKeepAlive(): void {
+    this.stopKeepAlive()
     this.keepAliveTimer = setInterval(() => {
       if (this.subscriptionHandler?.hasActiveSubscription()) {
         // The subscription publish loop is already keeping the session alive.
@@ -340,6 +415,14 @@ export class Client {
     this.keepAliveTimer = undefined
   }
 
+  /** Cancels everything the client does on its own while it is connected. */
+  private stopTimers(): void {
+    clearTimeout(this.shutdownReconnectTimer)
+    this.shutdownReconnectPending = false
+    this.publishLoopReconnectPending = false
+    this.stopKeepAlive()
+  }
+
   /**
    * Called when a server-shutdown announcement is detected — either via the keep-alive read
    * returning `ServerStateEnum.Shutdown` or via a subscription `StatusChangeNotification`
@@ -363,7 +446,12 @@ export class Client {
     this.stopKeepAlive()
     this.logger.warn('Server shutdown detected; reading EstimatedReturnTime...')
     this.onServerShutdown?.()
+    const attempts = this.connectionAttempts
     void this.computeReconnectDelayMs().then((delayMs) => {
+      if (attempts.stopReason) {
+        // disconnect() or connect() was called in the meantime.
+        return
+      }
       if (delayMs === null) {
         this.logger.warn(
           'Server indicated it will not restart (MinDateTime). Firing onPermanentShutdown.',
@@ -373,7 +461,7 @@ export class Client {
         return
       }
       this.logger.warn(`Scheduling reconnect in ${delayMs} ms...`)
-      setTimeout(() => {
+      this.shutdownReconnectTimer = setTimeout(() => {
         void this.reconnectAndReactivate()
           .then(() => {
             this.initServices()
@@ -478,15 +566,26 @@ export class Client {
    * @example
    * ```ts
    * const endpoints = await client.getEndpoints()
-   * const chosen = endpoints.find(e => e.securityPolicyUri?.endsWith('#None'))
+   * const chosen = endpoints.find(e =>
+   *   e.securityPolicyUri === SECURITY_POLICY_BASIC256SHA256_URI &&
+   *   e.securityMode === MessageSecurityModeEnum.SignAndEncrypt)
    * await client.connect(chosen)
    * ```
    */
   async getEndpoints(): Promise<EndpointDescription[]> {
-    const { ws, sc } = await this.openTransportAndChannel()
+    // Independent of the connection of this client, so that it also works after disconnect() and
+    // after the client gave up connecting.
+    return this.discoverEndpoints(new ConnectionAttempts())
+  }
+
+  private async discoverEndpoints(attempts: ConnectionAttempts): Promise<EndpointDescription[]> {
+    const { ws, sc } = await this.openTransportAndChannel(attempts)
     try {
       const discoveryService = new DiscoveryService(sc)
-      return await discoveryService.getEndpoints(this.endpointUrl)
+      this.discoveredEndpoints = await attempts.waitFor(
+        discoveryService.getEndpoints(this.endpointUrl),
+      )
+      return this.discoveredEndpoints
     } finally {
       sc.close()
       ws.close()
@@ -500,29 +599,124 @@ export class Client {
    *   `getEndpoints()` or a configuration file). When provided, its `endpointUrl` is
    *   used to open the SecureChannel, bypassing an internal `GetEndpoints` round-trip
    *   (Discovery Client Configure Endpoint conformance unit — OPC UA Part 4, §5.4.3).
-   *   When omitted, the `endpointUrl` passed to the `Client` constructor is used, as before.
+   *   The channel is secured with the SecurityPolicy and MessageSecurityMode of the endpoint.
+   *   When omitted, the `endpointUrl` passed to the `Client` constructor is used without
+   *   security, unless the `SecurityConfiguration` demands security (see
+   *   `allowSecurityPolicyNone` and `messageSecurityMode`).
    */
   async connect(endpoint?: EndpointDescription): Promise<void> {
+    const connecting = this.openConnection(endpoint)
+    this.connecting = connecting
+    try {
+      await connecting
+    } finally {
+      if (this.connecting === connecting) this.connecting = undefined
+    }
+  }
+
+  private async openConnection(endpoint?: EndpointDescription): Promise<void> {
+    // Also ends a reconnect that is still under way, since it would replace the new Session.
+    const previousConnectionClosed = this.closeConnection(new Error('connect() was called again.'))
+    const attempts = new ConnectionAttempts()
+    this.connectionAttempts = attempts
+    this.selectedEndpoint = endpoint
+    if (endpoint && !this.discoveredEndpoints?.includes(endpoint)) {
+      // The endpoint was obtained elsewhere, so the known list may belong to another server.
+      this.discoveredEndpoints = undefined
+    }
     if (endpoint?.endpointUrl) {
       this.endpointUrl = endpoint.endpointUrl
     }
 
-    const { ws, sc } = await this.openTransportAndChannel()
-
-    this.secureChannel = sc
-    this.secureChannelFacade = sc
-    this.ws = ws
-
-    const certificateStore = await this.resolveCertificateStore()
-
-    this.logger.debug('Creating session...')
-    this.sessionHandler = new SessionHandler(sc, this.configuration, certificateStore)
-    this.session = await this.sessionHandler.createNewSession(this.identity)
-    this.logger.debug('Session created.')
+    await previousConnectionClosed
+    await this.establishSession(attempts, await this.openSessionChannel(attempts))
+    attempts.throwIfStopped()
 
     this.logger.debug('Initializing services...')
     this.initServices()
     this.startKeepAlive()
+  }
+
+  /**
+   * Obtains a Session on a new channel and makes both the current ones. If that fails, or if
+   * `attempts` were stopped in the meantime, it closes both and changes nothing.
+   *
+   * @param previous - Session to activate again. A new one is only created if that is not possible.
+   */
+  private establishSession(
+    attempts: ConnectionAttempts,
+    { ws, sc }: TransportConnection,
+    previous?: Session,
+  ): Promise<void> {
+    return this.trackSession(
+      (async () => {
+        try {
+          const sessionHandler = new SessionHandler(
+            sc,
+            this.configuration,
+            await this.resolveCertificateStore(),
+            this.discoveredEndpoints,
+          )
+          attempts.throwIfStopped()
+          const session = await this.obtainSession(attempts, sessionHandler, previous)
+          this.sessionHandler = sessionHandler
+          this.session = session
+          this.secureChannel = sc
+          this.secureChannelFacade = sc
+          this.ws = ws
+        } catch (error) {
+          // Do not keep a channel to a server whose identity could not be verified.
+          sc.close()
+          ws.close()
+          throw error
+        }
+      })(),
+    )
+  }
+
+  /** Obtains a Session, or closes it if the attempts were stopped in the meantime. */
+  private async obtainSession(
+    attempts: ConnectionAttempts,
+    sessionHandler: SessionHandler,
+    previous?: Session,
+  ): Promise<Session> {
+    try {
+      const session = await attempts.waitFor(
+        this.activateOrCreateSession(attempts, sessionHandler, previous),
+        CLOSE_TIMEOUT_MS,
+      )
+      attempts.throwIfStopped()
+      return session
+    } catch (error) {
+      if (attempts.stopReason) await sessionHandler.closeUnusedSession()
+      throw error
+    }
+  }
+
+  private async activateOrCreateSession(
+    attempts: ConnectionAttempts,
+    sessionHandler: SessionHandler,
+    previous?: Session,
+  ): Promise<Session> {
+    if (previous) {
+      const reactivated = await sessionHandler.tryActivateExistingSession(
+        previous.getAuthToken(),
+        previous.getSessionId(),
+        previous.getEndpoint(),
+        this.identity,
+        previous.getServerNonce(),
+      )
+      if (reactivated) {
+        this.logger.info('Existing session successfully reactivated on new channel.')
+        return reactivated
+      }
+      attempts.throwIfStopped()
+      this.logger.info('ActivateSession for existing session failed; creating a fresh session...')
+    }
+
+    const session = await sessionHandler.createNewSession(this.identity)
+    this.logger.debug('Session created.')
+    return session
   }
 
   /**
@@ -564,66 +758,68 @@ export class Client {
     })
   }
 
+  /** Opens a channel with the security demanded by the selected endpoint and the configuration. */
+  private async openSessionChannel(attempts: ConnectionAttempts): Promise<TransportConnection> {
+    const security = await this.resolveChannelSecurity(attempts)
+    const channel = await this.openTransportAndChannel(attempts, security)
+    try {
+      this.enforceChannelSecurityConfig(channel.sc)
+    } catch (error) {
+      channel.sc.close()
+      channel.ws.close()
+      throw error
+    }
+    return channel
+  }
+
+  /** Determines policy, mode and certificates, discovering a suitable endpoint if necessary. */
+  private async resolveChannelSecurity(attempts: ConnectionAttempts): Promise<ChannelSecurity> {
+    const securityConfiguration = this.configuration.securityConfiguration
+    let endpoint = this.selectedEndpoint
+    if (!endpoint && isSecurityRequired(securityConfiguration)) {
+      endpoint = selectSecuredEndpoint(
+        await this.discoverEndpoints(attempts),
+        this.endpointUrl,
+        securityConfiguration?.messageSecurityMode,
+      )
+    }
+    if (!endpoint || isUnsecured(endpoint)) {
+      return ChannelSecurity.none
+    }
+    return createChannelSecurity(
+      endpoint,
+      this.endpointUrl,
+      securityConfiguration,
+      await this.resolveCertificateStore(),
+    )
+  }
+
   /**
    * Builds the full WebSocket → TCP → SecureChannel pipeline and returns the
    * two objects needed to drive it: the raw WebSocket facade (for teardown)
    * and the SecureChannelFacade (for service requests/session management).
    *
-   * Extracted from `connect()` so it can be reused by `reconnectAndReactivate()`.
+   * @param attempts - Limits the attempts if the server rejects the Hello message.
+   * @param security - Security of the channel. Default: none, which is what discovery uses.
    */
-  private async openTransportAndChannel(): Promise<{ ws: WebSocketFascade; sc: SecureChannelFacade }> {
-    const wsOptions = { endpoint: this.endpointUrl }
-    const ws = new WebSocketFascade(wsOptions);
-    const webSocketReadableStream = new WebSocketReadableStream(ws, 1000);
-    const webSocketWritableStream = new WebSocketWritableStream(ws);
-
-    const scContext = new SecureChannelContext(this.endpointUrl);
-    const tcpMessageInjector = new TcpMessageInjector();
-    const tcpConnectionHandler = new TcpConnectionHandler(tcpMessageInjector, scContext);
-    const tcpMessageDecoupler = new TcpMessageDecoupler(tcpConnectionHandler.onTcpMessage.bind(tcpConnectionHandler));
-    const scMessageEncoder = new SecureChannelMessageEncoder(scContext);
-    const scTypeDecoder = new SecureChannelTypeDecoder(
-      this.configuration.decoder,
-    );
-    const scMessageDecoder = new SecureChannelMessageDecoder(scContext);
-    const scTypeEncoder = new SecureChannelTypeEncoder(
-      this.configuration.encoder,
-    );
-    const scChunkWriter = new SecureChannelChunkWriter(scContext);
-    const scChunkReader = new SecureChannelChunkReader(scContext);
-
-    webSocketReadableStream.pipeTo(tcpMessageDecoupler.writable);
-    tcpMessageDecoupler.readable.pipeTo(scMessageDecoder.writable);
-    scMessageDecoder.readable.pipeTo(scChunkReader.writable);
-    scChunkReader.readable.pipeTo(scTypeDecoder.writable);
-
-    scTypeEncoder.readable.pipeTo(scChunkWriter.writable);
-    scChunkWriter.readable.pipeTo(scMessageEncoder.writable);
-    scMessageEncoder.readable.pipeTo(tcpMessageInjector.writable);
-    tcpMessageInjector.readable.pipeTo(webSocketWritableStream);
-
-    const sc = new SecureChannelFacade(scContext, scTypeDecoder, scTypeEncoder);
-
-    let connected = false;
-    while (!connected) {
-      this.logger.debug(`Connecting to OPC UA server at ${this.endpointUrl}...`);
-      await ws.connect();
-      this.logger.debug("WebSocket connection established, now establishing TCP connection...");
-      connected = await tcpConnectionHandler.connect(this.endpointUrl);
-
-      if (!connected) {
-        this.logger.info("Connection failed, retrying in 2 seconds...");
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
-    }
-    this.logger.info("Connected to OPC UA server.");
+  private async openTransportAndChannel(
+    attempts: ConnectionAttempts,
+    security = ChannelSecurity.none,
+  ): Promise<TransportConnection> {
+    const { ws, sc } = await attempts.run(() =>
+      openTransportConnection(this.endpointUrl, this.configuration, security, attempts),
+    )
 
     this.logger.debug("Opening secure channel...");
-    await sc.openSecureChannel();
+    try {
+      await attempts.waitFor(sc.openSecureChannel());
+      attempts.throwIfStopped();
+    } catch (error) {
+      sc.close();
+      ws.close();
+      throw error;
+    }
     this.logger.debug("Secure channel established.");
-
-    // Enforce any channel-level security requirements before proceeding.
-    this.enforceChannelSecurityConfig(sc);
 
     return { ws, sc };
   }
@@ -645,8 +841,7 @@ export class Client {
 
     if (config.allowSecurityPolicyNone === false && negotiatedPolicy === SECURITY_POLICY_NONE_URI) {
       throw new Error(
-        'Connection refused: SecurityPolicy None is disabled by the client security configuration. ' +
-        'Only SecurityPolicy None is currently supported by this client implementation.',
+        'Connection refused: SecurityPolicy None is disabled by the client security configuration.',
       )
     }
 
@@ -668,41 +863,48 @@ export class Client {
    * out, the client SHOULD reuse the existing session by calling ActivateSession
    * on the new channel.  Only if that fails should the client create a new session.
    */
-  private async reconnectAndReactivate(): Promise<void> {
-    this.logger.info('Tearing down dead channel before reconnect...')
+  private reconnectAndReactivate(): Promise<void> {
+    const attempts = this.connectionAttempts
+    return this.sharedReconnect.run(async () => {
+      try {
+        await this.reconnect(attempts)
+      } catch (error) {
+        // After the client gave up, there is nothing left to do until connect() is called.
+        if (attempts.stopReason && attempts === this.connectionAttempts) this.stopTimers()
+        throw error
+      }
+    })
+  }
 
-    // Close the old channel and WebSocket (best effort — they may already be dead).
-    try { this.secureChannelFacade?.close() } catch { /* already dead */ }
-    try { this.ws?.close() } catch { /* already dead */ }
+  private async reconnect(attempts: ConnectionAttempts): Promise<void> {
+    attempts.throwIfStopped()
+    // The Session that is being created on the old channel is the one to activate on the new one.
+    await waitAtMost(CLOSE_TIMEOUT_MS, this.establishingSession)
+    attempts.throwIfStopped()
+
+    this.logger.info('Tearing down dead channel before reconnect...')
+    const previous = this.session
+    this.detachChannel()()
+    this.sharedSessionRefresh.abandon()
+
+    await this.establishSession(attempts, await this.openSessionChannel(attempts), previous)
+  }
+
+  /**
+   * Makes the client forget its channel.
+   *
+   * @returns Closes the channel and the WebSocket, which may already be dead.
+   */
+  private detachChannel(): () => void {
+    const { secureChannelFacade, ws } = this
+    this.sessionHandler = undefined
     this.secureChannelFacade = undefined
     this.secureChannel = undefined
     this.ws = undefined
-
-    const { ws, sc } = await this.openTransportAndChannel()
-    this.secureChannel = sc
-    this.secureChannelFacade = sc
-    this.ws = ws
-    this.sessionHandler = new SessionHandler(sc, this.configuration, await this.resolveCertificateStore())
-
-    // Attempt to reactivate the existing session on the new channel.
-    if (this.session) {
-      const reactivated = await this.sessionHandler.tryActivateExistingSession(
-        this.session.getAuthToken(),
-        this.session.getSessionId(),
-        this.session.getEndpoint(),
-        this.identity,
-      )
-      if (reactivated !== null) {
-        this.session = reactivated
-        this.logger.info('Existing session successfully reactivated on new channel.')
-        return
-      }
-      this.logger.info('ActivateSession for existing session failed; creating a fresh session...')
+    return () => {
+      try { secureChannelFacade?.close() } catch { /* already dead */ }
+      try { ws?.close() } catch { /* already dead */ }
     }
-
-    // Fall back: full CreateSession + ActivateSession.
-    this.session = await this.sessionHandler.createNewSession(this.identity)
-    this.logger.info('Fresh session established on new channel.')
   }
 
   /**
@@ -715,33 +917,53 @@ export class Client {
    *
    * CloseSession errors are swallowed so transport teardown always completes even
    * when the session has already expired on the server side.
+   *
+   * A connect or reconnect that is still under way fails, and closes what it has opened so far.
    */
   async disconnect(): Promise<void> {
     this.logger.info('Disconnecting from OPC UA server...')
-    this.stopKeepAlive()
+    await this.closeConnection(new Error('The client was disconnected.'))
+    this.logger.info('Disconnected.')
+  }
+
+  /**
+   * Ends everything that is under way, closes the Session and its channel. The client has no
+   * connection any more as soon as this method is called; the returned promise is only needed to
+   * wait until the server knows it. That includes connections whose closing began earlier.
+   *
+   * @param reason - Error for the operations that are ended.
+   */
+  private closeConnection(reason: Error): Promise<void> {
+    const closing = Promise.all([this.closing, this.closeCurrentConnection(reason)]).then(() => undefined)
+    this.closing = closing
+    return closing
+  }
+
+  private async closeCurrentConnection(reason: Error): Promise<void> {
+    this.connectionAttempts.stop(reason)
+    this.connecting = undefined
+    this.sharedReconnect.abandon()
+    this.sharedSessionRefresh.abandon()
+    this.stopTimers()
     // Detach reconnect callbacks before tearing down the channel below: closing it
     // rejects any in-flight Publish request, which would otherwise trigger an
     // unwanted auto-reconnect right after an intentional disconnect.
     this.subscriptionHandler?.stop()
 
-    if (this.session && this.sessionHandler) {
-      try {
-        await this.sessionHandler.closeSession(true)
-      } catch (err) {
+    const { session, sessionHandler, establishingSession } = this
+    this.session = undefined
+    const closeChannel = this.detachChannel()
+
+    // It may be creating a new Session with the same handler, which then is the one to close.
+    await establishingSession?.catch(() => undefined)
+    if (session && sessionHandler) {
+      const sessionClosed = sessionHandler.closeSession(true).catch((err: unknown) => {
         // Session may already be gone on the server; log and continue teardown.
         this.logger.warn('CloseSession failed (continuing teardown):', err)
-      }
-      this.session = undefined
+      })
+      await waitAtMost(CLOSE_TIMEOUT_MS, sessionClosed)
     }
-
-    this.secureChannelFacade?.close()
-    this.secureChannelFacade = undefined
-    this.secureChannel = undefined
-
-    this.ws?.close()
-    this.ws = undefined
-
-    this.logger.info('Disconnected.')
+    closeChannel()
   }
 
   /**

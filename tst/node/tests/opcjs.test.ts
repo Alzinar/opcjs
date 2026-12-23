@@ -7,16 +7,24 @@
  * before Vitest executes any test in this suite.
  */
 
-import { describe, it } from 'vitest';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { describe, expect, it } from 'vitest';
+import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
+import { verifyUntrustedClientRejected } from './clientTrust.js';
+import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
+import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { downgradeWssToWs, sendControlCommandHttp, setServerStateHttp, type ServerState } from './platform.js';
 import { Client } from 'opcjs-client';
-import { TimestampsToReturnEnum } from 'opcjs-base';
+import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 
 // opcjs-server only exposes an unencrypted ws:// listener.
 downgradeWssToWs();
 
 const endpointUrl = 'wss://localhost:62547/RefServer';
+/** The second server of the same process, which only accepts trusted clients. */
+const strictEndpointUrl = 'wss://localhost:62550/RefServer';
+/** Another endpoint of the first server, which rejects connections on demand. */
+const busyEndpointUrl = 'wss://localhost:62553/RefServer';
 // Test-only, localhost-only HTTP control endpoint (see startControlServer in
 // ref/opcjs/RefServer/index.ts), used only by the "detect shutdown" suite below.
 const controlUrl = 'http://127.0.0.1:62548/server-state';
@@ -40,6 +48,40 @@ describe('drop connections', () => {
     it('drops open connections of the opcjs RefServer', async () => {
         await verifyDropConnections(endpointUrl, control);
     });
+});
+
+describe.each(securedModes)('Basic256Sha256 with %s', (_name, mode) => {
+    it('reads a value', async () => {
+        await verifySecuredRead(endpointUrl, mode);
+    });
+
+    it('writes and reads a value that spans several chunks', async () => {
+        await verifySecuredChunks(endpointUrl, mode);
+    }, 20_000);
+
+    it('keeps working when the security token is renewed', async () => {
+        await verifyTokenRenewal(endpointUrl, mode);
+    }, 40_000);
+
+    it('reconnects after the connection was dropped', async () => {
+        await verifySecuredReconnect(endpointUrl, mode, control);
+    }, 20_000);
+});
+
+describe('Basic256Sha256', () => {
+    it('is selected when the client does not allow SecurityPolicy None', async () => {
+        await verifyAutomaticEndpointSelection(endpointUrl);
+    });
+
+    it('is not used with a server that the client does not trust', async () => {
+        await verifyUntrustedServerRejected(endpointUrl, control);
+    });
+});
+
+describe.each(securedModes)('client certificate with %s', (_name, mode) => {
+    it('is rejected until the server trusts it', async () => {
+        await verifyUntrustedClientRejected(strictEndpointUrl, mode, control);
+    }, 20_000);
 });
 
 describe('getEndpoints', () => {
@@ -72,6 +114,47 @@ describe('session', () => {
     it('serves multiple independent sessions', async () => {
         await verifyIndependentSessions(endpointUrl);
     });
+
+    it('uses authentication tokens that cannot be guessed', async () => {
+        await verifySecretAuthenticationTokens(endpointUrl);
+    });
+
+    it('keeps a single session when calls overlap connect()', async () => {
+        await verifySingleSessionOfOverlappingCalls(endpointUrl, control);
+    });
+
+    it('is closed by a client that reconnected in the meantime', async () => {
+        await verifySessionClosedAfterReconnect(endpointUrl, control);
+    }, 20_000);
+
+    it('is closed when the login is rejected', async () => {
+        // The client notices on its own that the server does not support user names.
+        await verifySessionClosedAfterRejectedLogin(endpointUrl, control, {
+            message: expect.stringContaining('not supported by server'),
+        });
+    });
+
+    it('can be closed before its activation, but only from its own channel', async () => {
+        await verifyCloseUnactivatedSession(endpointUrl, control, StatusCode.BadSecureChannelIdInvalid);
+    });
+
+    it('is not activated with an invalid user identity token', async () => {
+        await verifyInvalidUserTokens(endpointUrl);
+    });
+});
+
+describe('rejected Hello message', () => {
+    it('makes the client give up after 10 attempts', async () => {
+        await verifyClientGivesUp(busyEndpointUrl, control);
+    }, GIVE_UP_TIMEOUT_MS);
+
+    it('makes the client give up reconnecting after 10 attempts', async () => {
+        await verifyClientGivesUpReconnecting(busyEndpointUrl, control);
+    }, GIVE_UP_TIMEOUT_MS);
+
+    it('does not prevent a reconnect once the server accepts connections again', async () => {
+        await verifyReconnectAfterRejections(busyEndpointUrl, control);
+    }, 20_000);
 });
 
 describe('attribute read', () => {

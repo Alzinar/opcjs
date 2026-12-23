@@ -1,11 +1,11 @@
 import {
-  Certificate,
+  areBytesEqual,
   ChannelSecurityToken,
   DiagnosticInfo,
   ExtensionObject,
   getLogger,
+  MessageSecurityModeEnum,
   MsgAsymmetric,
-  MsgSecurityHeaderAsymmetric,
   MsgSecurityHeaderSymmetric,
   MsgSequenceHeader,
   MsgSymmetric,
@@ -21,13 +21,21 @@ import {
   SecureChannelTypeDecoder,
   SecureChannelTypeEncoder,
   SecurityTokenRequestTypeEnum,
+  ServiceFault,
   StatusCode,
   MsgTypeOpenChunk,
 } from 'opcjs-base'
-import type { IOpcType } from 'opcjs-base'
+import type { ChannelSecurity, IOpcType } from 'opcjs-base'
 
 /** Callback type for handling incoming service requests after a session is established. */
-export type ServerServiceHandler = (request: IOpcType, channelId: number) => Promise<IOpcType>
+export type ServerServiceHandler = (
+  request: IOpcType,
+  channelId: number,
+  security: ChannelSecurity,
+) => Promise<IOpcType>
+
+/** Longest and default lifetime of a security token in milliseconds. */
+const MAX_TOKEN_LIFETIME_MS = 3_600_000
 
 /** Incremented per server instance to generate unique channel IDs. */
 let nextChannelId = 1
@@ -49,6 +57,8 @@ export class SecureChannelServer {
   private readonly logger = getLogger('secureChannel.SecureChannelServer')
   private readonly writer: WritableStreamDefaultWriter<ScMsgBase>
   private readonly reader: ReadableStreamDefaultReader<ScMsgBase>
+  /** Client nonce of the current token; a renewal must not repeat it. */
+  private lastClientNonce?: Uint8Array
 
   /** Process incoming decoded message frames until the stream closes. */
   private async processRequests(): Promise<void> {
@@ -72,63 +82,109 @@ export class SecureChannelServer {
       }
     } catch (err) {
       this.logger.error('Request processing loop terminated:', err)
+      this.context.onReceiveError?.(err)
+      // Closes the connection, as nobody would answer further requests.
+      await this.reader.cancel(err).catch(() => undefined)
     }
   }
 
+  /**
+   * Issues or renews the security token (OPC UA Part 4 §5.6.2). The message decoder has already
+   * verified the security of the request.
+   */
   private async handleOpenSecureChannel(msg: ScMsgBase): Promise<void> {
-    const request = msg.body as OpenSecureChannelRequest
+    const request = msg.body
+    if (!(request instanceof OpenSecureChannelRequest)) {
+      throw new Error('Expected an OpenSecureChannelRequest')
+    }
     this.logger.debug(`OpenSecureChannel request received (type=${request.requestType})`)
 
-    if (request.requestType === SecurityTokenRequestTypeEnum.Issue) {
-      this.context.channelId = nextChannelId++
-      this.context.tokenId = nextTokenId++
-    } else {
-      // Renew: keep channelId, issue new tokenId.
-      this.context.tokenId = nextTokenId++
+    const error = this.checkOpenRequest(request)
+    if (error !== undefined) {
+      const fault = new ServiceFault()
+      fault.responseHeader = makeResponseHeader(request, error)
+      await this.sendOpenResponse(msg, fault)
+      return
     }
 
-    const requestedLifetime = request.requestedLifetime ?? 3_600_000
-    const revisedLifetime = Math.min(requestedLifetime, 3_600_000)
+    const isIssue = request.requestType === SecurityTokenRequestTypeEnum.Issue
+    if (isIssue) {
+      this.context.channelId = nextChannelId++
+      this.context.security = this.context.security.withMode(request.securityMode)
+    }
+    const { policy, mode } = this.context.security
+    const clientNonce = request.clientNonce ?? new Uint8Array(0)
+    const serverNonce = policy.createNonce()
+    this.lastClientNonce = clientNonce
 
     const securityToken = new ChannelSecurityToken()
     securityToken.channelId = this.context.channelId
-    securityToken.tokenId = this.context.tokenId
+    securityToken.tokenId = nextTokenId++
     securityToken.createdAt = new Date()
-    securityToken.revisedLifetime = revisedLifetime
+    // The specification requires a lifetime greater than 0.
+    securityToken.revisedLifetime = Math.min(
+      request.requestedLifetime || MAX_TOKEN_LIFETIME_MS,
+      MAX_TOKEN_LIFETIME_MS,
+    )
 
-    const responseHeader = new ResponseHeader()
-    responseHeader.timestamp = new Date()
-    responseHeader.requestHandle = request.requestHeader?.requestHandle ?? 0
-    responseHeader.serviceResult = StatusCode.Good
-    responseHeader.serviceDiagnostics = new DiagnosticInfo()
-    responseHeader.stringTable = []
-    responseHeader.additionalHeader = ExtensionObject.newEmpty()
+    // Added before the response is sent, as the client may use the token right away.
+    this.context.tokens.add({
+      tokenId: securityToken.tokenId,
+      security: await policy.createSymmetricSecurity(mode, serverNonce, clientNonce),
+      lifetimeMs: securityToken.revisedLifetime,
+    })
 
     const response = new OpenSecureChannelResponse()
-    response.responseHeader = responseHeader
+    response.responseHeader = makeResponseHeader(request, StatusCode.Good)
     response.serverProtocolVersion = 0
     response.securityToken = securityToken
-    response.serverNonce = null
-
-    const responseMsg = new MsgAsymmetric(
-      new ScMsgHeader(MsgTypeOpenFinal, 0, this.context.channelId),
-      new MsgSecurityHeaderAsymmetric('http://opcfoundation.org/UA/SecurityPolicy#None'),
-      new MsgSequenceHeader(this.context.nextSequenceNumber(), msg.sequenceHeader.requestId),
-      response,
-    )
-
-    await this.writer.write(responseMsg)
-
-    // Switch to symmetric algorithm for subsequent MSG requests/responses.
-    // For SecurityPolicy None both algorithms are identical passthroughs, so
-    // the switch order relative to the write is immaterial.
-    this.context.securityAlgorithm = this.context.securityPolicy.getAlgorithmSymmetric(
-      new Certificate(),
-      new Certificate(),
-    )
+    response.serverNonce = serverNonce.length > 0 ? serverNonce : null
+    await this.sendOpenResponse(msg, response)
 
     this.logger.debug(
-      `OpenSecureChannel response sent (channelId=${this.context.channelId}, tokenId=${this.context.tokenId})`,
+      `OpenSecureChannel response sent (channelId=${securityToken.channelId}, tokenId=${securityToken.tokenId})`,
+    )
+  }
+
+  /**
+   * Checks an OpenSecureChannel request (OPC UA Part 4 §5.6.2.3) and returns the status code of
+   * the error, if any.
+   */
+  private checkOpenRequest(request: OpenSecureChannelRequest): StatusCode | undefined {
+    const { security, channelId } = this.context
+    const isOpen = channelId !== 0
+    if (isOpen !== (request.requestType === SecurityTokenRequestTypeEnum.Renew)) {
+      return StatusCode.BadRequestTypeInvalid
+    }
+
+    const isModeAllowed = isOpen
+      ? request.securityMode === security.mode
+      : security.certificates
+        ? request.securityMode === MessageSecurityModeEnum.Sign ||
+          request.securityMode === MessageSecurityModeEnum.SignAndEncrypt
+        : request.securityMode === MessageSecurityModeEnum.None
+    if (!isModeAllowed) {
+      return StatusCode.BadSecurityModeRejected
+    }
+
+    if (!security.certificates) {
+      return undefined
+    }
+    const nonce = request.clientNonce
+    const isRepeated = !!nonce && !!this.lastClientNonce && areBytesEqual(nonce, this.lastClientNonce)
+    return !security.policy.isNonceValid(nonce) || isRepeated
+      ? StatusCode.BadNonceInvalid
+      : undefined
+  }
+
+  private async sendOpenResponse(request: ScMsgBase, response: IOpcType): Promise<void> {
+    await this.writer.write(
+      new MsgAsymmetric(
+        new ScMsgHeader(MsgTypeOpenFinal, 0, this.context.channelId),
+        await this.context.security.createSecurityHeader(),
+        new MsgSequenceHeader(0, request.sequenceHeader.requestId),
+        response,
+      ),
     )
   }
 
@@ -138,7 +194,11 @@ export class SecureChannelServer {
 
     let response: IOpcType
     try {
-      response = await this.serviceHandler(request, this.context.channelId)
+      response = await this.serviceHandler(
+        request,
+        this.context.channelId,
+        this.context.security,
+      )
     } catch (err) {
       this.logger.error('Service handler threw; closing connection:', err)
       // TODO Phase 3: encode and return ServiceFault response instead of dropping.
@@ -147,8 +207,9 @@ export class SecureChannelServer {
 
     const responseMsg = new MsgSymmetric(
       new ScMsgHeader(MsgTypeFinal, 0, this.context.channelId),
-      new MsgSecurityHeaderSymmetric(this.context.tokenId),
-      new MsgSequenceHeader(this.context.nextSequenceNumber(), requestId),
+      // Token and sequence number are assigned by SecureChannelMessageEncoder.
+      new MsgSecurityHeaderSymmetric(0),
+      new MsgSequenceHeader(0, requestId),
       response,
     )
 
@@ -179,4 +240,18 @@ export class SecureChannelServer {
     this.writer = writerTransform.writable.getWriter() as WritableStreamDefaultWriter<ScMsgBase>
     void this.processRequests()
   }
+}
+
+function makeResponseHeader(
+  request: OpenSecureChannelRequest,
+  serviceResult: StatusCode,
+): ResponseHeader {
+  const responseHeader = new ResponseHeader()
+  responseHeader.timestamp = new Date()
+  responseHeader.requestHandle = request.requestHeader?.requestHandle ?? 0
+  responseHeader.serviceResult = serviceResult
+  responseHeader.serviceDiagnostics = new DiagnosticInfo()
+  responseHeader.stringTable = []
+  responseHeader.additionalHeader = ExtensionObject.newEmpty()
+  return responseHeader
 }

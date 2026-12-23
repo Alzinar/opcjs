@@ -14,7 +14,10 @@ import {
   MsgTypeOpenChunk,
   MsgTypeOpenFinal,
 } from "./messages/msgType";
+import { MessageSecurityModeEnum } from "../schema/enums";
+import { StatusCode } from "../types/statusCode";
 import { SecureChannelContext } from "./secureChannelContext";
+import { SecureChannelError } from "./secureChannelError";
 
 /** Wrap-around threshold matching the outgoing counter in SecureChannelContext. */
 const SEQ_WRAP_THRESHOLD = 0xFFFFFFFF - 1024
@@ -42,7 +45,7 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
    * Validates that `sequenceNumber` is monotonically increasing from the
    * highest seen remote sequence.  Allows UInt32 wrap-around per token.
    *
-   * Over TLS/WSS the transport already provides integrity and replay
+   * Only used without security. Over TLS/WSS the transport already provides integrity and replay
    * protection, so small out-of-order deliveries (caused by multi-threaded
    * server writes) are tolerated with a warning rather than tearing down the
    * channel.  Only truly anomalous conditions (e.g. a very large backward
@@ -89,10 +92,66 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
     return true
   }
 
-  private transform(
+  /**
+   * Verifies the sequence number of a message on a secured channel. It must be exactly one more
+   * than the previous one, otherwise a message was replayed, reordered or suppressed
+   * (OPC 10000-6 §6.7.2.4 and §6.7.7).
+   *
+   * @throws {SecureChannelError} If the number is not the expected one.
+   */
+  private verifySecuredSequenceNumber(sequenceNumber: number): void {
+    const last = this.context.lastRemoteSequenceNumber
+    // `>=` instead of `>`, because some implementations wrap one number too early.
+    const isWrap = last !== undefined && last >= SEQ_WRAP_THRESHOLD && sequenceNumber < SEQ_WRAP_MAX
+    if (last !== undefined && sequenceNumber !== last + 1 && !isWrap) {
+      // The reason is only logged; the peer just learns that the security checks failed.
+      this.logger.error(`BadSequenceNumberInvalid: expected ${last + 1}, got ${sequenceNumber}`)
+      throw new SecureChannelError("Invalid sequence number.", StatusCode.BadSecurityChecksFailed)
+    }
+    this.context.lastRemoteSequenceNumber = sequenceNumber
+  }
+
+  private acceptSequenceNumber(sequenceNumber: number, msgType: string): void {
+    if (this.context.security.mode === MessageSecurityModeEnum.None) {
+      this.validateSequenceNumber(sequenceNumber, msgType)
+    } else {
+      this.verifySecuredSequenceNumber(sequenceNumber)
+    }
+  }
+
+  private verifyChannelId(channelId: number): void {
+    if (channelId !== this.context.channelId) {
+      throw new SecureChannelError(
+        "The message belongs to another SecureChannel.",
+        StatusCode.BadTcpSecureChannelUnknown,
+      )
+    }
+  }
+
+  private async decodeAsymmetric(buffer: BinaryReader, header: MsgHeader): Promise<MsgAsymmetric> {
+    // 0 is used by requests that open a channel, and by some servers in the response.
+    if (header.secureChannelId !== 0 && this.context.channelId !== 0) {
+      this.verifyChannelId(header.secureChannelId)
+    }
+    const securityHeader = MsgSecurityHeaderAsymmetric.decode(buffer)
+    await this.context.acceptSecurityHeader(securityHeader)
+    const security = await this.context.security.getAsymmetricSecurity()
+    return MsgAsymmetric.decode(buffer, header, securityHeader, security)
+  }
+
+  private async decodeSymmetric(buffer: BinaryReader, header: MsgHeader): Promise<MsgSymmetric> {
+    this.verifyChannelId(header.secureChannelId)
+    const securityHeader = MsgSecurityHeaderSymmetric.decode(buffer)
+    const token = this.context.tokens.getForReceiving(securityHeader.tokenId)
+    const msg = await MsgSymmetric.decode(buffer, header, securityHeader, token.security)
+    this.context.tokens.confirmUse(token.tokenId)
+    return msg
+  }
+
+  private async transform(
     data: Uint8Array,
     controller: TransformStreamDefaultController<MsgBase>,
-  ): void {
+  ): Promise<void> {
     const buffer = new BinaryReader(data);
     const header = MsgHeader.decode(buffer);
 
@@ -100,60 +159,33 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
       case MsgTypeOpenFinal:
       case MsgTypeOpenChunk: {
         this.logger.debug("SecureChannel received OpenFinal/OpenChunk message");
-        const secHeader = MsgSecurityHeaderAsymmetric.decode(buffer);
-        const msgAsym = MsgAsymmetric.decode(
-          buffer,
-          header,
-          secHeader,
-          this.context.securityAlgorithm!,
-        );
+        const msg = await this.decodeAsymmetric(buffer, header);
         // Per OPC UA Part 6 §6.7.2.4, a Renew continues the existing sequence
-        // counter — only the initial Issue starts a fresh one.  The very first
-        // OPN (Issue) is already handled because lastRemoteSequenceNumber starts
-        // as undefined, so validateSequenceNumber accepts any starting value.
-        if (!this.validateSequenceNumber(msgAsym.sequenceHeader.sequenceNumber, 'OPN')) return
-        controller.enqueue(msgAsym);
+        // counter — only the initial Issue starts a fresh one, for which
+        // lastRemoteSequenceNumber is still undefined.
+        this.acceptSequenceNumber(msg.sequenceHeader.sequenceNumber, "OPN");
+        controller.enqueue(msg);
         break;
       }
 
-      case MsgTypeAbort: {
-        // MSG+A: decrypt the body so the facade can read StatusCode + Reason.
-        // The decoded body is passed through as raw bytes (not decoded as IOpcType).
-        // Sequence number must still be validated and the counter updated so that
-        // subsequent messages on the same channel are not incorrectly rejected.
-        this.logger.warn("SecureChannel received Abort message");
-        const secHeader = MsgSecurityHeaderSymmetric.decode(buffer);
-        const msgSym = MsgSymmetric.decode(buffer, header, secHeader, this.context.securityAlgorithm!);
-          if (!this.validateSequenceNumber(msgSym.sequenceHeader.sequenceNumber, 'MSG-A')) return
-        controller.enqueue(msgSym);
-        break;
-      }
-
-      case MsgTypeChunk: {
-        this.logger.debug("SecureChannel received Chunk message.");
-        const secHeader = MsgSecurityHeaderSymmetric.decode(buffer);
-        const msgSym = MsgSymmetric.decode(buffer, header, secHeader, this.context.securityAlgorithm!);
-          if (!this.validateSequenceNumber(msgSym.sequenceHeader.sequenceNumber, 'MSG-C')) return
-        controller.enqueue(msgSym);
-        break;
-      }
-
+      // The body of an Abort message is passed on as raw bytes, so that the facade can read
+      // StatusCode and Reason.
+      case MsgTypeAbort:
+      case MsgTypeChunk:
       case MsgTypeFinal: {
-        this.logger.debug("SecureChannel received Final message");
-        const secHeader = MsgSecurityHeaderSymmetric.decode(buffer);
-        const msgSym = MsgSymmetric.decode(buffer, header, secHeader, this.context.securityAlgorithm!);
-          if (!this.validateSequenceNumber(msgSym.sequenceHeader.sequenceNumber, 'MSG-F')) return
-        controller.enqueue(msgSym);
+        this.logger.debug("SecureChannel received MSG message");
+        const msg = await this.decodeSymmetric(buffer, header);
+        this.acceptSequenceNumber(msg.sequenceHeader.sequenceNumber, "MSG");
+        controller.enqueue(msg);
         break;
       }
 
       case MsgTypeCloseFinal: {
         this.logger.warn("SecureChannel received CloseFinal message.");
-        const secHeader = MsgSecurityHeaderSymmetric.decode(buffer);
-        const msgSym = MsgSymmetric.decode(buffer, header, secHeader, this.context.securityAlgorithm!);
         // Keep the sequence counter in sync even though CLO handling is not fully
         // implemented; without this, the next MSG would fail validation.
-          this.validateSequenceNumber(msgSym.sequenceHeader.sequenceNumber, 'CLO-F');
+        const msg = await this.decodeSymmetric(buffer, header);
+        this.acceptSequenceNumber(msg.sequenceHeader.sequenceNumber, "CLO");
         break;
       }
 
@@ -165,7 +197,16 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
 
   constructor(private context: SecureChannelContext) {
     super({
-      transform: (data, controller) => this.transform(data, controller),
+      transform: async (data, controller) => {
+        try {
+          await this.transform(data, controller);
+        } catch (error) {
+          this.logger.error("Received message rejected:", error);
+          this.context.onReceiveError?.(error);
+          // Errors the stream, which closes the connection.
+          throw error;
+        }
+      },
     });
   }
 }

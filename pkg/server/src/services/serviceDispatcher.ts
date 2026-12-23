@@ -2,6 +2,7 @@ import {
   ActivateSessionRequest,
   BrowseNextRequest,
   BrowseRequest,
+  ChannelSecurity,
   CloseSessionRequest,
   CreateMonitoredItemsRequest,
   CreateSessionRequest,
@@ -45,7 +46,7 @@ import type { ViewService } from './viewService.js'
  *
  * Enforces the Session General Service Behaviour (OPC UA Part 4 §5.6.1):
  * - `GetEndpoints`, `FindServers` and `CreateSession` require no session.
- * - `ActivateSession` requires the session to *exist* but not yet be active.
+ * - `ActivateSession` and `CloseSession` require the session to *exist* but not yet be active.
  * - All other services validate a fully activated session before dispatching.
  *
  * On session errors a `ServiceFault` is returned in-band so the transport
@@ -73,10 +74,15 @@ export class ServiceDispatcher {
    *
    * @param request - Fully-decoded OPC UA request object
    * @param channelId - Secure-channel ID the request arrived on
+   * @param security - Policy, mode and certificates of that channel
    */
-  async dispatch(request: IOpcType, channelId: number): Promise<IOpcType> {
+  async dispatch(
+    request: IOpcType,
+    channelId: number,
+    security = ChannelSecurity.none,
+  ): Promise<IOpcType> {
     try {
-      return await this.route(request, channelId)
+      return await this.route(request, channelId, security)
     } catch (err) {
       if (err instanceof SessionError) {
         return makeServiceFault(extractRequestHandle(request), err.statusCode)
@@ -85,30 +91,39 @@ export class ServiceDispatcher {
     }
   }
 
-  private async route(request: IOpcType, channelId: number): Promise<IOpcType> {
+  private async route(
+    request: IOpcType,
+    channelId: number,
+    security: ChannelSecurity,
+  ): Promise<IOpcType> {
     // Session-less discovery and session-creation paths.
     if (request instanceof GetEndpointsRequest) {
-      return this.discoverySvc.getEndpoints(request)
+      return await this.discoverySvc.getEndpoints(request)
     }
     if (request instanceof FindServersRequest) {
       return this.discoverySvc.findServers(request)
     }
     if (request instanceof CreateSessionRequest) {
-      return await this.sessionSvc.createSession(request, channelId)
+      return await this.sessionSvc.createSession(request, channelId, security)
     }
     // ActivateSession: session must exist but need not be activated yet.
     if (request instanceof ActivateSessionRequest) {
-      return this.sessionSvc.activateSession(request, channelId)
+      return await this.sessionSvc.activateSession(request, channelId, security)
     }
 
-    // All remaining services require a valid, activated session.
+    // All remaining services require a valid session.
     const authToken = extractAuthToken(request)
     if (authToken == null) {
       this.logger.warn(`${request.constructor.name}: missing authenticationToken`)
       return makeServiceFault(0, StatusCode.BadSessionIdInvalid)
     }
 
-    this.sessionManager.validateSession(authToken)
+    if (request instanceof CloseSessionRequest) {
+      // Also ends a session that was never activated, e.g. because the login was rejected.
+      this.sessionManager.validateSessionOwner(authToken, channelId)
+    } else {
+      this.sessionManager.validateSession(authToken, channelId)
+    }
     this.sessionManager.touchSession(authToken)
 
     if (isRequestStale(request)) {

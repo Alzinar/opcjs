@@ -36,7 +36,7 @@ Delegate sub-tasks with the Agent tool (`subagent_type: general-purpose`), and a
 | --- | --- | --- | --- |
 | Trivial | searching files, running tests or lint, renames, README or backlog edits | `haiku` | `low` |
 | Simple | boilerplate, straightforward tests, small changes following an existing pattern | `haiku` | `medium` |
-| Moderate | a well-specified function or class, its tests, a contained refactor | `sonnet` | `medium` |
+| Moderate | a well-specified function or class, its tests, integration tests, a contained refactor | `sonnet` | `medium` |
 | Hard | protocol encoding, state machines, concurrency, security-relevant code | `sonnet` | `high` |
 
 - A sub-agent sees none of your context. Give it the goal, the files, the relevant requirements,
@@ -50,9 +50,11 @@ Delegate sub-tasks with the Agent tool (`subagent_type: general-purpose`), and a
 
 ### Phase 1: Red/Green (make it work)
 
-1. Write tests derived from the requirements list. Run them and confirm they fail for the
+1. Write unit tests derived from the requirements list. Run them and confirm they fail for the
    expected reason.
-2. Write the simplest code that makes them pass. No polishing yet.
+2. Write integration tests for every requirement that is observable on the wire, as described in
+   [Integration tests](#integration-tests). Confirm that they fail as well.
+3. Write the simplest code that makes both pass. No polishing yet.
 
 ### Phase 2: Refactor (make it good)
 
@@ -74,18 +76,46 @@ list of changed files. Do not review your own work in its place.
 
 After 3 failed reviews, stop and report the open findings. Never present unresolved work as done.
 
+## Integration tests
+
+Unit tests only prove that opcjs agrees with itself. Interoperability with another OPC UA stack has
+to be shown by integration tests, in Node.js and in the browser. `ref/README.md` describes the
+RefServers, their common address space and their control channel.
+
+- Specs live in `tst/node/tests` and run twice: in Node.js, and in headless Chromium through
+  `tst/web`. Do not write separate browser specs. Put code that differs between the two into
+  `platform.ts`, in both packages, with the same exports.
+- Put the assertions into `verify*` helpers (`shared.ts`, or an own module for a larger topic, like
+  `basic256Sha256.ts`). Call them with the same test names from `uaNet.test.ts` (OPC Foundation
+  server) and `opcjs.test.ts` (opcjs server).
+- Server features also need a test with the OPC Foundation client, in `ref/uaNet/RefClient`.
+- Cover the normal case and at least one rejection. For features that affect the connection, also
+  cover reconnecting.
+- If a RefServer does not offer the feature, extend the RefServer. Use `describe.skip` only if it
+  cannot support the feature, with a comment that says why.
+- While developing, build the changed packages and RefServers, then run only the affected tests:
+  `npx vitest run -t "<name>"` in `tst/node` or `tst/web`. Never run the two at the same time,
+  because they use the same server ports.
+
+If a change cannot be observed on the wire, state in the final report why it has no integration test.
+
 ## Finishing
 
 Run all steps, even if one fails, so that every problem is surfaced at once.
 
 1. Run `npm run verify` in every changed package, and in packages that depend on it. If
    `pkg/base` changed, verify it first.
-2. Run `npx tsc --noEmit` in each directory under `pkg/client/samples/`.
-3. Update the conformance backlog:
+2. Run `npm run test:int` in the repository root. It runs the integration tests in Node.js, in
+   Chromium and with the .NET client, and it deletes `tmp/` afterwards. All three have to pass. If
+   Chromium does not start because of missing system libraries, see `ref/README.md`; if they cannot
+   be installed, report that the browser tests did not run.
+3. Run `npx tsc --noEmit` in each directory under `pkg/client/samples/`.
+4. Update the conformance backlog:
    - `doc/backlog/README.md`, the facet folder's `README.md` and the conformance unit files.
    - Set each affected unit to ✅, or ⚠️ if partially implemented, and update the summary counts.
    - For a new conformance unit, add its `.md` file and table row.
-4. Update the affected package `README.md`, including any conformance summary there. Keep the
+5. Update `ref/README.md` (table of specs) and `ref/TODO.md` for new integration tests.
+6. Update the affected package `README.md`, including any conformance summary there. Keep the
    tone of the existing text.
 
 A failure caused by your change sends you back into the cycle. Report unrelated failures as they are.
@@ -95,4 +125,5 @@ A failure caused by your change sends you back into the cycle. Report unrelated 
 - What was implemented, usable as a commit message
 - Requirements and the spec sections they come from
 - Breaking changes to exported APIs, each as `⚠️ Breaking change – <Symbol>: <why>`, or "None"
+- Integration tests added, and the results in Node.js, in the browser and with the .NET client
 - Number of cycles, verification results, and anything left open

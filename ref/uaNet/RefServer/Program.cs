@@ -55,6 +55,7 @@ var serverConfigurationBuilder = application
     .Build($"urn:localhost:opcjs:{applicationName}", "uri:opcjs.dev:RefServer")
     .AsServer([tcpEndpointUrl, wssEndpointUrl])
     .AddUnsecurePolicyNone()
+    .AddSignPolicies()
     .AddSignAndEncryptPolicies()
     .AddUserTokenPolicy(UserTokenType.Anonymous);
 if (userName is not null)
@@ -63,7 +64,8 @@ if (userName is not null)
     {
         PolicyId = "username",
         TokenType = UserTokenType.UserName,
-        SecurityPolicyUri = SecurityPolicies.None,
+        // Without encryption the password would be readable on endpoints that only sign.
+        SecurityPolicyUri = SecurityPolicies.Basic256Sha256,
     });
 }
 
