@@ -18,7 +18,8 @@ import { MsgSecurityHeaderSymmetric } from "./messages/msgSecurityHeaderSymmetri
 import { MsgSequenceHeader } from "./messages/msgSequenceHeader";
 import { MsgSymmetric } from "./messages/msgSymmetric";
 import { MsgTypeAbort, MsgTypeFinal, MsgTypeOpenFinal } from "./messages/msgType";
-import { ChannelClosedError, PendingRequests } from "./pendingRequests";
+import { ChannelClosedError, PendingRequests, RequestAbandonedError } from "./pendingRequests";
+import { assertValidRequestTimeout, DEFAULT_REQUEST_TIMEOUT_MS } from "./requestTimeout";
 import { ServiceError } from "./serviceError";
 import { SecureChannelContext } from "./secureChannelContext";
 import { getLogger } from "../utils/logger/loggerProvider";
@@ -80,7 +81,7 @@ export class SecureChannelFacade implements ISecureChannel {
     requestHeader.requestHandle = 0
     requestHeader.returnDiagnostics = 0
     requestHeader.auditEntryId = ""
-    requestHeader.timeoutHint = 0
+    requestHeader.timeoutHint = this.requestTimeoutMs
     requestHeader.additionalHeader = ExtensionObject.newEmpty()
 
     const request = new OpenSecureChannelRequest()
@@ -99,7 +100,7 @@ export class SecureChannelFacade implements ISecureChannel {
       request,
     )
 
-    const response = await this.pushMessage(msg)
+    const response = await this.pushMessage(msg, this.requestTimeoutMs)
     if (!(response instanceof OpenSecureChannelResponse)) {
       throw new Error("Invalid response type for OpenSecureChannelRequest")
     }
@@ -118,14 +119,18 @@ export class SecureChannelFacade implements ISecureChannel {
       )
     }
 
+    const security = await policy.createSymmetricSecurity(
+      mode,
+      clientNonce,
+      serverNonce ?? new Uint8Array(0),
+    )
+    // close() may have been called in the meantime. It has forgotten the keys for good.
+    if (this.closed) throw new ChannelClosedError("The SecureChannel is closed")
+
     this.context.channelId = response.securityToken.channelId
     this.context.tokens.add({
       tokenId: response.securityToken.tokenId,
-      security: await policy.createSymmetricSecurity(
-        mode,
-        clientNonce,
-        serverNonce ?? new Uint8Array(0),
-      ),
+      security,
       lifetimeMs: response.securityToken.revisedLifetime,
     })
 
@@ -139,8 +144,6 @@ export class SecureChannelFacade implements ISecureChannel {
    * `lifetimeMs`.  Any previously scheduled renewal is cancelled first.
    */
   private scheduleRenewal(lifetimeMs: number): void {
-    // close() may be called while the keys of a new token are being derived.
-    if (this.closed) return
     if (this.renewalTimer !== undefined) {
       clearTimeout(this.renewalTimer)
     }
@@ -177,15 +180,18 @@ export class SecureChannelFacade implements ISecureChannel {
   }
 
   /**
-   * Cancels any pending token renewal timer and releases the stream writer.
+   * Cancels any pending token renewal timer, releases the stream writer and forgets the keys.
    * Call this when the secure channel is no longer needed.
    *
-   * A graceful close does not reject any request still awaiting a response —
-   * that's not a failure, so nothing is put on the pending queue for it. Any such
-   * request is simply abandoned; see the `closed` check in `routeFrames()`.
+   * Requests that still wait for a response fail with a {@link RequestAbandonedError}, as nobody
+   * would receive it. Later requests fail with a {@link ChannelClosedError} and are not sent.
    */
   public close(): void {
+    if (this.closed) return
     this.closed = true
+    this.connectionError ??= new ChannelClosedError("The SecureChannel is closed")
+    this.pending.failAll(new RequestAbandonedError())
+    this.context.tokens.clear()
     if (this.renewalTimer !== undefined) {
       clearTimeout(this.renewalTimer)
       this.renewalTimer = undefined
@@ -194,6 +200,10 @@ export class SecureChannelFacade implements ISecureChannel {
   }
 
   // ─── ISecureChannel implementation ─────────────────────────────────────────────
+
+  get isClosed(): boolean {
+    return this.connectionError !== undefined;
+  }
 
   getSecurityPolicy(): string {
     return this.context.security.policy.uri;
@@ -214,6 +224,9 @@ export class SecureChannelFacade implements ISecureChannel {
   /**
    * Sends a service request and returns a Promise that resolves with the
    * matched response decoded by {@link SecureChannelReadable}.
+   *
+   * It waits as long as the `timeoutHint` in the header of the request says (OPC 10000-4 §7.32) and
+   * then rejects with a `RequestTimeoutError`. The value 0 means no timeout.
    */
   issueServiceRequest(request: IOpcType): Promise<IOpcType> {
     const msg = new MsgSymmetric(
@@ -224,7 +237,8 @@ export class SecureChannelFacade implements ISecureChannel {
       request,
     );
 
-    return this.pushMessage(msg);
+    const { requestHeader } = request as { requestHeader?: RequestHeader };
+    return this.pushMessage(msg, requestHeader?.timeoutHint);
   }
 
   // ─── Private methods ────────────────────────────────────────────────────────────────
@@ -237,8 +251,7 @@ export class SecureChannelFacade implements ISecureChannel {
           // If we didn't ask for this (no prior close() call), the transport ended on
           // its own — that still means the connection is gone, so any pending request
           // (in particular a long-poll Publish) must be rejected instead of hanging
-          // forever. A `close()`-initiated shutdown is not a failure, so it doesn't
-          // reject anything here.
+          // forever. `close()` has already done that itself.
           if (!this.closed) {
             this.handleConnectionLost(new ChannelClosedError("SecureChannel connection closed"));
           }
@@ -286,31 +299,43 @@ export class SecureChannelFacade implements ISecureChannel {
 
   /**
    * Rejects the requests that wait for a response, and all later ones. If the server sent an Error
-   * message, that is the actual reason, however the socket was closed after it.
+   * message, that is the actual reason, however the socket was closed after it. Anything else is
+   * reported as a {@link ChannelClosedError}, so that callers recognise that the channel is gone.
    */
   private handleConnectionLost(reason: unknown): void {
-    this.connectionError ??=
-      this.context.remoteError ?? (reason instanceof Error ? reason : new Error(String(reason)));
+    this.connectionError ??= this.context.remoteError ?? toChannelClosedError(reason);
     this.pending.failAll(this.connectionError);
   }
 
-  private async pushMessage(msg: MsgBase): Promise<IOpcType> {
+  private async pushMessage(msg: MsgBase, timeoutMs?: number): Promise<IOpcType> {
     if (this.connectionError) {
       throw this.connectionError;
     }
     // Register before writing to avoid a race. Waiting for both at once also handles a response
     // promise that is rejected while the write is still blocked.
-    const responsePromise = this.pending.register(msg.sequenceHeader.requestId);
-    const [response] = await Promise.all([responsePromise, this.writer.write(msg)]);
+    const { requestId } = msg.sequenceHeader;
+    const responsePromise = this.pending.register(requestId, timeoutMs);
+    const written = this.writer.write(msg).catch((error: unknown) => {
+      // A stream does not accept anything after an error. Without a request there is no response to
+      // wait for either.
+      this.handleConnectionLost(error);
+    });
+    const [response] = await Promise.all([responsePromise, written]);
     return response;
   }
 
   // ─── Constructor ────────────────────────────────────────────────────────────────
+  /**
+   * @param requestTimeoutMs - Time to wait for the response to an OpenSecureChannel request, and
+   *   default of the services for theirs. 0 means no limit.
+   */
   constructor(
     private readonly context: SecureChannelContext,
     private readerTransform: TransformStream<MsgBase, MsgBase>,
     private writerTransform: TransformStream<MsgBase, MsgBase>,
+    readonly requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   ) {
+    assertValidRequestTimeout(requestTimeoutMs);
     this.writer = this.writerTransform.writable.getWriter();
     this.reader = this.readerTransform.readable.getReader();
     void this.routeFrames();
@@ -322,4 +347,10 @@ export class SecureChannelFacade implements ISecureChannel {
       }
     });
   }
+}
+
+function toChannelClosedError(reason: unknown): ChannelClosedError {
+  if (reason instanceof ChannelClosedError) return reason;
+  const message = reason instanceof Error ? reason.message : String(reason);
+  return new ChannelClosedError(`The connection was lost: ${message}`, { cause: reason });
 }

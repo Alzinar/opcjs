@@ -16,7 +16,7 @@ import { Client } from '../src/client.js'
 import { ConfigurationClient } from '../src/configuration/configurationClient.js'
 import { SessionInvalidError } from '../src/sessions/sessionInvalidError.js'
 import { UserIdentity } from '../src/userIdentity.js'
-import { ENDPOINT_URL, FakeServer, withHeader } from './fakeServer.js'
+import { createSilentLoggerFactory, ENDPOINT_URL, FakeServer, withHeader } from './fakeServer.js'
 
 /** Private members used by these tests. */
 type ClientInternals = {
@@ -66,13 +66,12 @@ function expectOnlyConnection(session: string): void {
 
 beforeEach(async () => {
   vi.useFakeTimers()
-  const loggerFactory = { getLogger: () => new Proxy({}, { get: () => () => undefined }) }
-  const configuration = ConfigurationClient.getSimple('test', 'test', loggerFactory as never)
+  const configuration = ConfigurationClient.getSimple('test', 'test', createSilentLoggerFactory())
   configuration.keepAliveIntervalMs = 1_000_000
   server = new FakeServer()
   client = new Client(ENDPOINT_URL, configuration, UserIdentity.newAnonymous())
   internals = Object.assign(client as unknown as ClientInternals, {
-    openSessionChannel: async () => ({ sc: server.openChannel(), ws: { close: vi.fn() } }),
+    openSessionChannel: async () => server.openConnection(),
     resolveCertificateStore: async () => ({ getOwn: async () => null }),
   })
 })
@@ -270,7 +269,7 @@ describe('a request during connect()', () => {
     Object.assign(client, {
       openSessionChannel: async () => {
         await answerLate()
-        return { sc: server.openChannel(), ws: { close: vi.fn() } }
+        return server.openConnection()
       },
     })
     let isConnected = false
@@ -354,7 +353,7 @@ it('disconnect() does not replace the session of requests that fail because of i
       failRead = reject
     })
   const closedByClient = new SessionInvalidError(StatusCode.BadSessionClosed)
-  const read = expect(client.read([nodeId])).rejects.toBe(closedByClient)
+  const read = expect(client.read([nodeId])).rejects.toThrow('disconnected')
 
   const disconnecting = client.disconnect()
   failRead(closedByClient)

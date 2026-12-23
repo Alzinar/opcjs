@@ -111,7 +111,8 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
 
     /// <summary>
     /// A user identity token that does not conform to an offered UserTokenPolicy is invalid
-    /// (OPC 10000-4 §7.40 and §7.41). Without a token, the user is anonymous (§5.7.3.2).
+    /// (OPC 10000-4 §7.40 and §7.41), as is one that the server cannot decode. The channel stays usable.
+    /// Without a token, the user is anonymous (§5.7.3.2).
     /// </summary>
     [Fact]
     public async Task RejectsUserIdentityTokensThatTheOpcjsRefServerDoesNotSupport()
@@ -121,17 +122,22 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
         {
             var client = new SessionClient(owner.TransportChannel, server.Telemetry);
             RequestHeader session = await CreateUnactivatedSession(client);
-            UserIdentityToken[] tokens =
+            // Announces a string of 200 bytes, but ends before it.
+            byte[] malformedBody = [200, 0, 0, 0, 1];
+            ExtensionObject[] tokens =
             [
-                new UserNameIdentityToken { PolicyId = "unknown", UserName = "nobody", Password = [1] },
-                new IssuedIdentityToken { PolicyId = "unknown", TokenData = [1] },
-                new AnonymousIdentityToken { PolicyId = "unknown" },
+                new(new UserNameIdentityToken { PolicyId = "unknown", UserName = "nobody", Password = [1] }),
+                new(new IssuedIdentityToken { PolicyId = "unknown", TokenData = [1] }),
+                new(new AnonymousIdentityToken { PolicyId = "unknown" }),
+                new(new ExpandedNodeId(999_999u), malformedBody),
+                new(ObjectIds.UserNameIdentityToken_Encoding_DefaultBinary, malformedBody),
+                new(ObjectIds.AnonymousIdentityToken_Encoding_DefaultBinary, malformedBody),
             ];
 
-            foreach (UserIdentityToken token in tokens)
+            foreach (ExtensionObject token in tokens)
             {
                 var rejection = await Assert.ThrowsAsync<ServiceResultException>(
-                    () => ActivateSession(client, session, new ExtensionObject(token)));
+                    () => ActivateSession(client, session, token));
                 Assert.Equal(StatusCodes.BadIdentityTokenInvalid, rejection.StatusCode);
             }
 

@@ -158,5 +158,38 @@ describe('ConnectionAttempts', () => {
       expect(await result).toBe('done')
       expect(vi.getTimerCount()).toBe(0)
     })
+
+    it.each([
+      ['before the call', ['abort']],
+      ['during the call', ['', 'abort']],
+      ['in the time after stop()', ['stop', 'abort']],
+    ])('ends at once after abort() %s', async (_name, [before, during]) => {
+      const attempts = new ConnectionAttempts()
+      const reason = new Error('aborted')
+      if (before === 'abort') attempts.abort(reason)
+      if (before === 'stop') attempts.stop(new Error('stopped'))
+      const waiting = expect(attempts.waitFor(neverEnds(), 1000)).rejects.toBe(reason)
+      if (during === 'abort') attempts.abort(reason)
+
+      await waiting
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  it('tells listeners about abort(), but not about stop()', () => {
+    const attempts = new ConnectionAttempts()
+    const [listener, removedListener, lateListener] = [vi.fn(), vi.fn(), vi.fn()]
+    attempts.onAbort(listener)
+    attempts.onAbort(removedListener)()
+
+    attempts.stop(new Error('stopped'))
+    expect(listener).not.toHaveBeenCalled()
+    attempts.abort(new Error('aborted'))
+    attempts.abort(new Error('aborted'))
+    attempts.onAbort(lateListener)
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(removedListener).not.toHaveBeenCalled()
+    expect(lateListener).toHaveBeenCalledTimes(1)
   })
 })

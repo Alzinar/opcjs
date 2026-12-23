@@ -18,6 +18,7 @@ export { StatusCode, uaStatusCode, StatusCodeFlagBits, StatusCodeGetFlagBits, St
 export { DiagnosticInfo } from './types/diagnosticInfo.js';
 export { ExpandedNodeId } from './types/expandedNodeId.js';
 export { ExtensionObject } from './types/extensionObject.js';
+export { ExtensionObjectEncoding } from './types/extensionObjectEncoding.js';
 export { LocalizedText } from './types/localizedText.js';
 export { NodeIdType, NodeId } from './types/nodeId.js';
 export { QualifiedName } from './types/qualifiedName.js';
@@ -57,7 +58,8 @@ export { TcpMessageDecoupler } from './transports/ws/tcpMessageDecoupler.js';
 export { TcpMessageInjector } from './transports/ws/tcpMessageInjector.js';
 export { TcpConnectionHandler } from './transports/ws/tcpConnectionHandler.js';
 export { SecureChannelFacade } from './secureChannel/secureChannelFacade.js';
-export { ChannelClosedError } from './secureChannel/pendingRequests.js';
+export { ChannelClosedError, RequestAbandonedError } from './secureChannel/pendingRequests.js';
+export { DEFAULT_REQUEST_TIMEOUT_MS, MAX_TIMER_DELAY_MS, RequestTimeoutError } from './secureChannel/requestTimeout.js';
 export type { SecurityNegotiator } from './secureChannel/secureChannelContext.js';
 export { SecureChannelContext } from './secureChannel/secureChannelContext.js';
 export { SecureChannelMessageDecoder } from './secureChannel/secureChannelMessageDecoder.js';

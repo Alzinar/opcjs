@@ -7,17 +7,22 @@
  * before Vitest executes any test in this suite.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from 'opcjs-client';
 import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
+import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { verifyForcedDisconnect, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { referenceCredentials, sendControlCommandTcp, setServerStateTcp } from './platform.js';
+import { referenceCredentials, sendControlCommandTcp, sendProxyCommand, setServerStateTcp, startConnectionProxy } from './platform.js';
 
 const endpointUrl = 'wss://localhost:62544/RefServer/';
 // Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet/RefServer).
 const controlPort = 62549;
+// Port of the proxy that loses connections (see connectionProxy.ts); also set in tst/web/vitest.config.ts.
+const proxyPort = 62555;
 
 async function control(line: string): Promise<string> {
   return sendControlCommandTcp(controlPort, line);
@@ -126,8 +131,84 @@ describe('session', () => {
   });
 
   it('is not activated with an invalid user identity token', async () => {
-    // UA-.NETStandard accepts anonymous users with any policyId.
-    await verifyInvalidUserTokens(endpointUrl, false);
+    await verifyInvalidUserTokens(endpointUrl, {
+      'unknown type': StatusCode.BadUserAccessDenied,
+      'malformed userName': StatusCode.BadDecodingError,
+      'malformed anonymous': StatusCode.BadDecodingError,
+      // UA-.NETStandard accepts anonymous users with any policyId.
+      anonymous: StatusCode.Good,
+    });
+  });
+});
+
+describe('connection loss', () => {
+  beforeAll(() => startConnectionProxy(proxyPort, 62544));
+  afterAll(() => sendProxyCommand(proxyPort, 'Stop'));
+
+  it.each(connectionLosses)('is repaired without a subscription if the connection %s', async (_name, loseConnection) => {
+    await verifyConnectionReplaced(endpointUrl, proxyPort, control, loseConnection);
+  }, 20_000);
+
+  it.each(connectionLosses)('is repaired with a subscription if the connection %s', async (_name, loseConnection) => {
+    await verifySubscriptionResumed(endpointUrl, proxyPort, control, loseConnection);
+  }, 20_000);
+
+  it.each([
+    ['without', { hasSubscription: false }],
+    ['with', { hasSubscription: true }],
+  ])('is repaired %s a subscription if the connection is lost again during the login', async (_name, options) => {
+    await verifyRecoveryFromLossDuringLogin(endpointUrl, proxyPort, control, options);
+  }, 40_000);
+
+  it('makes connect() fail at once', async () => {
+    await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
+  }, 20_000);
+
+  it.each([
+    ['write()', countedWrite],
+    ['callMethod()', countedCall],
+  ])('does not repeat %s if the server may have executed it', async (_name, request) => {
+    await verifyInterruptedRequestNotRepeated(endpointUrl, proxyPort, control, request);
+  }, 20_000);
+
+  it.each([
+    ['write()', countedWrite],
+    ['callMethod()', countedCall],
+  ])('makes %s wait for the new connection if it was not sent yet', async (_name, request) => {
+    await verifyRequestSentAfterReconnect(endpointUrl, proxyPort, control, request);
+  }, 20_000);
+});
+
+describe('reconnecting', () => {
+  it('continues while the server has too many sessions', async () => {
+    await verifyRecoveryFromSessionLimit(endpointUrl, control);
+  }, 20_000);
+
+  it('ends if the server refuses the login, which is reported', async () => {
+    await verifyRefusedLoginReported(endpointUrl, control);
+  }, 20_000);
+
+  it('reports subscriptions that ended with their session', async () => {
+    await verifyLostSubscriptionsReported(endpointUrl, control);
+  }, 20_000);
+});
+
+// The other checks need an endpoint that stops answering, which only opcjs/RefServer has.
+describe('request timeout', () => {
+  it('does not apply to waiting for notifications', async () => {
+    await verifySubscriptionOutlivesRequestTimeout(endpointUrl, control);
+  }, 20_000);
+});
+
+describe('lost session', () => {
+  it('does not make the client reconnect repeatedly because of its subscriptions', async () => {
+    await verifySubscriptionLostWithSession(endpointUrl, control);
+  }, 20_000);
+});
+
+describe('forced disconnect', () => {
+  it('drops the connection without waiting for the server', async () => {
+    await verifyForcedDisconnect(endpointUrl, control);
   });
 });
 

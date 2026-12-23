@@ -2,6 +2,10 @@
 export class SharedOperation {
   private current: Promise<void> | undefined
 
+  get isRunning(): boolean {
+    return this.current !== undefined
+  }
+
   /** Starts `operation`, or joins the run that is under way. */
   run(operation: () => Promise<void>): Promise<void> {
     if (this.current) return this.current

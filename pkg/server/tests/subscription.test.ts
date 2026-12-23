@@ -5,6 +5,7 @@ import {
   DataValue,
   DeleteSubscriptionsRequest,
   ExtensionObject,
+  ExtensionObjectEncoding,
   ModifySubscriptionRequest,
   MonitoringModeEnum,
   NodeId,
@@ -892,3 +893,53 @@ describe('Base Info SemanticChange Bit', () => {
 // Touch DataValue + Variant imports so unused-import lint stays happy
 const _touch: DataValue | undefined = undefined
 void _touch
+
+describe('a monitoring filter of an unknown type', () => {
+  it('is reported instead of being ignored', () => {
+    const { addressSpace, manager, monitoredItemSvc } = makeStack()
+    const auth = makeAuthToken()
+    const nodeId = NodeId.newNumeric(1, 2200)
+    addressSpace.addVariable(nodeId, 'FilterX', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
+    const sub = manager.createSubscription({
+      ownerAuthToken: auth,
+      requestedPublishingInterval: 100,
+      requestedMaxKeepAliveCount: 5,
+      requestedLifetimeCount: 100,
+      maxNotificationsPerPublish: 100,
+      publishingEnabled: true,
+      priority: 1,
+    })
+    const unknownFilter = new ExtensionObject(
+      NodeId.newNumeric(1, 1), ExtensionObjectEncoding.Binary, undefined, new Uint8Array([1]),
+    )
+
+    const request = makeCreateMonitoredItemsRequest(auth, sub.subscriptionId, nodeId)
+    const validItem = monitoredItemSvc.createMonitoredItems(request, auth).results[0]
+    request.itemsToCreate[0].requestedParameters.filter = unknownFilter
+    const created = monitoredItemSvc.createMonitoredItems(request, auth)
+
+    const change = new MonitoredItemModifyRequest()
+    change.monitoredItemId = validItem.monitoredItemId
+    change.requestedParameters = new MonitoringParameters()
+    change.requestedParameters.queueSize = 7
+    change.requestedParameters.filter = unknownFilter
+    const modify = new ModifyMonitoredItemsRequest()
+    modify.requestHeader = makeRequestHeader(auth)
+    modify.subscriptionId = sub.subscriptionId
+    modify.itemsToModify = [change]
+    const modified = monitoredItemSvc.modifyMonitoredItems(modify, auth)
+
+    expect(created.results[0]).toMatchObject({
+      statusCode: StatusCode.BadMonitoredItemFilterUnsupported,
+      monitoredItemId: 0,
+    })
+    expect(modified.results[0].statusCode).toBe(StatusCode.BadMonitoredItemFilterUnsupported)
+    expect(sub.getMonitoredItem(validItem.monitoredItemId)?.revisedQueueSize).toBe(1)
+
+    change.monitoredItemId = 999
+    const unknownItem = monitoredItemSvc.modifyMonitoredItems(modify, auth)
+    expect(unknownItem.results[0].statusCode).toBe(StatusCode.BadMonitoredItemIdInvalid)
+
+    sub.dispose()
+  })
+})

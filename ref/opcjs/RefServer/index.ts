@@ -16,8 +16,9 @@
  * A second, "strict" server listens on port 62550. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
- * A third endpoint on port 62553 leads to the first server, but can pretend to be too busy: the control
- * command `RejectHello` makes it reject connections (see busyEndpoint.ts).
+ * A third endpoint on port 62553 leads to the first server, but can pretend to have problems: the control
+ * commands `RejectHello`, `IgnoreHello` and `FreezeConnections` make it reject connections or stop
+ * answering (see busyEndpoint.ts).
  *
  * Also exposes a minimal, localhost-only HTTP control endpoint (see
  * `startControlServer`) that RefClient's ref-test suite uses to simulate a
@@ -40,12 +41,18 @@ const applicationUri = 'urn:opcjs:RefServer';
 const controlPort = 62548;
 /** Port of the server that only accepts trusted clients. */
 const strictPort = 62550;
-/** Port of the endpoint that rejects connections on demand. */
+/** Port of the endpoint that rejects or ignores connections on demand. */
 const busyPort = 62553;
 /** Lowered from the 10 s default so tests can exercise session expiry quickly. */
 const minSessionTimeoutMs = 1000;
 
-type RefServer = { server: OpcUaServer; configuration: ConfigurationServer; addressSpace: AddressSpace };
+type RefServer = {
+  server: OpcUaServer;
+  configuration: ConfigurationServer;
+  addressSpace: AddressSpace;
+  /** How often a client has written an attribute. */
+  getWriteCount: () => number;
+};
 type StrictServer = { server: OpcUaServer; certificateStore: ICertificateStore };
 
 /**
@@ -53,7 +60,7 @@ type StrictServer = { server: OpcUaServer; certificateStore: ICertificateStore }
  * (see "Control channel" in ref/README.md) and returns the reply payload (may be empty).
  */
 async function executeCommand(
-  { server, configuration, addressSpace }: RefServer,
+  { server, configuration, addressSpace, getWriteCount }: RefServer,
   strictServer: StrictServer,
   busyEndpoint: BusyEndpoint,
   line: string,
@@ -77,6 +84,8 @@ async function executeCommand(
       return '';
     case 'SessionCount':
       return String(server.sessionCount);
+    case 'WriteCount':
+      return String(getWriteCount());
     case 'AddNamespace': {
       if (args.length !== 1) throw new Error('AddNamespace needs exactly one URI');
       return String(addressSpace.addNamespace(args[0]));
@@ -99,15 +108,28 @@ async function executeCommand(
       return '';
     }
     case 'RejectHello': {
-      const count = Number(args[0]);
-      if (!Number.isInteger(count) || count < 0) throw new Error('RejectHello needs a non-negative integer');
+      const count = parseCount(command, args);
       const previousCount = busyEndpoint.remainingRejections;
       busyEndpoint.remainingRejections = count;
       return String(previousCount);
     }
+    case 'IgnoreHello':
+      busyEndpoint.remainingSilentConnections = parseCount(command, args);
+      return '';
+    case 'FreezeConnections':
+      busyEndpoint.freezeConnections();
+      return '';
+    case 'ConnectionCount':
+      return String(busyEndpoint.connectionCount);
     default:
       throw new Error(`unknown command: ${line}`);
   }
+}
+
+function parseCount(command: string, args: string[]): number {
+  const count = Number(args[0]);
+  if (!Number.isInteger(count) || count < 0) throw new Error(`${command} needs a non-negative integer`);
+  return count;
 }
 
 /**
@@ -178,6 +200,7 @@ export async function createServer(): Promise<RefServer> {
   const server = new OpcUaServer(configuration);
   const { addressSpace, integerVariable, triangleVariable } = buildAddressSpace();
   server.addressSpace = addressSpace;
+  const getWriteCount = countWrites(addressSpace);
 
   // Change the Integer and Triangle variables periodically so subscribing clients observe
   // changing values, without requiring a client-initiated Write.
@@ -194,7 +217,18 @@ export async function createServer(): Promise<RefServer> {
   }, 200);
   changeTimer.unref();
 
-  return { server, configuration, addressSpace };
+  return { server, configuration, addressSpace, getWriteCount };
+}
+
+/** Counts the calls of `write()`, which the server makes once per written attribute. */
+function countWrites(addressSpace: AddressSpace): () => number {
+  const write = addressSpace.write.bind(addressSpace);
+  let count = 0;
+  addressSpace.write = (...args) => {
+    count++;
+    return write(...args);
+  };
+  return () => count;
 }
 
 /** Creates the server that only accepts trusted clients. It has nothing but the standard nodes. */

@@ -9,7 +9,8 @@ namespace RefServer;
 /// (tst/node/tests/uaNet.test.ts). Not part of the OPC UA protocol: a client
 /// connects, sends a single line (<c>"Shutdown &lt;estimatedReturnTimeEpochMs&gt;"</c>, <c>"Running"</c>,
 /// <c>"DropConnections"</c>, <c>"CloseSessions"</c>, <c>"SessionCount"</c>, <c>"AddNamespace &lt;uri&gt;"</c>,
-/// <c>"SetMaxSessions &lt;n&gt;"</c> or <c>"SetMaxSessionTimeout &lt;ms&gt;"</c>),
+/// <c>"SetMaxSessions &lt;n&gt;"</c>, <c>"SetMaxSessionTimeout &lt;ms&gt;"</c>, <c>"WriteCount"</c>,
+/// <c>"CallCount"</c> or <c>"RefuseLogins &lt;on|off&gt;"</c>),
 /// and receives <c>"OK"</c> (optionally followed by a payload) once the command has been applied, or
 /// <c>"ERROR ..."</c>. The shutdown commands simulate a server shutdown announcement for the Session
 /// Client Detect Shutdown conformance unit.
@@ -79,6 +80,13 @@ internal static class ControlServer
                 return string.Empty;
             case "SessionCount":
                 return host.SessionCount.ToString();
+            case "WriteCount":
+                return host.WriteCount.ToString();
+            case "CallCount":
+                return host.CallCount.ToString();
+            case "RefuseLogins" when parts.Length == 2 && parts[1] is ("on" or "off"):
+                host.RefuseLogins(parts[1] == "on");
+                return string.Empty;
             case "AddNamespace" when parts.Length == 2:
                 return host.AddNamespace(parts[1]).ToString();
             case "SetMaxSessions" when parts.Length == 2 && int.TryParse(parts[1], out int maxSessions) && maxSessions > 0:

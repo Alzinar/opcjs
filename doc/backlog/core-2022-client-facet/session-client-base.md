@@ -95,6 +95,8 @@ Sequence in `disconnect()`:
 2. `CloseSecureChannel`
 3. Close WebSocket
 
+`disconnect({ force: true })` skips the services and drops the connection at once. The session then stays open until the server ends it after its timeout (OPC 10000-4 §5.7.2.1).
+
 ## Related Conformance Units
 
 - [Session Client Auto Reconnect](./session-client-auto-reconnect.md)

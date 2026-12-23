@@ -62,11 +62,78 @@ If the server rejects the connection itself (it answers the Hello message with a
 
 If the login is rejected, the client closes the session it created before `connect()` throws the error.
 
-Requests such as `read()` that are sent while `connect()` is under way wait for it, and fail if it fails.
+Requests such as `read()` that are sent while `connect()` is under way wait for it, and fail if it fails. Before `connect()`, and after one that failed, they reject at once.
+
+### Request timeout
+
+If the server does not answer a request within `configuration.requestTimeoutMs` (default: 60 000 ms), the request rejects with a `RequestTimeoutError` (`statusCode` = `BadRequestTimeout`, exported by `opcjs-base`). The same limit applies to `connect()` for each of its steps, including the answer to the Hello message, and to `getEndpoints()`. Only opening the WebSocket has a fixed limit of 10 seconds. The server receives it as `timeoutHint` of the request (OPC UA Part 4 §7.32).
+
+```ts
+const config = ConfigurationClient.getSimple('MyApp', 'MyCompany')
+config.requestTimeoutMs = 10_000 // 0 = no limit
+```
+
+- **The client does not repeat the request**, because the server may have processed it. Choose a timeout that is long enough for the slowest method you call; it cannot be set for a single call.
+- A timeout alone does not cause a reconnect, see [Lost connections](#lost-connections).
+- Publish requests have no timeout, since the server only answers them when there is something to report.
+
+### Lost connections
+
+The client reconnects on its own and activates its session again (OPC UA Part 4 §6.7). It notices a lost connection as follows:
+
+- With a subscription: at once if the connection is closed or reset, otherwise when no subscription has reported anything for the shortest keep-alive interval (`revisedPublishingInterval` × `revisedMaxKeepAliveCount`) plus the request timeout.
+- Without a subscription, or if the subscriptions report less often than every `keepAliveIntervalMs`: when it reads the server status, which it does at that interval (default: 25 000 ms), and the connection is closed or the server does not answer in time.
+- With `requestTimeoutMs = 0`, it only notices connections that are closed or reset.
+- In any case with the next request, if the connection is closed or reset.
+
+If the reconnect fails because the server cannot be reached or refuses the client only temporarily, for example with `BadTooManySessions`, `BadServerTooBusy`, `BadResourceUnavailable` or `BadShutdown`, the client repeats it until it succeeds: after `minReconnectDelayMs` (default: 1 000 ms), and then with a delay that doubles with each failure up to `maxReconnectDelayMs` (default: 30 000 ms). The same goes for a connection that is lost again and again. A request always tries to reconnect at once.
+
+The client stops reconnecting on its own if repeating it would be pointless: the server refuses the login or the certificate, its endpoints have changed, it answers with any other error that is not known to be temporary, it rejects the connection 10 times in a row, or it announces that it will not restart. It then calls `onRecoveryFailed`.
+
+#### `client.onRecoveryFailed?: (failure: RecoveryFailure) => void`
+
+Called when something is lost that the client does not restore on its own:
+
+```ts
+client.onRecoveryFailed = (failure) => {
+  if (failure.affected === 'connection') {
+    // The client has stopped reconnecting. Call connect() to start again. This drops
+    // the subscriptions without another report, so call subscribe() again as well.
+    showError(failure.error)
+  } else {
+    // The connection works or is being restored, but these subscriptions are gone.
+    console.warn(failure.subscriptionIds, failure.error)
+    void subscribeAgain()
+  }
+}
+```
+
+- With `affected: 'connection'`, it is called once each time the client stops. The next request still tries to connect, except after 10 rejections in a row; if it succeeds, the client monitors the connection again.
+- With `affected: 'subscriptions'`, the session was replaced by a new one, the server ended the subscriptions, or it refuses to report anything for them. The client does not create them again.
+- It is not called after `disconnect()`, nor if `connect()` itself fails.
+- `connect()` and `subscribe()` can be called from within the callback, and errors it throws do not affect the client. If no callback is set, the client logs an error.
+
+#### Requests that are interrupted
+
+A request that may change something on the server is never sent a second time once it may have reached the server:
+
+| Request | If the connection is lost before the answer | If it was not sent yet |
+|---------|---------------------------------------------|------------------------|
+| `read()`, `browse()`, `getSelectionList()` | Repeated once on the new connection; `browse()` starts from the beginning | Sent once there is a new connection |
+| `write()`, `callMethod()`, `subscribe()`, `subscribeEvent()` | Rejects with a `RequestAbandonedError`, the client reconnects in the background | Sent once there is a new connection |
+| `cancel()`, `subscription.delete()`, `subscription.conditionRefresh()` | Rejects with a `RequestAbandonedError` | Rejects |
+
+After a `RequestAbandonedError` the outcome is unknown: the server may have executed the request or not. Read the value, for example, before you decide to write it again. The `cause` is the original error. If `disconnect()` interrupts the request, it is the error `The client was disconnected.`
+
+If the server answers that it has not executed a request because there is no valid session (`BadSessionIdInvalid`, `BadSessionNotActivated`) or channel (`BadSecureChannelIdInvalid`), the client creates or activates a session and sends it once more. All other answers are passed on. `subscribe()` and `subscribeEvent()` need two requests: once the first has created the subscription, they are not repeated for any reason, but reject with a `RequestAbandonedError` if the second one finds no connection or session.
+
+If there is no new connection, requests reject with a `ChannelClosedError`, whose `cause` is the original error, or with a `SecureChannelError` if the server gave the reason. A `write()` or `callMethod()` that rejects this way was not sent. `opcjs-base` exports these errors.
+
+The first `connect()` is not repeated: it rejects at once if there is no connection.
 
 ### Server shutdown detection
 
-The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/ServerStatus/EstimatedReturnTime` and schedules a reconnect — or fires `onPermanentShutdown` when the server sends `MinDateTime` (Base Info Client Estimated Return Time).
+The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/ServerStatus/EstimatedReturnTime` and schedules a reconnect — or fires `onPermanentShutdown` when the server sends `MinDateTime` (Base Info Client Estimated Return Time). Until the scheduled time, only a request makes the client connect. After `onPermanentShutdown`, the client no longer reconnects on its own, only with the next request or `connect()`; it also calls [`onRecoveryFailed`](#lost-connections), unless `connect()` was called in the meantime.
 
 ```ts
 client.onServerShutdown = () => {
@@ -77,11 +144,22 @@ client.onPermanentShutdown = () => {
 }
 ```
 
-### `client.disconnect(): Promise<void>`
+### `client.disconnect(options?: DisconnectOptions): Promise<void>`
 
 Ends any connection attempt still under way, sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and shuts down the WebSocket transport. If the server does not answer, it closes the connection after about 10 seconds at the latest.
 
 If the connection is lost at that moment, the session cannot be closed and stays open on the server until it times out. The same applies to a session that the server refuses to reactivate after a reconnect.
+
+`disconnect({ force: true })` drops the connection at once instead, without telling the server:
+
+```ts
+await client.disconnect({ force: true })
+```
+
+- The socket, the channel with its keys, the session, the subscriptions and all timers are gone immediately, whatever the client is doing: it also ends a running `connect()`, `getEndpoints()`, reconnect or normal `disconnect()`, and a login that the user has not completed.
+- Everything that was pending rejects with the error `The client was disconnected.`, or with a `RequestAbandonedError` that has it as `cause` if the server may have executed the request. Later requests reject with it as well, until `connect()` is called again.
+- The session and its subscriptions stay open on the server until the session times out, since closing them would need a request. Prefer the normal `disconnect()` if the server still answers.
+- The WebSocket API has no way to close a socket without the closing handshake. The client does not wait for it, but if the other side has stopped answering altogether, the built-in `WebSocket` of Node.js can keep the process alive for a while; call `process.exit()` if it has to end. The WebSocket of the `ws` package is terminated at once.
 
 Calling `connect()` on a connected client closes the existing connection first, including its subscriptions; call `subscribe()` again afterwards.
 
@@ -232,6 +310,7 @@ be retried.
 
 ### Subscription limits
 
+- Subscriptions survive a reconnect as long as the server still has the session. If the client has to create a new session, or if the server reports that it has no subscription any more, they are lost: the client logs an error, and their callbacks are not called any more. Call `subscribe()` again.
 - A subscription is created for the batch of NodeIds supplied to either method.
 - Value and event monitoring are mutually exclusive on the same subscription.
 - The client currently does not expose modify, transfer, or republish.

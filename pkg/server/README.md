@@ -5,7 +5,7 @@ OPC UA 1.05 server library for Node.js.
 ## Features
 
 - WebSocket transport (via `ws`) with SecurityPolicy None and Basic256Sha256 (`Sign`, `SignAndEncrypt`)
-- Anonymous authentication. Any other user identity token is rejected with `BadIdentityTokenInvalid`
+- Anonymous authentication. Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
 - Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus`, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`)
 - Service set support:
   - **Discovery**: `GetEndpoints`, `FindServers`

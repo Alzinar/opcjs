@@ -197,9 +197,7 @@ describe('SubscriptionHandler event subscriptions', () => {
         UserIdentity.newAnonymous(),
       )
       const subscribeEvent = vi.fn().mockResolvedValue(undefined)
-      ;(client as unknown as { subscriptionHandler: unknown }).subscriptionHandler = {
-        subscribeEvent,
-      }
+      Object.assign(client, { attributeService: {}, subscriptionHandler: { subscribeEvent } })
       const ids = [NodeId.newNumeric(2, 500)]
       const callback = vi.fn()
 
@@ -222,10 +220,13 @@ describe('SubscriptionHandler event subscriptions', () => {
       )
       const valueSubscription = { subscriptionId: 1 } as Subscription
       const eventSubscription = { subscriptionId: 2 } as Subscription
-      ;(client as unknown as { subscriptionHandler: unknown }).subscriptionHandler = {
-        subscribe: vi.fn().mockResolvedValue(valueSubscription),
-        subscribeEvent: vi.fn().mockResolvedValue(eventSubscription),
-      }
+      Object.assign(client, {
+        attributeService: {},
+        subscriptionHandler: {
+          subscribe: vi.fn().mockResolvedValue(valueSubscription),
+          subscribeEvent: vi.fn().mockResolvedValue(eventSubscription),
+        },
+      })
 
       await expect(
         client.subscribe([NodeId.newNumeric(2, 500)], vi.fn()),

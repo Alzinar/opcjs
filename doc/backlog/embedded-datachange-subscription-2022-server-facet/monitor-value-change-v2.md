@@ -19,7 +19,7 @@ The implementation:
 - Queues at most `max(1, queueSize)` items, clamped to `MaxMonitoredItemsQueueSize`; on overflow the oldest is discarded (queue size of 1 = "latest value wins").
 
 Still not implemented (optional beyond this CU's core requirement):
-- `DataChangeFilter` (deadband, status/value trigger) — Part 4 §7.22.
+- `DataChangeFilter` (deadband, status/value trigger) — Part 4 §7.22. The server ignores it.
 - Per-item `samplingInterval` (every item samples on the Subscription's publishing tick — see [base-info-fixed-sampling-interval.md](./base-info-fixed-sampling-interval.md), which documents this as the intentional "fixed sampling interval" model).
 
 ## Specification References
@@ -36,4 +36,4 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.13.2
 
 - `pkg/server/src/subscription/monitoredItem.ts` — sampling, `IndexRange` application, change detection, queue.
 - `pkg/server/src/services/indexRangeUtil.ts` — shared `applyIndexRange()` / slicing logic.
-- `pkg/server/src/services/monitoredItemService.ts` — validates `IndexRange` syntax at creation time.
+- `pkg/server/src/services/monitoredItemService.ts` — validates `IndexRange` syntax at creation time, and rejects a filter of a type the server does not know with `Bad_MonitoredItemFilterUnsupported`.

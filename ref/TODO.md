@@ -55,9 +55,14 @@ Findings while building the prerequisites (to fix or work around in the tests be
 - [ ] Security Administration: `allowedUserTokenTypes` / `messageSecurityMode` / `allowSecurityPolicyNone` rejections
 - [x] Session Client Base: session closed on the server after disconnect, also after a reconnect, overlapping calls or a rejected login (`tst/node/tests/sessionClosing.ts`)
 - [ ] Session Client General Service Behaviour: read unknown NodeId → `BadNodeIdUnknown` per result; `requestHandle` echoed; invalid authentication token → `ServiceFault`
+- [x] Session Client General Service Behaviour: request timeout, also while connecting (`tst/node/tests/unresponsiveServer.ts`)
+- [x] Session Client Base: forced disconnect (`tst/node/tests/unresponsiveServer.ts`)
+- [x] Session Client KeepAlive: a connection without answers is replaced, with and without a subscription (`tst/node/tests/unresponsiveServer.ts`)
 - [ ] Session Client KeepAlive: idle longer than the server session timeout (short timeout via control channel), session survives
 - [x] Session Client Auto Reconnect: drop connection via control channel, next `read` succeeds (`verifySessionClosedAfterReconnect`); client gives up after 10 rejected Hello messages (`tst/node/tests/helloRejection.ts`)
-- [ ] Session Client Auto Reconnect: subscription continues delivering data
+- [x] Session Client Auto Reconnect: the client reconnects on its own after a reset, a network that is down, or a loss during the login (`tst/node/tests/connectionLoss.ts`), with the built-in WebSocket and the `ws` package
+- [x] Session Client Auto Reconnect: an interrupted `write()` or `callMethod()` is executed at most once; retries while the server refuses temporarily; the application is told when the client gives up or subscriptions are lost (`tst/node/tests/recovery.ts`)
+- [x] Session Client Auto Reconnect: subscription continues delivering data (`verifySubscriptionOfDeadConnectionResumed`, opcjs only); with a new session, it is lost, but the client does not reconnect in a loop (`verifySubscriptionLostWithSession`)
 
 ### Core 2022 Client Facet – optional
 - [x] Session Client Detect Shutdown (`verifyDetectShutdown`, both servers)
@@ -91,7 +96,7 @@ Each test should exist in both `tst/node/tests/opcjs.test.ts` and `uaNet/RefClie
 
 ### User Token Anonymous Server / SecurityPolicy None
 - [x] Anonymous session established, read `Integer`
-- [x] Tokens that do not conform to an offered policy (username, issued token, unknown `policyId`) rejected with `BadIdentityTokenInvalid`, null token accepted as anonymous (`verifyInvalidUserTokens`, `OpcjsRefServerTests.cs`)
+- [x] Tokens that do not conform to an offered policy (username, issued token, unknown `policyId`) rejected with `BadIdentityTokenInvalid`, tokens that cannot be decoded as well, null token accepted as anonymous (`verifyInvalidUserTokens`, `OpcjsRefServerTests.cs`)
 - [ ] `SecurityPolicy#None` endpoint advertised and usable; unknown policy URI rejected on OpenSecureChannel
 
 ### Core 2022 Server Facet – required

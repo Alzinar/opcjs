@@ -168,6 +168,7 @@ export enum StatusCode {
   BadInsufficientClientProfile = 0x807c0000 as number,
   BadStateNotActive = 0x80bf0000 as number,
   BadAlreadyExists = 0x81150000 as number,
+  BadServerTooBusy = 0x80ee0000 as number,
   BadTcpServerTooBusy = 0x807d0000 as number,
   BadTcpMessageTypeInvalid = 0x807e0000 as number,
   BadTcpSecureChannelUnknown = 0x807f0000 as number,

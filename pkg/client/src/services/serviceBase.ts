@@ -1,5 +1,17 @@
-import { ExtensionObject, ISecureChannel, NodeId, RequestHeader, StatusCode, StatusCodeToString, StatusCodeToStringNumber } from 'opcjs-base'
+import {
+    DEFAULT_REQUEST_TIMEOUT_MS,
+    ExtensionObject,
+    type IOpcType,
+    ISecureChannel,
+    NodeId,
+    RequestHeader,
+    ServiceError,
+    StatusCode,
+    StatusCodeToString,
+    StatusCodeToStringNumber,
+} from 'opcjs-base'
 
+import { isChannelLost, toUnknownOutcome } from '../failures.js'
 import { SessionInvalidError } from '../sessions/sessionInvalidError.js'
 
 /**
@@ -46,7 +58,7 @@ export abstract class ServiceBase {
      *
      * Throws `SessionInvalidError` for session-related status codes so callers
      * can detect a dropped session and act accordingly (e.g. reconnect).
-     * Throws a generic `Error` for all other non-Good codes.
+     * Throws a `ServiceError` for all other non-Good codes.
      *
      * @param result  - The `serviceResult` value from the response header.
      * @param context - Short description used in the error message (e.g. "ReadRequest").
@@ -58,7 +70,26 @@ export abstract class ServiceBase {
             throw new SessionInvalidError(result)
         }
 
-        throw new Error(`${context} failed: ${StatusCodeToString(result)} (${StatusCodeToStringNumber(result)})`)
+        throw new ServiceError(
+            `${context} failed: ${StatusCodeToString(result)} (${StatusCodeToStringNumber(result)})`,
+            result,
+        )
+    }
+
+    /**
+     * Sends a request that must not be executed twice, because it may change something on the server.
+     * Every request that is not provably free of side effects belongs here.
+     *
+     * @throws {RequestAbandonedError} If the channel was lost after the request was sent. The server
+     *   may have executed it then. Any other error of a lost channel means that it was not sent.
+     */
+    protected async issueOnce(request: IOpcType): Promise<IOpcType> {
+        const isSent = this.secureChannel.isClosed !== true
+        try {
+            return await this.secureChannel.issueServiceRequest(request)
+        } catch (error) {
+            throw isSent && isChannelLost(error) ? toUnknownOutcome(error) : error
+        }
     }
 
     /**
@@ -75,7 +106,7 @@ export abstract class ServiceBase {
         requestHeader.requestHandle = preAllocatedHandle ?? nextRequestHandle();
         requestHeader.returnDiagnostics = returnDiagnostics;
         requestHeader.auditEntryId = '';
-        requestHeader.timeoutHint = 60000;
+        requestHeader.timeoutHint = this.secureChannel.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
         requestHeader.additionalHeader = ExtensionObject.newEmpty();
 
         return requestHeader;

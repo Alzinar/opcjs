@@ -23,7 +23,7 @@ export class MethodService extends ServiceBase {
         request.methodsToCall = methodsToCall;
 
         this.logger.debug("Sending CallRequest...");
-        const response = await this.secureChannel.issueServiceRequest(request) as CallResponse;
+        const response = await this.issueOnce(request) as CallResponse;
 
         this.checkServiceResult(response.responseHeader?.serviceResult, 'CallRequest')
 

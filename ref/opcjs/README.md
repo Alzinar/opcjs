@@ -49,7 +49,8 @@ list with the control command `TrustClient`.
 
 A third endpoint, `ws://localhost:62553/RefServer`, forwards connections to the first server, but can
 pretend to be too busy: the control command `RejectHello <n>` makes it answer the next `n` Hello
-messages with an Error message (`busyEndpoint.ts`).
+messages with an Error message (`busyEndpoint.ts`). `IgnoreHello <n>` makes it ignore the next `n`
+connections, and `FreezeConnections` those that are already open.
 
 ### Running
 

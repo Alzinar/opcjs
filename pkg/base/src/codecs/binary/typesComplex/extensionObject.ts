@@ -8,6 +8,7 @@ import { CodecError } from '../../codecError.js';
 import type { IReader } from '../../interfaces/iReader.js';
 import type { IWriter } from '../../interfaces/iWriter.js';
 import { ExtensionObject } from '../../../types/extensionObject.js';
+import type { NodeId } from '../../../types/nodeId.js';
 import { ExpandedNodeId } from '../../../types/expandedNodeId.js';
 import { ExtensionObjectEncoding } from '../../../types/extensionObjectEncoding.js';
 import type { IOpcType } from '../../../types/iOpcType.js';
@@ -32,23 +33,39 @@ export function decodeExtensionObject(reader: IReader, decoder: Decoder): Extens
     throw new CodecError(`Invalid ExtensionObject encoding byte: ${encoding}. Must be 0, 1, or 2.`);
   }
 
-  let data: IOpcType | undefined = undefined;
+  if (encoding === ExtensionObjectEncoding.None) {
+    return new ExtensionObject(typeId, encoding);
+  }
 
-  switch (encoding) {
-    case ExtensionObjectEncoding.None: { break; }
-    case ExtensionObjectEncoding.Binary: {
-      const innerReader = new BinaryReader(reader.readByteString() as Uint8Array);
-      data = decoder.decodeWithEncodingId(typeId.identifier as number, innerReader);
-      break;
-    }
-    case ExtensionObjectEncoding.Xml: {
-      const innerReader = new XmlReader(reader.readString() as string);
-      data = decoder.decodeWithEncodingId(typeId.identifier as number, innerReader);
-      break;
+  // Its length determines where the next field begins, whatever the body contains.
+  const body = encoding === ExtensionObjectEncoding.Binary ? reader.readByteString() : reader.readString();
+  const encodingId = getKnownEncodingId(typeId, decoder);
+  if (encodingId !== undefined) {
+    try {
+      return new ExtensionObject(typeId, encoding, decodeBody(encodingId, body, decoder));
+    } catch (error) {
+      if (!decoder.allowsMalformedBody(encodingId)) throw error;
     }
   }
 
-  return new ExtensionObject(typeId, encoding, data);
+  // Copied, as it would otherwise keep the whole received message in memory.
+  const opaqueBody = body instanceof Uint8Array ? new Uint8Array(body) : body;
+  return new ExtensionObject(typeId, encoding, undefined, opaqueBody);
+}
+
+/** The specification and thus the decoder only define numeric ids of namespace 0. */
+function getKnownEncodingId({ namespace, identifier }: NodeId, decoder: Decoder): number | undefined {
+  return namespace === 0 && typeof identifier === 'number' && decoder.knowsEncodingId(identifier)
+    ? identifier
+    : undefined;
+}
+
+function decodeBody(encodingId: number, body: Uint8Array | string | null, decoder: Decoder): IOpcType {
+  if (body === null) {
+    throw new CodecError('An encoded ExtensionObject body must have a length');
+  }
+  const reader = typeof body === 'string' ? new XmlReader(body) : new BinaryReader(body);
+  return decoder.decodeWithEncodingId(encodingId, reader);
 }
 
 /**
@@ -69,6 +86,10 @@ export function encodeExtensionObject(writer: IWriter, value: ExtensionObject, e
     case ExtensionObjectEncoding.None:
       break;
     case ExtensionObjectEncoding.Binary: {
+      if (value.body instanceof Uint8Array || value.body === null) {
+        writer.writeByteString(value.body);
+        break;
+      }
       if (!value.data) {
         throw new CodecError('ExtensionObject with Binary encoding must have data');
       }
@@ -77,6 +98,10 @@ export function encodeExtensionObject(writer: IWriter, value: ExtensionObject, e
       break;
     }
     case ExtensionObjectEncoding.Xml: {
+      if (typeof value.body === 'string' || value.body === null) {
+        writer.writeString(value.body);
+        break;
+      }
       if (!value.data) {
         throw new CodecError('ExtensionObject with Xml encoding must have data');
       }

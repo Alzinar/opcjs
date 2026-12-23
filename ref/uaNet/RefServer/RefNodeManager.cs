@@ -27,11 +27,19 @@ internal sealed class RefNodeManager : CustomNodeManager2
     private Timer? _changeTimer;
     private int _triangle;
     private int _triangleStep = 1;
+    private int _writeCount;
+    private int _callCount;
 
     public RefNodeManager(IServerInternal server, ApplicationConfiguration configuration)
         : base(server, configuration, NamespaceUri)
     {
     }
+
+    /// <summary>How often a client has written the variable Int64Array.</summary>
+    public int WriteCount => Volatile.Read(ref _writeCount);
+
+    /// <summary>How often a client has called the method Add.</summary>
+    public int CallCount => Volatile.Read(ref _callCount);
 
     public override void CreateAddressSpace(IDictionary<NodeId, IList<IReference>> externalReferences)
     {
@@ -41,7 +49,13 @@ internal sealed class RefNodeManager : CustomNodeManager2
 
             _integerVariable = CreateVariable(null, "Integer", DataTypeIds.Int32, ValueRanks.Scalar, 0);
             AddToObjectsFolder(_integerVariable);
-            AddToObjectsFolder(CreateVariable(null, "Int64Array", DataTypeIds.Int64, ValueRanks.OneDimension, new long[] { 0 }));
+            BaseDataVariableState int64Array = CreateVariable(null, "Int64Array", DataTypeIds.Int64, ValueRanks.OneDimension, new long[] { 0 });
+            int64Array.OnSimpleWriteValue = (ISystemContext _, NodeState _, ref object _) =>
+            {
+                Interlocked.Increment(ref _writeCount);
+                return ServiceResult.Good;
+            };
+            AddToObjectsFolder(int64Array);
 
             AddScalarsAndArrays();
             AddNodeIds();
@@ -180,6 +194,7 @@ internal sealed class RefNodeManager : CustomNodeManager2
             new[] { new Argument { Name = "sum", DataType = DataTypeIds.Int32, ValueRank = ValueRanks.Scalar } });
         add.OnCallMethod = (_, _, input, output) =>
         {
+            Interlocked.Increment(ref _callCount);
             output[0] = unchecked((int)input[0] + (int)input[1]);
             return ServiceResult.Good;
         };

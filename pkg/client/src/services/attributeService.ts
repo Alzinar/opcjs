@@ -83,7 +83,7 @@ export class AttributeService extends ServiceBase {
         request.nodesToWrite = nodesToWrite;
 
         this.logger.debug("Sending WriteRequest...");
-        const response = await this.secureChannel.issueServiceRequest(request) as WriteResponse;
+        const response = await this.issueOnce(request) as WriteResponse;
 
         this.checkServiceResult(response.responseHeader?.serviceResult, 'WriteRequest')
 

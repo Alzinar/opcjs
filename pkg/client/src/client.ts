@@ -20,13 +20,34 @@ import {
   ChannelSecurity,
   createDefaultCertificateStore,
   type ExtensionObject,
+  MAX_TIMER_DELAY_MS,
   StatusCode,
 } from 'opcjs-base'
 
 import { ConnectionAttempts } from './connectionAttempts.js'
+import type { DisconnectOptions } from './disconnectOptions.js'
+import {
+  isConnectionLost,
+  isOutcomeUnknown,
+  isServerHalted,
+  isSessionInvalid,
+  isTemporary,
+  needsNewConnection,
+  toUnknownOutcome,
+} from './failures.js'
 import { HelloRejectedError } from './helloRejectedError.js'
+import { ReconnectDelay } from './reconnectDelay.js'
+import {
+  callApplication,
+  type RecoveryFailure,
+  RecoveryFailureReporter,
+} from './recoveryFailure.js'
 import { SharedOperation } from './sharedOperation.js'
-import { openTransportConnection, type TransportConnection } from './transportConnection.js'
+import {
+  closeTransportConnection,
+  openTransportConnection,
+  type TransportConnection,
+} from './transportConnection.js'
 import { waitAtMost } from './waitAtMost.js'
 import { SessionHandler } from './sessions/sessionHandler.js'
 import { Session } from './sessions/session.js'
@@ -72,28 +93,11 @@ const HAS_PROPERTY_REF_TYPE_ID = NodeId.newNumeric(0, 46)
  * A server that sends MinDateTime for EstimatedReturnTime does not expect to restart.
  */
 const OPC_UA_MIN_DATE_TIME_MS = -11_644_473_600_000
+/** Subscriptions end with their Session, unless they are transferred (OPC UA Part 4, §5.7.4.1). */
+const SESSION_REPLACED_MESSAGE =
+  'The server did not keep the Session of the client, so its subscriptions are lost'
 /** How long closing a connection may wait for the server, in milliseconds. */
 const CLOSE_TIMEOUT_MS = 5_000
-
-/**
- * A spec-conformant server may reject any in-flight service request with a
- * Bad_ServerHalted/Bad_Shutdown ServiceFault once it starts shutting down (OPC UA Part 4,
- * §5.13.5). `SecureChannelFacade` surfaces a ServiceFault as a plain `Error` whose message
- * embeds the response header JSON (no typed status-code property), so this checks the
- * message text for the ServiceFault's `serviceResult`.
- */
-function isServerHaltedError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false
-  }
-  const match = /"serviceResult":(\d+)/.exec(err.message)
-  if (!match) {
-    return false
-  }
-  const serviceResult = Number(match[1])
-  return serviceResult === StatusCode.BadServerHalted || serviceResult === StatusCode.BadShutdown
-}
-
 
 export class Client {
   private endpointUrl: string
@@ -116,14 +120,21 @@ export class Client {
   private selectedEndpoint?: EndpointDescription
   /** Result of the last getEndpoints() call, compared with the endpoints of the session. */
   private discoveredEndpoints?: EndpointDescription[]
-  /** Set to true while a shutdown-triggered reconnect is pending to avoid duplicate attempts. */
+  /** Set to true from a shutdown announcement until its reconnect begins, to avoid duplicates. */
   private shutdownReconnectPending = false
-  private shutdownReconnectTimer?: ReturnType<typeof setTimeout>
+  /** Runs until the next reconnect that the client makes on its own. */
+  private reconnectTimer?: ReturnType<typeof setTimeout>
+  private reconnectDelay: ReconnectDelay
   /**
    * Attempts to connect since the last connect(). Stopped by disconnect(), so that a reconnect still
    * under way does not open a new session, and when the server keeps rejecting the connection.
    */
   private connectionAttempts = new ConnectionAttempts()
+  /**
+   * End operations that do not belong to the current connection: calls of `getEndpoints()`, and the
+   * closing of earlier connections. Only a forced disconnect calls them.
+   */
+  private readonly aborts = new Set<(reason: Error) => void>()
   /** Several reconnects at a time would take the Session away from each other's channel. */
   private readonly sharedReconnect = new SharedOperation()
   /** Several new Sessions at a time would stay open on the server, except for the last one. */
@@ -137,8 +148,13 @@ export class Client {
   private establishingSession?: Promise<void>
   /** Closing of all connections so far. */
   private closing?: Promise<void>
-  /** Set to true while a publish-loop-error reconnect is pending to avoid duplicate attempts. */
-  private publishLoopReconnectPending = false
+  /**
+   * The client makes no more reconnects on its own, as the server refused it for good or announced
+   * that it will not come back. Reset when connect() or a request of the application has opened a new
+   * connection after all.
+   */
+  private hasGivenUp = false
+  private readonly recoveryFailures = new RecoveryFailureReporter(() => this.onRecoveryFailed)
   /** Most recently read NamespaceArray from the server (Session Client Renew NodeIds). */
   private namespaceTable?: NamespaceTable
 
@@ -162,8 +178,8 @@ export class Client {
    * expect to restart (OPC UA Part 5, Section 12.6 — Base Info Client Estimated Return Time
    * conformance unit).
    *
-   * When this fires the automatic reconnect is suppressed. The application is responsible for
-   * deciding whether to keep the `Client` instance or dispose it.
+   * When this fires, the client no longer reconnects on its own. It only tries again when the
+   * application calls `connect()` or sends a request, and resumes its work if that succeeds.
    *
    * @example
    * ```ts
@@ -193,6 +209,31 @@ export class Client {
    */
   onServerShutdown?: () => void
 
+  /**
+   * Called when something is lost that the client does not restore on its own:
+   *
+   * - `affected: 'connection'`: the client has stopped reconnecting, because the server refused it
+   *   for good (e.g. the login or the certificate), rejected the connection 10 times in a row, or
+   *   announced that it will not restart (after `onPermanentShutdown`). Refusals that may be
+   *   temporary, e.g. `BadTooManySessions`, do not end the reconnects. Called once each time the
+   *   client stops; the next request still tries to connect once.
+   * - `affected: 'subscriptions'`: the server does not have these subscriptions any more, or does not
+   *   report anything for them. The connection itself works, or is being restored.
+   *
+   * It is not called after `disconnect()`, nor if `connect()` itself fails. `connect()` and
+   * `subscribe()` may be called from within the callback. Without a callback, the client logs an
+   * error.
+   *
+   * @example
+   * ```ts
+   * client.onRecoveryFailed = (failure) => {
+   *   if (failure.affected === 'connection') showError(failure.error)
+   *   else void subscribeAgain()
+   * }
+   * ```
+   */
+  onRecoveryFailed?: (failure: RecoveryFailure) => void
+
   getSession(): Session {
     if (!this.session) {
       throw new Error('No session available')
@@ -220,13 +261,21 @@ export class Client {
       // the underlying service objects that are bound to the (now-dead) old channel.
       this.subscriptionHandler.updateServices(newSubService, newMonService, this.methodService)
     } else {
-      this.subscriptionHandler = new SubscriptionHandler(newSubService, newMonService, undefined, this.methodService)
+      this.subscriptionHandler = new SubscriptionHandler(
+        newSubService,
+        newMonService,
+        undefined,
+        this.methodService,
+        this.configuration.requestTimeoutMs,
+      )
     }
 
     // Wire callbacks on the handler (fresh or reused).
     this.subscriptionHandler.onShutdown = () => this.handleServerShutdownDetected()
     // Wire the publish-error callback so a dead publish loop triggers a reconnect.
     this.subscriptionHandler.onPublishError = () => this.handlePublishLoopError()
+    this.subscriptionHandler.onSubscriptionsLost = (subscriptionIds, error) =>
+      this.recoveryFailures.report({ affected: 'subscriptions', subscriptionIds, error })
 
     // Refresh the NamespaceArray after every session (re-)establishment; fire-and-forget.
     void this.refreshNamespaceTable()
@@ -276,44 +325,91 @@ export class Client {
   }
 
   /**
-   * Executes `fn` and, if it throws a `SessionInvalidError`, creates a fresh
-   * session and retries the operation exactly once.
+   * Executes `fn`. If that fails because the connection was lost or the Session has expired, it
+   * restores both and executes `fn` once more: it activates the Session again on a new channel, or
+   * creates a new one if the server does not know it any more (OPC UA Part 4, Section 6.7).
    *
-   * This covers the reactive case: a service call reveals that the server has
-   * already dropped the session (e.g. due to timeout). The new session is
-   * established transparently before re-running the original operation.
+   * A request that changes something must not be executed twice, though. Unless `isRepeatable` is
+   * set, `fn` is only executed again if the first request provably had no effect: it was never sent,
+   * or the server answered that there is no Session for it. If the outcome is unknown, this method
+   * fails with a `RequestAbandonedError`, and the client reconnects in the background.
    *
-   * For any other error (e.g. transport-level failures when the SecureChannel
-   * drops), this method attempts to reconnect the channel and reactivate the
-   * existing session first — falling back to a brand-new session only when
-   * reactivation fails — before retrying the operation once.
+   * A request that the server does not answer in time is never executed again: it may still be
+   * processed. The same goes for one that the server refused, since it would do so again.
    *
    * While `connect()` is under way, `fn` is only executed after it; if it fails, so does this method.
+   * Without a `connect()` that was successful, it fails at once.
+   *
+   * @param isRepeatable - Whether executing `fn` twice does no harm. Only set it for services that
+   *   the specification defines without any effect on the server.
    */
-  private async withSessionRefresh<T>(fn: () => Promise<T>): Promise<T> {
+  private async withSessionRefresh<T>(
+    fn: () => Promise<T>,
+    { isRepeatable = false } = {},
+  ): Promise<T> {
     if (this.connecting) await this.connecting
     const attempts = this.connectionAttempts
     attempts.throwIfStopped()
+    // All services exist from connect() to disconnect(), also while the connection is replaced.
+    if (!this.attributeService) {
+      throw new Error('Not connected: call connect() before sending requests')
+    }
+    try {
+      return await this.runWithRecovery(attempts, fn, isRepeatable)
+    } catch (error) {
+      // If the application disconnected, or the client gave up, any other error only follows from it.
+      const reason = attempts.stopReason ?? error
+      throw !isRepeatable && isOutcomeUnknown(error) ? toUnknownOutcome(reason as Error) : reason
+    }
+  }
+
+  private async runWithRecovery<T>(
+    attempts: ConnectionAttempts,
+    fn: () => Promise<T>,
+    isRepeatable: boolean,
+  ): Promise<T> {
     const session = this.session
     try {
-      return await fn()
-    } catch (err) {
-      if (attempts.stopReason) {
-        // The application disconnected, or the client gave up, while the request was under way.
-        throw attempts.stopReason instanceof HelloRejectedError ? attempts.stopReason : err
-      }
+      return await this.runOnce(fn, isRepeatable)
+    } catch (error) {
+      if (!isRepeatable && isOutcomeUnknown(error)) throw error
+      attempts.throwIfStopped()
+      if (!needsNewConnection(error)) throw error
 
       // Another request may have noticed the same problem and solved it in the meantime. Replacing
       // the Session once more would leave the current one open on the server.
       const isRecovered = this.session !== undefined && this.session !== session
-      if (!isRecovered) {
-        await this.recoverFrom(err)
-      }
-
-      // Retry once.  If it fails again the error propagates.
-      this.logger.info('Retrying operation.')
-      return await fn()
+      if (!isRecovered) await this.recoverFrom(error)
     }
+    // Only once: if it fails again, the error propagates.
+    attempts.throwIfStopped()
+    this.logger.info('Retrying operation.')
+    return this.runOnce(fn, isRepeatable)
+  }
+
+  /** Executes `fn`, and restores the connection in the background if nobody else does. */
+  private async runOnce<T>(fn: () => Promise<T>, isRepeatable: boolean): Promise<T> {
+    const session = this.session
+    try {
+      return await fn()
+    } catch (error) {
+      if (!isRepeatable && isOutcomeUnknown(error) && this.session === session) {
+        this.reconnectInBackground('a request was interrupted')
+      }
+      throw error
+    }
+  }
+
+  /** Continues with everything the client does on its own, on a connection that was replaced. */
+  private resumeWork(): void {
+    this.stopTimers()
+    this.hasGivenUp = false
+    this.reconnectDelay.start()
+    this.initServices()
+    // initServices() preserves entries and updates service references.
+    // Restart the loop so notifications resume on the re-established channel.
+    this.subscriptionHandler?.restartPublishLoop()
+    this.startKeepAlive()
   }
 
   /** Establishes a usable Session after a request failed with `error`. */
@@ -328,15 +424,10 @@ export class Client {
       return
     }
 
-    // Possibly a channel drop: attempt reconnect + ActivateSession on existing session
-    // before giving up and creating a brand-new session (OPC UA Part 4 Session Auto Reconnect).
     this.logger.info('Service call failed, attempting channel reconnect and session reactivation...')
     try {
-      await this.reconnectAndReactivate()
-      this.initServices()
-      this.logger.info('Reconnected successfully.')
+      await this.recoverConnection()
     } catch (reconnectError) {
-      this.logger.warn('Channel reconnect failed:', reconnectError)
       // The original error is more meaningful to the caller, unless the client gave up for good.
       throw reconnectError instanceof HelloRejectedError ? reconnectError : error
     }
@@ -356,6 +447,7 @@ export class Client {
     )
     attempts.throwIfStopped()
     this.session = session
+    this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
     this.initServices()
     this.logger.info('Session refreshed.')
   }
@@ -371,24 +463,32 @@ export class Client {
   }
 
   /**
-   * Starts a periodic keep-alive timer that reads Server_ServerStatus when no subscription is
-   * active. OPC UA Part 4, Section 5.7.1 requires clients to keep the session alive; when no
-   * subscription Publish loop is running this is the only mechanism that does so.
+   * Starts a periodic keep-alive timer that reads Server_ServerStatus, unless a subscription
+   * already makes the server send something at least as often. OPC UA Part 4, Section 5.7.1 requires
+   * clients to keep the session alive; when no subscription Publish loop is running this is the only
+   * mechanism that does so.
+   *
+   * If the server does not answer in time, if the connection is closed, or if the Session has
+   * expired, the client reconnects (OPC UA Part 4, Section 6.7).
    *
    * The keep-alive read also serves as the **Detect Shutdown** mechanism (Session Client Detect
    * Shutdown conformance unit): when the returned `ServerStatusDataType.state` equals
    * `ServerStateEnum.Shutdown` the client schedules a reconnect after
-   * `SHUTDOWN_RECONNECT_DELAY_MS` to let the server finish its shutdown sequence.
+   * `shutdownReconnectDelayMs` to let the server finish its shutdown sequence.
    */
   private startKeepAlive(): void {
     this.stopKeepAlive()
+    const attempts = this.connectionAttempts
     this.keepAliveTimer = setInterval(() => {
-      if (this.subscriptionHandler?.hasActiveSubscription()) {
+      if (this.subscriptionHandler?.reportsWithin(this.configuration.keepAliveIntervalMs)) {
         // The subscription publish loop is already keeping the session alive.
         return
       }
       if (this.attributeService) {
+        const { session } = this
         void this.attributeService.ReadValue([SERVER_STATUS_NODE_ID]).then((results) => {
+          // The answer may belong to a connection that disconnect() or connect() has ended.
+          if (attempts.stopReason) return
           // Navigate through the Variant/ExtensionObject wrappers: results[0].value is a
           // Variant whose .value is an ExtensionObject whose .data is the ServerStatusDataType.
           const variant = results[0]?.value as { value?: ExtensionObject } | undefined
@@ -397,13 +497,18 @@ export class Client {
             this.handleServerShutdownDetected()
           }
         }).catch((err) => {
+          // disconnect() or connect() may have been called in the meantime, or a request may have
+          // replaced the Session.
+          if (attempts.stopReason || this.session !== session) return
           this.logger.warn('Keep-alive read failed:', err)
           // A spec-conformant server (OPC UA Part 4, §5.13.5) may reject any in-flight
           // service request — including this keep-alive read itself — with a
           // Bad_ServerHalted/Bad_Shutdown ServiceFault once it starts shutting down,
           // instead of (or in addition to) reporting Shutdown via a successful read.
-          if (isServerHaltedError(err)) {
+          if (isServerHalted(err)) {
             this.handleServerShutdownDetected()
+          } else if (isConnectionLost(err) || isSessionInvalid(err)) {
+            this.reconnectInBackground('the keep-alive failed')
           }
         })
       }
@@ -417,9 +522,9 @@ export class Client {
 
   /** Cancels everything the client does on its own while it is connected. */
   private stopTimers(): void {
-    clearTimeout(this.shutdownReconnectTimer)
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = undefined
     this.shutdownReconnectPending = false
-    this.publishLoopReconnectPending = false
     this.stopKeepAlive()
   }
 
@@ -434,9 +539,9 @@ export class Client {
    * attributed service is not yet available.  Fires `onPermanentShutdown` and suppresses the
    * reconnect when the server sends `MinDateTime`.
    *
-   * Only one reconnect attempt is scheduled at a time; a second detection while one is already
-   * pending is silently ignored — `onServerShutdown` fires only for the detection that starts
-   * the pending reconnect.
+   * Until then, the client only connects if the application sends a request (OPC UA Part 5,
+   * Section 12.6). A second detection while the reconnect is pending is silently ignored —
+   * `onServerShutdown` fires only for the first one.
    */
   private handleServerShutdownDetected(): void {
     if (this.shutdownReconnectPending) {
@@ -445,36 +550,23 @@ export class Client {
     this.shutdownReconnectPending = true
     this.stopKeepAlive()
     this.logger.warn('Server shutdown detected; reading EstimatedReturnTime...')
-    this.onServerShutdown?.()
+    callApplication('onServerShutdown', () => this.onServerShutdown?.())
     const attempts = this.connectionAttempts
     void this.computeReconnectDelayMs().then((delayMs) => {
-      if (attempts.stopReason) {
-        // disconnect() or connect() was called in the meantime.
-        return
-      }
+      // In the meantime, disconnect() or connect() may have been called, or a request may have
+      // restored the connection.
+      if (attempts.stopReason || !this.shutdownReconnectPending) return
       if (delayMs === null) {
         this.logger.warn(
           'Server indicated it will not restart (MinDateTime). Firing onPermanentShutdown.',
         )
-        this.onPermanentShutdown?.()
-        this.shutdownReconnectPending = false
+        this.giveUp(new Error('The server announced that it will not restart'))
+        // Called last, since it may call connect().
+        callApplication('onPermanentShutdown', () => this.onPermanentShutdown?.())
         return
       }
       this.logger.warn(`Scheduling reconnect in ${delayMs} ms...`)
-      this.shutdownReconnectTimer = setTimeout(() => {
-        void this.reconnectAndReactivate()
-          .then(() => {
-            this.initServices()
-            this.startKeepAlive()
-            this.logger.info('Reconnected after server shutdown.')
-          })
-          .catch((err) => {
-            this.logger.warn('Reconnect after server shutdown failed:', err)
-          })
-          .finally(() => {
-            this.shutdownReconnectPending = false
-          })
-      }, delayMs)
+      this.scheduleReconnect(delayMs)
     })
   }
 
@@ -484,30 +576,96 @@ export class Client {
    * channel, reinitialises services (preserving the existing subscription entries), and
    * restarts the loop so notifications resume transparently.
    *
-   * Only one reconnect attempt is scheduled at a time; duplicate firings are ignored.
+   * Not called for errors that would occur again and again, see `SubscriptionHandler`.
    */
   private handlePublishLoopError(): void {
-    if (this.publishLoopReconnectPending) {
+    this.reconnectInBackground('the publish loop failed')
+  }
+
+  /**
+   * Replaces a connection that does not work any more, unless that is already planned or pointless.
+   * Repeated until it succeeds, see `handleFailedReconnect()`.
+   */
+  private reconnectInBackground(cause: string): void {
+    const isPlanned =
+      this.sharedReconnect.isRunning ||
+      this.reconnectTimer !== undefined ||
+      this.shutdownReconnectPending
+    if (isPlanned || this.hasGivenUp || this.connectionAttempts.stopReason) return
+
+    this.stopKeepAlive()
+    const delayMs = this.reconnectDelay.afterLoss()
+    this.logger.warn(`Reconnecting in ${delayMs} ms, because ${cause}...`)
+    if (delayMs === 0) this.startReconnect()
+    else this.scheduleReconnect(delayMs)
+  }
+
+  private scheduleReconnect(delayMs: number): void {
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = setTimeout(
+      () => {
+        this.reconnectTimer = undefined
+        this.shutdownReconnectPending = false
+        this.startReconnect()
+      },
+      // Longer times would let the timer expire at once.
+      Math.min(delayMs, MAX_TIMER_DELAY_MS),
+    )
+  }
+
+  private startReconnect(): void {
+    // Nobody waits for the result; handleFailedReconnect() takes care of errors.
+    this.recoverConnection().catch(() => undefined)
+  }
+
+  /**
+   * Replaces the connection and continues with everything the client does on its own. Callers that
+   * need this at the same time share a single run.
+   */
+  private recoverConnection(): Promise<void> {
+    const attempts = this.connectionAttempts
+    return this.sharedReconnect.run(async () => {
+      this.stopKeepAlive()
+      try {
+        await this.reconnectAndReactivate()
+        attempts.throwIfStopped()
+      } catch (error) {
+        this.handleFailedReconnect(attempts, error as Error)
+        throw error
+      }
+      this.resumeWork()
+      this.logger.info('Reconnected successfully.')
+    })
+  }
+
+  /** Plans the next attempt, or gives up if the server would only refuse the client again. */
+  private handleFailedReconnect(attempts: ConnectionAttempts, error: Error): void {
+    // After disconnect() or connect() there is nothing left to restore.
+    const { stopReason } = attempts
+    if (stopReason && !(stopReason instanceof HelloRejectedError)) return
+    if (attempts !== this.connectionAttempts) return
+
+    this.logger.warn('Reconnect failed:', error)
+    if (stopReason || !isTemporary(error)) {
+      this.giveUp(error)
       return
     }
-    this.publishLoopReconnectPending = true
-    this.stopKeepAlive()
-    this.logger.warn('Publish loop error — attempting to reconnect and restart publish loop...')
-    void this.reconnectAndReactivate()
-      .then(() => {
-        this.initServices()
-        // initServices() preserves entries and updates service references.
-        // Restart the loop so notifications resume on the re-established channel.
-        this.subscriptionHandler?.restartPublishLoop()
-        this.startKeepAlive()
-        this.logger.info('Reconnected after publish loop error; publish loop restarted.')
-      })
-      .catch((err) => {
-        this.logger.warn('Reconnect after publish loop error failed:', err)
-      })
-      .finally(() => {
-        this.publishLoopReconnectPending = false
-      })
+    // This may have been an additional attempt for a request of the application.
+    const isPlanned = this.reconnectTimer !== undefined || this.shutdownReconnectPending
+    if (!isPlanned && !this.hasGivenUp) {
+      this.scheduleReconnect(this.reconnectDelay.afterFailure())
+    }
+  }
+
+  /**
+   * Stops everything the client does on its own, and tells the application why. The next request
+   * still tries to connect, unless the server rejected the connection too often.
+   */
+  private giveUp(error: Error): void {
+    this.stopTimers()
+    if (this.hasGivenUp) return
+    this.hasGivenUp = true
+    this.recoveryFailures.report({ affected: 'connection', error })
   }
 
   /**
@@ -575,20 +733,31 @@ export class Client {
   async getEndpoints(): Promise<EndpointDescription[]> {
     // Independent of the connection of this client, so that it also works after disconnect() and
     // after the client gave up connecting.
-    return this.discoverEndpoints(new ConnectionAttempts())
+    const attempts = new ConnectionAttempts()
+    return this.makeAbortable(attempts, this.discoverEndpoints(attempts))
+  }
+
+  /** Lets a forced disconnect end `operation`, which has to react when `attempts` are aborted. */
+  private async makeAbortable<T>(attempts: ConnectionAttempts, operation: Promise<T>): Promise<T> {
+    const abort = (reason: Error): void => attempts.abort(reason)
+    this.aborts.add(abort)
+    try {
+      return await operation
+    } finally {
+      this.aborts.delete(abort)
+    }
   }
 
   private async discoverEndpoints(attempts: ConnectionAttempts): Promise<EndpointDescription[]> {
-    const { ws, sc } = await this.openTransportAndChannel(attempts)
+    const connection = await this.openTransportAndChannel(attempts)
     try {
-      const discoveryService = new DiscoveryService(sc)
+      const discoveryService = new DiscoveryService(connection.sc)
       this.discoveredEndpoints = await attempts.waitFor(
         discoveryService.getEndpoints(this.endpointUrl),
       )
       return this.discoveredEndpoints
     } finally {
-      sc.close()
-      ws.close()
+      closeTransportConnection(connection, attempts)
     }
   }
 
@@ -619,6 +788,7 @@ export class Client {
     const previousConnectionClosed = this.closeConnection(new Error('connect() was called again.'))
     const attempts = new ConnectionAttempts()
     this.connectionAttempts = attempts
+    this.reconnectDelay = new ReconnectDelay(this.configuration)
     this.selectedEndpoint = endpoint
     if (endpoint && !this.discoveredEndpoints?.includes(endpoint)) {
       // The endpoint was obtained elsewhere, so the known list may belong to another server.
@@ -629,12 +799,12 @@ export class Client {
     }
 
     await previousConnectionClosed
+    attempts.throwIfStopped()
     await this.establishSession(attempts, await this.openSessionChannel(attempts))
     attempts.throwIfStopped()
 
     this.logger.debug('Initializing services...')
-    this.initServices()
-    this.startKeepAlive()
+    this.resumeWork()
   }
 
   /**
@@ -650,11 +820,13 @@ export class Client {
   ): Promise<void> {
     return this.trackSession(
       (async () => {
+        // Without a channel, everything below fails at once instead of waiting for the server.
+        const ignoreAbort = attempts.onAbort(() => closeTransportConnection({ ws, sc }, attempts))
         try {
           const sessionHandler = new SessionHandler(
             sc,
             this.configuration,
-            await this.resolveCertificateStore(),
+            await attempts.waitFor(this.resolveCertificateStore()),
             this.discoveredEndpoints,
           )
           attempts.throwIfStopped()
@@ -664,17 +836,25 @@ export class Client {
           this.secureChannel = sc
           this.secureChannelFacade = sc
           this.ws = ws
+          if (session.getAuthToken() !== previous?.getAuthToken()) {
+            // The subscriptions belong to the previous Session, and the client cannot transfer them.
+            this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
+          }
         } catch (error) {
           // Do not keep a channel to a server whose identity could not be verified.
-          sc.close()
-          ws.close()
+          closeTransportConnection({ ws, sc }, attempts)
           throw error
+        } finally {
+          ignoreAbort()
         }
       })(),
     )
   }
 
-  /** Obtains a Session, or closes it if the attempts were stopped in the meantime. */
+  /**
+   * Obtains a Session, or closes it if the attempts were stopped in the meantime. After a forced
+   * disconnect, there is nothing left to close it with.
+   */
   private async obtainSession(
     attempts: ConnectionAttempts,
     sessionHandler: SessionHandler,
@@ -688,7 +868,7 @@ export class Client {
       attempts.throwIfStopped()
       return session
     } catch (error) {
-      if (attempts.stopReason) await sessionHandler.closeUnusedSession()
+      if (attempts.stopReason && !attempts.isAborted) await sessionHandler.closeUnusedSession()
       throw error
     }
   }
@@ -765,8 +945,7 @@ export class Client {
     try {
       this.enforceChannelSecurityConfig(channel.sc)
     } catch (error) {
-      channel.sc.close()
-      channel.ws.close()
+      closeTransportConnection(channel, attempts)
       throw error
     }
     return channel
@@ -786,11 +965,13 @@ export class Client {
     if (!endpoint || isUnsecured(endpoint)) {
       return ChannelSecurity.none
     }
-    return createChannelSecurity(
-      endpoint,
-      this.endpointUrl,
-      securityConfiguration,
-      await this.resolveCertificateStore(),
+    return attempts.waitFor(
+      createChannelSecurity(
+        endpoint,
+        this.endpointUrl,
+        securityConfiguration,
+        await attempts.waitFor(this.resolveCertificateStore()),
+      ),
     )
   }
 
@@ -815,8 +996,7 @@ export class Client {
       await attempts.waitFor(sc.openSecureChannel());
       attempts.throwIfStopped();
     } catch (error) {
-      sc.close();
-      ws.close();
+      closeTransportConnection({ ws, sc }, attempts);
       throw error;
     }
     this.logger.debug("Secure channel established.");
@@ -863,20 +1043,8 @@ export class Client {
    * out, the client SHOULD reuse the existing session by calling ActivateSession
    * on the new channel.  Only if that fails should the client create a new session.
    */
-  private reconnectAndReactivate(): Promise<void> {
+  private async reconnectAndReactivate(): Promise<void> {
     const attempts = this.connectionAttempts
-    return this.sharedReconnect.run(async () => {
-      try {
-        await this.reconnect(attempts)
-      } catch (error) {
-        // After the client gave up, there is nothing left to do until connect() is called.
-        if (attempts.stopReason && attempts === this.connectionAttempts) this.stopTimers()
-        throw error
-      }
-    })
-  }
-
-  private async reconnect(attempts: ConnectionAttempts): Promise<void> {
     attempts.throwIfStopped()
     // The Session that is being created on the old channel is the one to activate on the new one.
     await waitAtMost(CLOSE_TIMEOUT_MS, this.establishingSession)
@@ -884,7 +1052,7 @@ export class Client {
 
     this.logger.info('Tearing down dead channel before reconnect...')
     const previous = this.session
-    this.detachChannel()()
+    this.detachChannel(attempts)()
     this.sharedSessionRefresh.abandon()
 
     await this.establishSession(attempts, await this.openSessionChannel(attempts), previous)
@@ -895,20 +1063,19 @@ export class Client {
    *
    * @returns Closes the channel and the WebSocket, which may already be dead.
    */
-  private detachChannel(): () => void {
-    const { secureChannelFacade, ws } = this
+  private detachChannel(attempts: ConnectionAttempts): () => void {
+    const { secureChannelFacade: sc, ws } = this
     this.sessionHandler = undefined
     this.secureChannelFacade = undefined
     this.secureChannel = undefined
     this.ws = undefined
     return () => {
-      try { secureChannelFacade?.close() } catch { /* already dead */ }
-      try { ws?.close() } catch { /* already dead */ }
+      if (sc && ws) closeTransportConnection({ ws, sc }, attempts)
     }
   }
 
   /**
-   * Gracefully disconnects from the OPC UA server.
+   * Disconnects from the OPC UA server.
    *
    * Sequence per OPC UA Part 4, Section 5.7.4:
    * 1. CloseSession (deleteSubscriptions=true) so the server frees all resources.
@@ -919,10 +1086,28 @@ export class Client {
    * when the session has already expired on the server side.
    *
    * A connect or reconnect that is still under way fails, and closes what it has opened so far.
+   *
+   * With `force`, the client drops all of this at once instead: the socket, the channel with its
+   * keys, the Session, the Subscriptions and all timers are gone when this method returns, and
+   * operations that are still under way fail, including `getEndpoints()` and an earlier
+   * `disconnect()`. The server is not told, so the Session stays open there until it times out.
+   *
+   * Afterwards, all requests fail until `connect()` is called again.
+   *
+   * @example
+   * ```ts
+   * await client.disconnect({ force: true })
+   * ```
    */
-  async disconnect(): Promise<void> {
-    this.logger.info('Disconnecting from OPC UA server...')
-    await this.closeConnection(new Error('The client was disconnected.'))
+  async disconnect({ force = false }: DisconnectOptions = {}): Promise<void> {
+    this.logger.info(force ? 'Dropping the connection...' : 'Disconnecting from OPC UA server...')
+    const reason = new Error('The client was disconnected.')
+    if (force) {
+      this.connectionAttempts.abort(reason)
+      for (const abort of [...this.aborts]) abort(reason)
+    }
+    // After a forced disconnect, it only waits until the operations that were ended have noticed it.
+    await this.closeConnection(reason)
     this.logger.info('Disconnected.')
   }
 
@@ -934,17 +1119,23 @@ export class Client {
    * @param reason - Error for the operations that are ended.
    */
   private closeConnection(reason: Error): Promise<void> {
-    const closing = Promise.all([this.closing, this.closeCurrentConnection(reason)]).then(() => undefined)
+    const closing = Promise.all([
+      this.closing,
+      this.makeAbortable(this.connectionAttempts, this.closeCurrentConnection(reason)),
+    ]).then(() => undefined)
     this.closing = closing
     return closing
   }
 
   private async closeCurrentConnection(reason: Error): Promise<void> {
-    this.connectionAttempts.stop(reason)
+    const attempts = this.connectionAttempts
+    attempts.stop(reason)
     this.connecting = undefined
     this.sharedReconnect.abandon()
     this.sharedSessionRefresh.abandon()
     this.stopTimers()
+    this.recoveryFailures.cancel()
+    this.hasGivenUp = false
     // Detach reconnect callbacks before tearing down the channel below: closing it
     // rejects any in-flight Publish request, which would otherwise trigger an
     // unwanted auto-reconnect right after an intentional disconnect.
@@ -952,18 +1143,30 @@ export class Client {
 
     const { session, sessionHandler, establishingSession } = this
     this.session = undefined
-    const closeChannel = this.detachChannel()
+    this.clearServices()
+    const closeChannel = this.detachChannel(attempts)
 
+    // A forced disconnect may follow while this method waits for the server.
+    const ignoreAbort = attempts.onAbort(closeChannel)
     // It may be creating a new Session with the same handler, which then is the one to close.
     await establishingSession?.catch(() => undefined)
-    if (session && sessionHandler) {
+    if (session && sessionHandler && !attempts.isAborted) {
       const sessionClosed = sessionHandler.closeSession(true).catch((err: unknown) => {
         // Session may already be gone on the server; log and continue teardown.
         this.logger.warn('CloseSession failed (continuing teardown):', err)
       })
       await waitAtMost(CLOSE_TIMEOUT_MS, sessionClosed)
     }
+    ignoreAbort()
     closeChannel()
+  }
+
+  /** Drops the services of a Session, as they keep its secret `authenticationToken`. */
+  private clearServices(): void {
+    this.attributeService = undefined
+    this.methodService = undefined
+    this.browseService = undefined
+    this.subscriptionHandler = undefined
   }
 
   /**
@@ -984,9 +1187,9 @@ export class Client {
   read(ids: NodeId[], options?: RequestOptions): Promise<ReadValueResult[]> & { requestHandle: number } {
     const requestHandle = nextRequestHandle()
     const promise = this.withSessionRefresh(async () => {
-      const result = await this.attributeService?.ReadValue(ids, 0, undefined, options?.returnDiagnostics, requestHandle)
-      return result?.map(r => new ReadValueResult(r.value, r.statusCode, r.diagnosticInfo)) ?? []
-    })
+      const result = await this.attributeService!.ReadValue(ids, 0, undefined, options?.returnDiagnostics, requestHandle)
+      return result.map(r => new ReadValueResult(r.value, r.statusCode, r.diagnosticInfo))
+    }, { isRepeatable: true })
     return Object.assign(promise, { requestHandle })
   }
 
@@ -1005,6 +1208,8 @@ export class Client {
    * @param value - Scalar, or homogeneous non-empty array, of OPC UA values.
    * @param options - Request options (e.g. `returnDiagnostics`).
    * @returns A promise resolving to the OPC UA StatusCode of the write.
+   * @throws {RequestAbandonedError} If the connection was lost before the server answered. The client
+   *   does not repeat the write, as the server may have executed it.
    */
   write(
     nodeId: NodeId,
@@ -1036,6 +1241,8 @@ export class Client {
    * @param inputArguments - Input argument Variants (default: empty).
    * @param options - Request options (e.g. `returnDiagnostics`).
    * @returns A promise resolving to the CallMethodResult, with `requestHandle` available synchronously.
+   * @throws {RequestAbandonedError} If the connection was lost before the server answered. The client
+   *   does not repeat the call, as the server may have executed it.
    */
   callMethod(
     objectId: NodeId,
@@ -1079,7 +1286,7 @@ export class Client {
     const promise = this.withSessionRefresh(() => {
       const visited = new Set<string>()
       return this.browseRecursive(nodeId, recursive, visited, options?.returnDiagnostics ?? 0, requestHandle)
-    })
+    }, { isRepeatable: true })
     return Object.assign(promise, { requestHandle })
   }
 
@@ -1164,6 +1371,8 @@ export class Client {
    * Publish pipeline (Publish is a per-Session service, not per-Subscription).
    *
    * @returns A handle with the server-assigned ID and revised settings.
+   * @throws {RequestAbandonedError} If the connection was lost before the server answered. The client
+   *   does not repeat the request, as the server may have created the Subscription.
    */
   async subscribe(
     ids: NodeId[],
@@ -1173,7 +1382,7 @@ export class Client {
     if (!this.subscriptionHandler) {
       throw new Error('Not connected: call connect() before subscribe()')
     }
-    return this.subscriptionHandler.subscribe(ids, callback, options)
+    return this.withSessionRefresh(() => this.subscriptionHandler!.subscribe(ids, callback, options))
   }
 
   /** Monitors EventNotifier nodes and delivers event fields in filter select order. */
@@ -1185,7 +1394,9 @@ export class Client {
     if (!this.subscriptionHandler) {
       throw new Error('Client is not connected')
     }
-    return this.subscriptionHandler.subscribeEvent(ids, callback, options)
+    return this.withSessionRefresh(() =>
+      this.subscriptionHandler!.subscribeEvent(ids, callback, options),
+    )
   }
 
   /**
@@ -1250,7 +1461,7 @@ export class Client {
     if (!this.session) {
       throw new Error('Not connected: call connect() before impersonate()')
     }
-    await this.session.impersonate(identity)
+    await this.connectionAttempts.waitFor(this.session.impersonate(identity))
     // Store the new identity so that reconnect / session refresh uses it.
     this.identity = identity
   }
@@ -1282,7 +1493,7 @@ export class Client {
    * ```
    */
   getSelectionList(nodeId: NodeId): Promise<SelectionList | null> {
-    return this.withSessionRefresh(() => this.fetchSelectionList(nodeId))
+    return this.withSessionRefresh(() => this.fetchSelectionList(nodeId), { isRepeatable: true })
   }
 
   /**
@@ -1383,6 +1594,7 @@ export class Client {
     private identity: UserIdentity,
   ) {
     this.endpointUrl = endpointUrl;
+    this.reconnectDelay = new ReconnectDelay(configuration);
     initLoggerProvider(configuration.loggerFactory);
     this.logger = getLogger("Client");
   }

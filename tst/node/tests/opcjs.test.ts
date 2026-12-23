@@ -7,13 +7,16 @@
  * before Vitest executes any test in this suite.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
+import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
+import { countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { downgradeWssToWs, sendControlCommandHttp, setServerStateHttp, type ServerState } from './platform.js';
+import { downgradeWssToWs, sendControlCommandHttp, sendProxyCommand, setServerStateHttp, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
 import { Client } from 'opcjs-client';
 import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 
@@ -23,8 +26,10 @@ downgradeWssToWs();
 const endpointUrl = 'wss://localhost:62547/RefServer';
 /** The second server of the same process, which only accepts trusted clients. */
 const strictEndpointUrl = 'wss://localhost:62550/RefServer';
-/** Another endpoint of the first server, which rejects connections on demand. */
+/** Another endpoint of the first server, which rejects connections or stops answering on demand. */
 const busyEndpointUrl = 'wss://localhost:62553/RefServer';
+/** Port of the proxy that loses connections (see connectionProxy.ts). */
+const proxyPort = 62554;
 // Test-only, localhost-only HTTP control endpoint (see startControlServer in
 // ref/opcjs/RefServer/index.ts), used only by the "detect shutdown" suite below.
 const controlUrl = 'http://127.0.0.1:62548/server-state';
@@ -155,6 +160,101 @@ describe('rejected Hello message', () => {
     it('does not prevent a reconnect once the server accepts connections again', async () => {
         await verifyReconnectAfterRejections(busyEndpointUrl, control);
     }, 20_000);
+});
+
+describe('lost session', () => {
+    it('does not make the client reconnect repeatedly because of its subscriptions', async () => {
+        await verifySubscriptionLostWithSession(endpointUrl, control);
+    }, 20_000);
+});
+
+describe.each(webSocketImplementations)('with the %s WebSocket', (implementation) => {
+    beforeAll(() => downgradeWssToWs(implementation));
+    afterAll(() => downgradeWssToWs());
+
+    describe('connection loss', () => {
+        beforeAll(() => startConnectionProxy(proxyPort, 62547));
+        afterAll(() => sendProxyCommand(proxyPort, 'Stop'));
+
+        it.each(connectionLosses)('is repaired without a subscription if the connection %s', async (_name, loseConnection) => {
+            await verifyConnectionReplaced(endpointUrl, proxyPort, control, loseConnection);
+        }, 20_000);
+
+        it.each(connectionLosses)('is repaired with a subscription if the connection %s', async (_name, loseConnection) => {
+            await verifySubscriptionResumed(endpointUrl, proxyPort, control, loseConnection);
+        }, 20_000);
+
+        it.each([
+            ['without', { hasSubscription: false }],
+            ['with', { hasSubscription: true }],
+        ])('is repaired %s a subscription if the connection is lost again during the login', async (_name, options) => {
+            await verifyRecoveryFromLossDuringLogin(endpointUrl, proxyPort, control, options);
+        }, 40_000);
+
+        it('makes connect() fail at once', async () => {
+            await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
+        }, 20_000);
+
+        // opcjs/RefServer has no methods, so uaNet.test.ts verifies the same for callMethod().
+        it('does not repeat write() if the server may have executed it', async () => {
+            await verifyInterruptedRequestNotRepeated(endpointUrl, proxyPort, control, countedWrite);
+        }, 20_000);
+
+        it('makes write() wait for the new connection if it was not sent yet', async () => {
+            await verifyRequestSentAfterReconnect(endpointUrl, proxyPort, control, countedWrite);
+        }, 20_000);
+    });
+
+    describe('reconnecting', () => {
+        it('continues while the server has too many sessions', async () => {
+            await verifyRecoveryFromSessionLimit(endpointUrl, control);
+        }, 20_000);
+
+        // Only uaNet/RefServer can refuse a login on demand, see uaNet.test.ts.
+        it('ends if the server rejects the connection ten times, which is reported', async () => {
+            await verifyRejectedHelloReported(busyEndpointUrl, control);
+        }, GIVE_UP_TIMEOUT_MS);
+
+        it('reports subscriptions that ended with their session', async () => {
+            await verifyLostSubscriptionsReported(endpointUrl, control);
+        }, 20_000);
+    });
+
+    describe('request timeout', () => {
+        it('makes requests fail that the server does not answer', async () => {
+            await verifyRequestTimeout(busyEndpointUrl, control);
+        });
+
+        it('makes connect() and getEndpoints() fail if the server does not answer', async () => {
+            await verifyConnectTimeout(busyEndpointUrl, control);
+        });
+
+        it('makes the client replace a dead connection', async () => {
+            await verifyDeadConnectionReplaced(busyEndpointUrl, control);
+        }, 20_000);
+
+        it('resumes the subscriptions of a dead connection', async () => {
+            await verifySubscriptionOfDeadConnectionResumed(busyEndpointUrl, control);
+        }, 20_000);
+
+        it('does not apply to waiting for notifications', async () => {
+            await verifySubscriptionOutlivesRequestTimeout(endpointUrl, control);
+        }, 20_000);
+    });
+
+    describe('forced disconnect', () => {
+        it('drops the connection without waiting for the server', async () => {
+            await verifyForcedDisconnect(endpointUrl, control);
+        });
+
+        it('ends everything that waits for a server that does not answer', async () => {
+            await verifyForcedDisconnectFromSilentServer(busyEndpointUrl, control);
+        });
+
+        it('closes the WebSocket', async () => {
+            await verifySocketClosedByForcedDisconnect(busyEndpointUrl, control);
+        });
+    });
 });
 
 describe('attribute read', () => {

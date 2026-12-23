@@ -7,7 +7,7 @@
 
 import { expect } from 'vitest';
 import { type Client, UserIdentity } from 'opcjs-client';
-import { AnonymousIdentityToken, ExtensionObject, IssuedIdentityToken, NodeId, StatusCode, UserNameIdentityToken } from 'opcjs-base';
+import { AnonymousIdentityToken, ExtensionObject, ExtensionObjectEncoding, IssuedIdentityToken, NodeId, type ServiceError, StatusCode, UserNameIdentityToken } from 'opcjs-base';
 import { RawClient } from './rawClient.js';
 import { type ControlCommand, createClientFor } from './shared.js';
 
@@ -114,11 +114,15 @@ export async function verifyCloseUnactivatedSession(
 }
 
 /**
- * Tokens that do not conform to an offered UserTokenPolicy are invalid; without a token, the user is anonymous.
+ * Tokens that do not conform to an offered UserTokenPolicy, or that the server cannot decode, are
+ * invalid, but do not end the connection; without a token, the user is anonymous.
  *
- * @param checksAnonymousPolicyId - Whether the server also checks the policyId of anonymous users.
+ * @param deviations - Status codes of a server that answers some of the tokens differently.
  */
-export async function verifyInvalidUserTokens(endpointUrl: string, checksAnonymousPolicyId = true): Promise<void> {
+export async function verifyInvalidUserTokens(
+    endpointUrl: string,
+    deviations: Record<string, StatusCode> = {},
+): Promise<void> {
     const userName = new UserNameIdentityToken();
     userName.policyId = 'unknown';
     userName.userName = 'nobody';
@@ -133,10 +137,25 @@ export async function verifyInvalidUserTokens(endpointUrl: string, checksAnonymo
     const anonymous = new AnonymousIdentityToken();
     anonymous.policyId = 'unknown';
 
+    // The body announces a string of 200 bytes, but ends before it.
+    const malformedBody = new Uint8Array([200, 0, 0, 0, 1]);
+    const createUndecodableToken = (encodingId: number) =>
+        new ExtensionObject(NodeId.newNumeric(0, encodingId), ExtensionObjectEncoding.Binary, undefined, malformedBody);
+
+    const tokens: Record<string, ExtensionObject> = {
+        userName: ExtensionObject.newBinary(userName),
+        issued: ExtensionObject.newBinary(issued),
+        'unknown type': createUndecodableToken(999_999),
+        'malformed userName': createUndecodableToken(userName.getBinaryEncodingId()),
+        'malformed anonymous': createUndecodableToken(anonymous.getBinaryEncodingId()),
+        anonymous: ExtensionObject.newBinary(anonymous),
+    };
+
     await withUnactivatedSession(endpointUrl, async (client) => {
-        for (const token of [userName, issued, ...(checksAnonymousPolicyId ? [anonymous] : [])]) {
-            await expect(client.activateSession(ExtensionObject.newBinary(token)), token.constructor.name)
-                .rejects.toMatchObject({ statusCode: StatusCode.BadIdentityTokenInvalid });
+        for (const [name, token] of Object.entries(tokens)) {
+            const statusCode = await client.activateSession(token)
+                .then(() => StatusCode.Good, (error: Partial<ServiceError>) => error.statusCode);
+            expect(statusCode, name).toBe(deviations[name] ?? StatusCode.BadIdentityTokenInvalid);
         }
 
         await client.activateSession(ExtensionObject.newEmpty());

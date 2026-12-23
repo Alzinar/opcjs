@@ -48,6 +48,8 @@ The server must support the Session Service Set: `CreateSession`, `ActivateSessi
 
 The `authenticationToken` is a ByteString NodeId with 32 random bytes. It is never logged; log and error messages name the public `sessionId`, which is numbered consecutively and unrelated to the token.
 
+`ActivateSession` answers every failure with a `ServiceFault` (OPC 10000-4 §5.3); the SecureChannel and the session stay usable, so that the client can try again. That includes user identity tokens that cannot be decoded (`Bad_IdentityTokenInvalid`).
+
 `CloseSession` only requires that the session belongs to the SecureChannel of the request, see `validateSessionOwner()`. All other services also require an activated session.
 
 `CloseSession` with `deleteSubscriptions = true` disposes every `Subscription` owned by the session (see `SubscriptionManager`).

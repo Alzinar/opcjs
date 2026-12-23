@@ -12,6 +12,8 @@ export class WebSocketReadableStream extends ReadableStream<Uint8Array> {
   private notifyPull: (() => void) | null = null;
 
   private bufferPush(chunk: Uint8Array): void {
+    // After an error, there would be a gap between the buffered messages and this one.
+    if (this.errored) return;
     if (this.buffer.length >= this.maxBufferedMessages) {
       this.errored = new Error("Inbound buffer overflow");
       this.cleanup();
@@ -30,15 +32,17 @@ export class WebSocketReadableStream extends ReadableStream<Uint8Array> {
     controller: ReadableStreamDefaultController<Uint8Array>
   ): void | Promise<void> {
     this.logger.trace("ReadableStream pull requested, buffer length =", this.buffer.length);
-    if (this.errored) {
-      controller.error(this.errored);
-      this.cleanup();
-      return;
-    }
-
+    // The messages received before an error come first: the last one may be the Error message with
+    // which the server says why it closes the connection (OPC 10000-6 §7.1.5).
     const next = this.buffer.shift();
     if (next) {
       controller.enqueue(next);
+      return;
+    }
+
+    if (this.errored) {
+      controller.error(this.errored);
+      this.cleanup();
       return;
     }
 

@@ -9,10 +9,15 @@ import { createDefaultCertificateStore, type CreateDefaultCertificateStoreOption
 
 export type ServerState = 'Running' | 'Shutdown';
 
+/** See ../../node/tests/connectionProxy.ts, which cannot be loaded in a browser. */
+export type ProxyCommand = import('../../node/tests/connectionProxy.js').ProxyCommand;
+
 declare module 'vitest/browser' {
     interface BrowserCommands {
         sendControlCommandTcp: (port: number, line: string) => Promise<string>;
         sendControlCommandHttp: (url: string, line: string) => Promise<string>;
+        startConnectionProxy: (port: number, targetPort: number) => Promise<void>;
+        sendProxyCommand: (port: number, command: ProxyCommand) => Promise<string>;
         setServerStateTcp: (port: number, state: ServerState, estimatedReturnTime?: number) => Promise<void>;
         setServerStateHttp: (url: string, state: ServerState, estimatedReturnTime?: number) => Promise<void>;
     }
@@ -55,6 +60,14 @@ export async function sendControlCommandHttp(url: string, line: string): Promise
     return commands.sendControlCommandHttp(url, line);
 }
 
+export async function startConnectionProxy(port: number, targetPort: number): Promise<void> {
+    await commands.startConnectionProxy(port, targetPort);
+}
+
+export async function sendProxyCommand(port: number, command: ProxyCommand): Promise<string> {
+    return commands.sendProxyCommand(port, command);
+}
+
 export async function setServerStateTcp(port: number, state: ServerState, estimatedReturnTime?: number): Promise<void> {
     await commands.setServerStateTcp(port, state, estimatedReturnTime);
 }
@@ -63,15 +76,20 @@ export async function setServerStateHttp(url: string, state: ServerState, estima
     await commands.setServerStateHttp(url, state, estimatedReturnTime);
 }
 
+export type WebSocketImplementation = 'built-in';
+
+/** The WebSockets an application can use. */
+export const webSocketImplementations: WebSocketImplementation[] = ['built-in'];
+
+const BuiltInWebSocket = globalThis.WebSocket;
+
 /**
  * Rewrites the `wss://` scheme `opcjs-client` always dials to `ws://` for ref/opcjs/RefServer,
  * which has no TLS listener. Vitest's browser mode runs each test file in its own iframe, so
  * this only affects the calling test file.
  */
-export function downgradeWssToWs(): void {
-    const NativeWebSocket = globalThis.WebSocket;
-
-    class TestWebSocket extends NativeWebSocket {
+export function downgradeWssToWs(_implementation: WebSocketImplementation = 'built-in'): void {
+    class TestWebSocket extends BuiltInWebSocket {
         constructor(address: string | URL, protocols?: string | string[]) {
             super(address.toString().replace(/^wss:\/\//, 'ws://'), protocols);
         }

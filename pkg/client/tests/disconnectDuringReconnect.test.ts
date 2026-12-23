@@ -1,4 +1,5 @@
 /** disconnect() is final: a reconnect that is pending or under way must not open a new session. */
+import type { ICertificateStore } from 'opcjs-base'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Client } from '../src/client.js'
@@ -14,11 +15,10 @@ type ClientInternals = {
 }
 
 function createClient(): { client: Client; internals: ClientInternals } {
-  const client = new Client(
-    'opc.wss://test',
-    ConfigurationClient.getSimple('test', 'test'),
-    UserIdentity.newAnonymous(),
-  )
+  const configuration = ConfigurationClient.getSimple('test', 'test')
+  // Without one, the client would create its default store in the file system, with a new private key.
+  configuration.securityConfiguration = { certificateStore: {} as ICertificateStore }
+  const client = new Client('opc.wss://test', configuration, UserIdentity.newAnonymous())
   return { client, internals: client as unknown as ClientInternals }
 }
 

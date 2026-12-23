@@ -11,7 +11,7 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 - [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space (minus the `Methods`
   object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). Like uaNet's, it offers SecurityPolicy None
   and Basic256Sha256 (`Sign` and `SignAndEncrypt`). A second endpoint only accepts trusted clients, and a third one
-  rejects connections on demand.
+  rejects connections or stops answering on demand.
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
   `opcjs-client`, running in Node.js, to try out by hand against RefServer.
 - [`tst/node`](../tst/node) — the test package: runs the specs against both RefServers in Node.js.
@@ -61,18 +61,24 @@ tests manipulate the running server. The protocol is one command line per reques
 | `uaNet/SecurityRefServer` | raw TCP | 62552 |
 
 `uaNet/SecurityRefServer` only knows `TrustClient`, `CreateUser` and `IssueToken`, `uaNet/RefServer` all
-others except `RejectHello`, and `opcjs/RefServer` all except `CreateUser` and `IssueToken`.
+others except `RejectHello`, `IgnoreHello`, `FreezeConnections` and `ConnectionCount`, and `opcjs/RefServer` all except `CreateUser`, `IssueToken`, `CallCount` and `RefuseLogins`.
 
 | Command | Effect | Reply payload |
 |---------|--------|---------------|
 | `Shutdown <epochMs>` / `Running` | Announce / revert a server shutdown in `ServerStatus/State` | — |
 | `DropConnections` | Abruptly close every open SecureChannel/connection; sessions stay alive | — |
-| `CloseSessions` | Close every session server-side without notifying clients | — |
+| `CloseSessions` | Close every session and delete its subscriptions server-side without notifying clients | — |
 | `SessionCount` | Number of sessions currently open | the count |
 | `AddNamespace <uri>` | Append a URI to `Server/NamespaceArray` | its index |
 | `SetMaxSessions <n>` | Limit concurrent sessions (default 100) | — |
 | `SetMaxSessionTimeout <ms>` | Upper bound the client's requested session timeout (60 s) is revised to (default 1 h) | — |
+| `WriteCount` | Number of times clients have written an attribute (`uaNet/RefServer`: only `Int64Array`) | the count |
+| `CallCount` | Number of times clients have called `Add` | the count |
+| `RefuseLogins <on\|off>` | Answer every `ActivateSession` with `BadIdentityTokenRejected`, or accept them again | — |
 | `RejectHello <n>` | Answer the Hello message of the next `n` connections to the third endpoint of `opcjs/RefServer` (port 62553) with `BadTcpServerTooBusy` | the previous, remaining number |
+| `IgnoreHello <n>` | Do not answer the next `n` connections to that endpoint at all | — |
+| `FreezeConnections` | Stop answering on all open connections to that endpoint, although they stay open | — |
+| `ConnectionCount` | Number of open connections to that endpoint | the count |
 | `TrustClient <certificate>` | Add a base64 encoded DER certificate to the trust list (`opcjs/RefServer`: of its second endpoint) | — |
 | `CreateUser <name> <length>` | Create or replace a user with a random password | the password |
 | `IssueToken` | Create the only JSON Web Token that is accepted from now on | the token |
@@ -112,8 +118,14 @@ no manual server setup is required.
 | getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
 | impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`; uaNet only) |
 | session | `verifySessionLifecycle`, `verifyIndependentSessions`, `verifySecretAuthenticationTokens` | Create/activate/close a session, concurrent sessions, random authentication tokens |
-| session | `verifySessionClosedAfterReconnect`, `verifySingleSessionOfOverlappingCalls`, `verifySessionClosedAfterRejectedLogin`, `verifyCloseUnactivatedSession`, `verifyInvalidUserTokens` in `sessionClosing.ts` | No session stays open after a reconnect, overlapping calls or a rejected login, closing a session before its activation, unsupported user identity tokens |
+| session | `verifySessionClosedAfterReconnect`, `verifySingleSessionOfOverlappingCalls`, `verifySessionClosedAfterRejectedLogin`, `verifyCloseUnactivatedSession`, `verifyInvalidUserTokens` in `sessionClosing.ts` | No session stays open after a reconnect, overlapping calls or a rejected login, closing a session before its activation, user identity tokens that are not supported or cannot be decoded |
 | rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections` (opcjs), `verifyUnknownEndpointUrl` (uaNet, in `uaNetSecurity.test.ts`: `uaNet/RefServer` accepts every URL) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers |
+| request timeout | `verifyRequestTimeout`, `verifyConnectTimeout`, `verifyDeadConnectionReplaced`, `verifySubscriptionOfDeadConnectionResumed` (opcjs only: need an endpoint that stops answering), `verifySubscriptionOutlivesRequestTimeout` in `unresponsiveServer.ts` | Requests and connecting time out, dead connections are replaced, waiting for notifications does not time out |
+| connection loss | `verifyConnectionReplaced`, `verifySubscriptionResumed`, `verifyRecoveryFromLossDuringLogin`, `verifyConnectWithoutNetwork` in `connectionLoss.ts` | The client reconnects on its own, with the same session, after a reset, a close, a network that is down for a second, and a second loss at any point of the login, with and without a subscription; `connect()` fails at once. The connections lead through `connectionProxy.ts` (port 62554 for opcjs, 62555 for uaNet) |
+| connection loss | `verifyInterruptedRequestNotRepeated`, `verifyRequestSentAfterReconnect` in `recovery.ts` | `write()` and `callMethod()` (uaNet only) are executed once if the connection is cut after the server has received the request, but before the client receives the answer, or if it was cut before; the server counts them |
+| reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported` (uaNet only: `opcjs-server` accepts every anonymous login), `verifyRejectedHelloReported` (opcjs only: needs an endpoint that rejects Hello messages), `verifyLostSubscriptionsReported` in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect or subscribe again from within the callback |
+| lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and does not reconnect again because of the lost subscriptions; it can subscribe again |
+| forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two only opcjs) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
 | attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
 | publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
@@ -124,6 +136,9 @@ no manual server setup is required.
 | browse | `verifyBrowse` | Browse Root, recursive browse of Types (`i=86`), browse of the leaf `Scalar_Double` |
 | callMethod | `verifyCallAdd`, `verifyHashStringToMd5`, `verifyMd5HashToHex`, `verifyHexToBytes`, `verifyHashRoundTrip`, `verifyEchoLargeByteString` (70 000 bytes, multi-chunk), `verifyEchoLocalizedText`, `verifyEchoLocalizedTextArray`, `verifySumDoubleArray` | Call service with the `Methods` object |
 | subscribeEvent | `verifyConditionRefreshEvents` | Event subscription on the Server object, ConditionRefresh with ordered RefreshStart/RefreshEnd events and the 8 default fields |
+
+`opcjs.test.ts` uses the WebSocket built into Node.js. It repeats the connection loss, request timeout and
+forced disconnect suites with the `ws` package, which reports a lost connection differently.
 
 The session, attribute read and publish suites use `tests/rawClient.ts`, a minimal protocol client that
 exposes requests and responses the public `opcjs-client` API hides.

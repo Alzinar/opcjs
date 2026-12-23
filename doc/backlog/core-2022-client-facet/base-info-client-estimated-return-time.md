@@ -48,14 +48,20 @@ returns the reconnect delay:
 | Server response | Client behaviour |
 |---|---|
 | Valid future `DateTime` | delay = `EstimatedReturnTime − now` |
-| Past `DateTime` | delay = 1 s (server should already be back) |
+| Past `DateTime` | delay = `configuration.minReconnectDelayMs` (server should already be back) |
 | OPC UA `MinDateTime` (1601-01-01) | returns `null` → fire `onPermanentShutdown`, no reconnect |
 | `null` / non-Date / read error | fall back to `configuration.shutdownReconnectDelayMs` |
 
 ### `Client.handleServerShutdownDetected()` (private)
 
 Now calls `computeReconnectDelayMs()` before scheduling the reconnect `setTimeout`.
-When `null` is returned, fires `Client.onPermanentShutdown?.()` without scheduling a reconnect.
+Until then, a lost connection does not start a reconnect; only a request of the application does.
+If the server is not back at the estimated time, the client repeats the reconnect with a growing delay,
+see [Session Client Auto Reconnect](./session-client-auto-reconnect.md).
+
+When `null` is returned, fires `Client.onPermanentShutdown?.()` without scheduling a reconnect, and
+then `Client.onRecoveryFailed`. From then on, neither the keep-alive nor a failing Publish request starts
+one, until `connect()` or a request of the application has opened a new connection after all.
 
 ### `Client.onPermanentShutdown?: () => void` (public)
 
@@ -69,12 +75,13 @@ restart. The application layer is responsible for deciding whether to re-use or 
 |---|---|---|
 | `ESTIMATED_RETURN_TIME_NODE_ID` | `ns=0; i=2992` | Node to read |
 | `OPC_UA_MIN_DATE_TIME_MS` | `-11_644_473_600_000` | MinDateTime in JS epoch ms |
-| `MIN_RECONNECT_DELAY_MS` | `1_000` | Minimum delay when ERT is in the past |
 
 ### Tests
 
 `tests/estimatedReturnTime.test.ts` — 11 tests covering `computeReconnectDelayMs` and the
-full `handleServerShutdownDetected` integration path.
+full `handleServerShutdownDetected` integration path.  
+`tests/requestTimeout.test.ts` — no reconnect after a permanent shutdown, and recovery from it.  
+`tests/reconnectRetries.test.ts` — no reconnect before the estimated time, retries after it.
 
 ## Related Conformance Units
 

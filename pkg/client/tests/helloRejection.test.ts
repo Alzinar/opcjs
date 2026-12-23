@@ -76,9 +76,9 @@ function createClientWithLostConnection() {
   const client = createClient()
   const internals = client as unknown as Record<string, unknown> & { startKeepAlive(): void }
   internals.session = { getAuthToken: () => nodeId }
-  internals.attributeService = {
-    ReadValue: vi.fn().mockRejectedValue(new ChannelClosedError('connection lost')),
-  }
+  const lose = vi.fn().mockRejectedValue(new ChannelClosedError('connection lost'))
+  internals.attributeService = { ReadValue: lose }
+  internals.browseService = { browse: lose }
   internals.startKeepAlive()
   return client
 }
@@ -127,6 +127,8 @@ describe('a server that rejects the Hello message', () => {
 
   it('makes all requests that wait for a reconnect fail', async () => {
     const client = createClientWithLostConnection()
+    const onRecoveryFailed = vi.fn()
+    client.onRecoveryFailed = onRecoveryFailed
 
     const pending = [client.read([nodeId]), client.browse(nodeId)].map((request) =>
       expect(request).rejects.toMatchObject(rejection),
@@ -137,6 +139,11 @@ describe('a server that rejects the Hello message', () => {
     expect(sockets).toHaveLength(10)
     // This includes the keep-alive timer, which would use the closed connection.
     expect(vi.getTimerCount()).toBe(0)
+    expect(onRecoveryFailed).toHaveBeenCalledOnce()
+    expect(onRecoveryFailed).toHaveBeenCalledWith({
+      affected: 'connection',
+      error: expect.objectContaining(rejection) as Error,
+    })
     await client.disconnect()
   })
 
@@ -190,4 +197,32 @@ it('a server that does not answer the Hello message is left by disconnect()', as
   await result
   expect(sockets.map(({ readyState }) => readyState)).toEqual([3])
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each<[string, (client: Client) => Promise<unknown>]>([
+  ['connect()', (client) => client.connect()],
+  ['getEndpoints()', (client) => client.getEndpoints()],
+])('a server that does not answer the Hello message makes %s fail', async (_name, call) => {
+  reaction = 'silent'
+  const result = expect(call(createClient())).rejects.toMatchObject({
+    name: 'RequestTimeoutError',
+    statusCode: StatusCode.BadRequestTimeout,
+  })
+
+  await vi.advanceTimersByTimeAsync(60_000)
+
+  await result
+  // It is no rejection, so the attempt is not repeated.
+  expect(sockets.map(({ readyState }) => readyState)).toEqual([3])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('an invalid request timeout makes connect() fail before anything is sent', async () => {
+  const configuration = ConfigurationClient.getSimple('test', 'test')
+  configuration.requestTimeoutMs = -1
+  const client = new Client('opc.wss://test', configuration, UserIdentity.newAnonymous())
+
+  await expect(client.connect()).rejects.toThrow(RangeError)
+
+  expect(sockets).toEqual([])
 })

@@ -40,7 +40,7 @@ function makeSubHandler() {
 
 describe('SubscriptionHandler – publish error callback', () => {
   it('fires onPublishError when publish rejects', async () => {
-    const publish = vi.fn().mockRejectedValue(new Error('Bad_NoCommunication'))
+    const publish = vi.fn().mockRejectedValue(new ChannelClosedError('Bad_NoCommunication'))
     const handler = new SubscriptionHandler(
       { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
@@ -157,7 +157,7 @@ describe('SubscriptionHandler – publish error callback', () => {
     let callCount = 0
     const publish = vi.fn().mockImplementation(() => {
       callCount++
-      if (callCount === 1) return Promise.reject(new Error('Bad_NoCommunication'))
+      if (callCount === 1) return Promise.reject(new ChannelClosedError('Bad_NoCommunication'))
       if (callCount === 2) return secondPublish
       return new Promise(() => { /* never resolves */ })
     })

@@ -57,7 +57,12 @@ function setupClientMocks(client: Client) {
   c.attributeService = attributeService
   c.browseService = browseService
   c.methodService = methodService
-  c.subscriptionHandler = { subscribe: vi.fn() }
+  c.subscriptionHandler = {
+    subscribe: vi.fn(),
+    dropLostSubscriptions: vi.fn(),
+    restartPublishLoop: vi.fn(),
+    stop: vi.fn(),
+  }
   c.session = makeMockSession()
   c.sessionHandler = sessionHandler
   // secureChannel must be non-null for initServices(); the spy below makes it a no-op anyway
@@ -188,7 +193,7 @@ describe('Client – automatic session refresh', () => {
         .mockRejectedValueOnce(new ChannelClosedError('connection lost'))
         .mockRejectedValueOnce(new ChannelClosedError('connection lost'))
         .mockResolvedValue([{ value: 1, statusCode: StatusCode.Good }])
-      const channel = { sc: { close: vi.fn() }, ws: { close: vi.fn() } }
+      const channel = { sc: { close: vi.fn() }, ws: { close: vi.fn(), terminate: vi.fn() } }
       const openSessionChannel = vi.fn(async () => channel)
       Object.assign(client, {
         openSessionChannel,
@@ -207,6 +212,7 @@ describe('Client – automatic session refresh', () => {
         expect(openSessionChannel).toHaveBeenCalledOnce()
         expect(createNewSession).toHaveBeenCalledOnce()
       } finally {
+        await client.disconnect({ force: true })
         createNewSession.mockRestore()
       }
     })

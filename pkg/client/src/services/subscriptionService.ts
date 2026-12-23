@@ -27,12 +27,9 @@ export class SubscriptionService extends ServiceBase {
         request.priority = options?.priority ?? 1;
 
         this.logger.debug("Sending CreateSubscriptionRequest...");
-        const response = await this.secureChannel.issueServiceRequest(request) as CreateSubscriptionResponse;
+        const response = await this.issueOnce(request) as CreateSubscriptionResponse;
 
-        const serviceResult = response.responseHeader?.serviceResult;
-        if (serviceResult !== undefined && serviceResult !== StatusCode.Good) {
-            throw new Error(`CreateSubscriptionRequest failed: ${StatusCodeToString(serviceResult)}`);
-        }
+        this.checkServiceResult(response.responseHeader?.serviceResult, 'CreateSubscriptionRequest');
 
         this.logger.debug(`Subscription created with id: ${response.subscriptionId}`);
         return response;
@@ -50,7 +47,7 @@ export class SubscriptionService extends ServiceBase {
         request.subscriptionIds = subscriptionIds
 
         this.logger.debug('Sending DeleteSubscriptionsRequest...')
-        const response = await this.secureChannel.issueServiceRequest(request) as DeleteSubscriptionsResponse
+        const response = await this.issueOnce(request) as DeleteSubscriptionsResponse
 
         this.checkServiceResult(response.responseHeader?.serviceResult, 'DeleteSubscriptionsRequest')
         const results = response.results ?? []
@@ -76,15 +73,15 @@ export class SubscriptionService extends ServiceBase {
     async publish(acknowledgements: SubscriptionAcknowledgement[]): Promise<PublishResponse> {
         const request = new PublishRequest();
         request.requestHeader = this.createRequestHeader();
+        // The server answers when there is something to report, so waiting long is normal. It would
+        // have to discard the request after the timeout (OPC UA Part 4, Section 7.32).
+        request.requestHeader.timeoutHint = 0;
         request.subscriptionAcknowledgements = acknowledgements;
 
         this.logger.debug("Sending PublishRequest...");
         const response = await this.secureChannel.issueServiceRequest(request) as PublishResponse;
 
-        const serviceResult = response.responseHeader?.serviceResult;
-        if (serviceResult !== undefined && serviceResult !== StatusCode.Good) {
-            throw new Error(`PublishRequest failed: ${StatusCodeToString(serviceResult)}`);
-        }
+        this.checkServiceResult(response.responseHeader?.serviceResult, 'PublishRequest');
 
         this.logger.debug("Received PublishResponse.");
         return response;

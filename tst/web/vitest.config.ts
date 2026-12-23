@@ -4,6 +4,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type ProxyCommand, sendProxyCommand, startConnectionProxy } from '../node/tests/connectionProxy.js';
 import { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from '../node/tests/serverControl.js';
 import { loadTlsClientCertificate } from './tlsClientCertificate.js';
 
@@ -17,6 +18,8 @@ const tlsClientCertificate = await loadTlsClientCertificate(tlsPkiBaseDir);
 
 // uaNet/RefServer advertises its endpoints with the host name of the machine instead of localhost.
 const uaNetHostNames = ['localhost', hostname().toLowerCase()];
+/** The server itself, and the proxy to it that uaNet.test.ts uses to lose connections. */
+const uaNetPorts = [62544, 62555];
 
 // The browser can't open raw TCP sockets and the HTTP control endpoint sends no CORS
 // headers, so tests/platform.ts drives the RefServers' control channels through these.
@@ -24,6 +27,10 @@ const sendControlCommandTcpCommand: BrowserCommand<[number, string]> =
     (_ctx, port, line) => sendControlCommandTcp(port, line);
 const sendControlCommandHttpCommand: BrowserCommand<[string, string]> =
     (_ctx, url, line) => sendControlCommandHttp(url, line);
+const startConnectionProxyCommand: BrowserCommand<[number, number]> =
+    (_ctx, port, targetPort) => startConnectionProxy(port, targetPort);
+const sendProxyCommandCommand: BrowserCommand<[number, ProxyCommand]> =
+    (_ctx, port, command) => sendProxyCommand(port, command);
 const setServerStateTcpCommand: BrowserCommand<[number, ServerState, number?]> =
     (_ctx, port, state, estimatedReturnTime) => setServerStateTcp(port, state, estimatedReturnTime);
 const setServerStateHttpCommand: BrowserCommand<[string, ServerState, number?]> =
@@ -60,16 +67,18 @@ export default defineConfig({
                 // (the provider already sets ignoreHTTPSErrors for the page context).
                 launchOptions: { args: ['--ignore-certificate-errors'] },
                 contextOptions: {
-                    clientCertificates: uaNetHostNames.map((hostName) => ({
-                        origin: `https://${hostName}:62544`,
+                    clientCertificates: uaNetHostNames.flatMap((hostName) => uaNetPorts.map((port) => ({
+                        origin: `https://${hostName}:${port}`,
                         ...tlsClientCertificate,
-                    })),
+                    }))),
                 },
             }),
             instances: [{ browser: 'chromium' }],
             commands: {
                 sendControlCommandTcp: sendControlCommandTcpCommand,
                 sendControlCommandHttp: sendControlCommandHttpCommand,
+                startConnectionProxy: startConnectionProxyCommand,
+                sendProxyCommand: sendProxyCommandCommand,
                 setServerStateTcp: setServerStateTcpCommand,
                 setServerStateHttp: setServerStateHttpCommand,
             },

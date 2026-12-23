@@ -33,10 +33,14 @@ npm run tsc             # type-check the tests
 - `tests/basic256Sha256.ts` — assertions for secured channels, used by both RefServer test files.
 - `tests/clientTrust.ts`, `tests/encryptedSecrets.ts` — assertions for servers that only accept trusted
   clients, and for encrypted user tokens.
+- `tests/connectionLoss.ts`, `tests/connectionProxy.ts` — assertions for a client that loses its connection,
+  and the TCP proxy that does it.
+- `tests/recovery.ts` — assertions for requests that must not be executed twice, and for a client that keeps
+  reconnecting or tells the application that it does not.
 - `tests/shared.ts` — the platform-neutral assertions used by the test files.
 - `tests/rawClient.ts` — minimal protocol client for the session, attribute read and
   publish suites, which check details the public `opcjs-client` API hides.
 - `tests/platform.ts` — the Node.js-specific bits (file-system PKI location,
-  control-channel access, `wss://` → `ws://` downgrade for the opcjs RefServer).
+  control-channel access, `wss://` → `ws://` downgrade for the opcjs RefServer, with the built-in WebSocket or the `ws` package).
   `tst/web` swaps in its own implementation of this module.
 

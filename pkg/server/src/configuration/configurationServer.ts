@@ -1,4 +1,5 @@
 import {
+  AnonymousIdentityToken,
   BinaryReader,
   BinaryWriter,
   Configuration,
@@ -6,10 +7,13 @@ import {
   Encoder,
   ICertificateStore,
   ILoggerFactory,
+  IssuedIdentityToken,
   LoggerFactory,
   registerBinaryDecoders,
   registerEncoders,
   registerTypeDecoders,
+  UserNameIdentityToken,
+  X509IdentityToken,
 } from 'opcjs-base'
 
 /**
@@ -53,6 +57,14 @@ export type ServerOptions = {
    */
   allowSecurityPolicyNone?: boolean
 }
+
+/** User identity tokens a client can log in with (OPC UA Part 4 §7.40). */
+const USER_IDENTITY_TOKENS = [
+  AnonymousIdentityToken,
+  UserNameIdentityToken,
+  X509IdentityToken,
+  IssuedIdentityToken,
+]
 
 /**
  * Server-specific configuration extending the base {@link Configuration}.
@@ -159,5 +171,11 @@ export class ConfigurationServer extends Configuration {
     loggerFactory: ILoggerFactory,
   ) {
     super(applicationName, applicationUri, productName, productUri, encoder, decoder, loggerFactory)
+
+    // A malformed token has to be answered with Bad_IdentityTokenInvalid (OPC UA Part 4 §5.7.3.3).
+    // Without this, it would make the whole request undecodable and end the connection.
+    for (const Token of USER_IDENTITY_TOKENS) {
+      decoder.allowMalformedBodies(new Token().getTypeId())
+    }
   }
 }

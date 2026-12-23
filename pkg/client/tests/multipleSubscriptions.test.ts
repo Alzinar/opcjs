@@ -11,7 +11,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { NodeId } from 'opcjs-base'
+import { ChannelClosedError, NodeId } from 'opcjs-base'
 
 import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
 
@@ -178,7 +178,7 @@ describe('SubscriptionHandler – concurrent publish pipeline', () => {
   })
 
   it('only reports onPublishError once when multiple pipeline workers fail together', async () => {
-    const publish = vi.fn().mockRejectedValue(new Error('Bad_NoCommunication'))
+    const publish = vi.fn().mockRejectedValue(new ChannelClosedError('Bad_NoCommunication'))
     const handler = new SubscriptionHandler(
       { createSubscription: vi.fn().mockResolvedValue({ subscriptionId: 1 }), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn().mockResolvedValue(undefined) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],

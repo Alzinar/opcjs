@@ -1,3 +1,4 @@
+import { ChannelClosedError } from "../../secureChannel/pendingRequests";
 import { getLogger } from "../../utils/logger/loggerProvider";
 import type { WebSocketLike } from "./webSocketLike";
 
@@ -21,7 +22,14 @@ export class WebSocketFascade implements WebSocketLike {
     private onMessageHandler: ((event: MessageEvent) => void) | null = null;
     private onErrorHandler: ((event: Event) => void) | null = null;
     private onCloseHandler: ((event: Event) => void) | null = null;
+    /** Ends `connect()` while it waits for the connection. */
+    private abortConnect?: () => void;
 
+    /**
+     * Opens the connection.
+     *
+     * @throws {ChannelClosedError} If the server cannot be reached.
+     */
     public async connect() {
         const {
             endpoint,
@@ -37,8 +45,13 @@ export class WebSocketFascade implements WebSocketLike {
 
         await new Promise<void>((resolve, reject) => {
             const t = setTimeout(() => {
-                reject(new Error(`WebSocket open timeout after ${openTimeoutMs}ms`));
+                reject(new ChannelClosedError(`WebSocket open timeout after ${openTimeoutMs}ms`));
+                this.close();
             }, openTimeoutMs);
+            this.abortConnect = () => {
+                clearTimeout(t);
+                reject(new ChannelClosedError("WebSocket closed by the client during connect"));
+            };
 
             if (!this.webSocket) {
                 clearTimeout(t);
@@ -54,17 +67,18 @@ export class WebSocketFascade implements WebSocketLike {
             this.webSocket.onerror = () => {
                 clearTimeout(t);
                 this.logger.error("WebSocket error during connect");
-                reject(new Error("WebSocket error during connect"));
+                reject(new ChannelClosedError("WebSocket error during connect"));
             };
             this.webSocket.onclose = (e) => {
                 clearTimeout(t);
                 const message = `WebSocket closed during connect: ${this.describeCloseCode(e.code)}`;
                 this.logger.error(message);
-                reject(new Error(message));
+                reject(new ChannelClosedError(message));
             };
         });
 
         // Clear transient open-phase handlers; callers install their own
+        this.abortConnect = undefined;
         this.webSocket.onopen = null;
         this.webSocket.onerror = this.onErrorHandler;;
         this.webSocket.onclose = this.onCloseHandler;
@@ -79,14 +93,40 @@ export class WebSocketFascade implements WebSocketLike {
         this.logger.trace(`WebSocket sent ${data.byteLength} bytes`);
     }
 
+    /** Closes the connection with a closing handshake, which the peer has to answer. */
     public close() {
-        if (this.webSocket) {
-            this.webSocket.onopen = null;
-            this.webSocket.onerror = null;
-            this.webSocket.onclose = null;
-            this.webSocket.onmessage = null;
-            this.webSocket.close(1000, "Normal closure");
+        this.detach()?.close(1000, "Normal closure");
+    }
+
+    /**
+     * Closes the connection without waiting for the peer, if the WebSocket supports that. The `ws`
+     * package does. The standard API, which browsers and Node.js implement, only offers the closing
+     * handshake; it then runs in the background, and nothing refers to the socket any more.
+     */
+    public terminate() {
+        const webSocket = this.detach() as (WebSocket & { terminate?: () => void }) | undefined;
+        if (webSocket?.terminate) {
+            webSocket.terminate();
+        } else {
+            webSocket?.close(1000, "Normal closure");
         }
+    }
+
+    /** Releases the WebSocket: its events have no effect any more. */
+    private detach(): WebSocket | undefined {
+        const webSocket = this.webSocket;
+        this.webSocket = undefined;
+        if (webSocket) {
+            webSocket.onopen = null;
+            // `ws` emits an error if it is closed while connecting. In Node.js, an error event
+            // without a handler ends the process.
+            webSocket.onerror = () => undefined;
+            webSocket.onclose = null;
+            webSocket.onmessage = null;
+        }
+        this.abortConnect?.();
+        this.abortConnect = undefined;
+        return webSocket;
     }
 
     public setOnMessage(handler: (data: Uint8Array) => void): void {
@@ -114,7 +154,7 @@ export class WebSocketFascade implements WebSocketLike {
     }
 
     public setOnError(handler: (err: unknown) => void): void {
-        this.onErrorHandler = (event: Event) => handler(event);
+        this.onErrorHandler = (event: Event) => handler(toError(event));
         if (this.webSocket) {
             this.webSocket.onerror = this.onErrorHandler;
         }
@@ -132,4 +172,14 @@ export class WebSocketFascade implements WebSocketLike {
     }
 
     constructor(private options: WebSocketOptions) { }
+}
+
+/**
+ * Turns the event of a failed connection into an error with a readable message. Node.js and the `ws`
+ * package say what happened; browsers send an event without any details.
+ */
+function toError(event: Event): Error {
+    const { error, message } = event as Partial<ErrorEvent>;
+    const details = message || (error instanceof Error ? error.message : "");
+    return new Error(details ? `WebSocket error: ${details}` : "WebSocket error", { cause: error });
 }

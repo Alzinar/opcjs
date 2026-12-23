@@ -4,6 +4,7 @@ import { type CreatedSession, SessionService } from "../services/sessionService"
 import { UserIdentity } from "../userIdentity";
 import { Session } from "./session";
 import { CertificateRequiredError } from "./certificateRequiredError.js";
+import { isSessionInvalid, isTemporary } from "../failures.js";
 import { verifyDiscoveredEndpoints } from "../endpointSecurity.js";
 import { validateServerCertificate } from "../serverCertificateValidation.js";
 
@@ -105,6 +106,8 @@ export class SessionHandler {
      *
      * @returns The reactivated Session if ActivateSession succeeded, or `null` if the server
      *          rejected the request (e.g. the session had already expired).
+     * @throws If the server does not answer, or if it is only temporarily unable to activate the
+     *         session. The session may still exist then, and with it its subscriptions.
      */
     async tryActivateExistingSession(
         existingAuthToken: NodeId,
@@ -125,6 +128,7 @@ export class SessionHandler {
         } catch (err) {
             this.logger.debug('ActivateSession for existing session failed:', err)
             this.sessionServices = previousServices
+            if (isTemporary(err) && !isSessionInvalid(err)) throw err
             return null
         }
     }

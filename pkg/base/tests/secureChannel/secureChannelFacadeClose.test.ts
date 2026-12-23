@@ -11,14 +11,15 @@
  *   hangs forever and the client never learns the connection is gone — which is
  *   what caused the Publish loop to stop resuming after a reconnect (it never
  *   even *tried* to reconnect, its in-flight Publish promise never settled).
- * - Graceful: the application calls `close()` itself. That's not a failure, so
- *   nothing is rejected — any in-flight request is simply abandoned.
+ * - Graceful: the application calls `close()` itself. No response can arrive any
+ *   more, so the pending requests are rejected as abandoned.
  */
 import { describe, expect, it, vi } from 'vitest'
 
 import { SecureChannelFacade } from '../../src/secureChannel/secureChannelFacade'
 import { SecureChannelContext } from '../../src/secureChannel/secureChannelContext'
-import { ChannelClosedError } from '../../src/secureChannel/pendingRequests'
+import { SecureChannelError } from '../../src/secureChannel/secureChannelError'
+import { ChannelClosedError, RequestAbandonedError } from '../../src/secureChannel/pendingRequests'
 import type { MsgBase } from '../../src/secureChannel/messages/msgBase'
 import { ChannelSecurityToken, OpenSecureChannelResponse, ResponseHeader } from '../../src/schema/types'
 import { MsgError } from '../../src/transports/messages/msgError'
@@ -94,32 +95,69 @@ describe('SecureChannelFacade - connection loss', () => {
     })
     writerTransform.readable.pipeTo(socket).catch(() => undefined)
 
-    await expect(facade.issueServiceRequest({} as IOpcType)).rejects.toThrow('WebSocket is not open')
-    await expect(facade.issueServiceRequest({} as IOpcType)).rejects.toThrow('WebSocket is not open')
+    for (let request = 1; request <= 2; request++) {
+      const error: unknown = await facade.issueServiceRequest({} as IOpcType).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(ChannelClosedError)
+      expect((error as Error).message).toContain('WebSocket is not open')
+    }
   }, 2000)
 
-  it('does not reject pending requests when close() is called explicitly (graceful shutdown)', async () => {
+  it.each([
+    ['an error of the socket', new Error('socket error')],
+    // Not to be mistaken for an Error message of the server.
+    ['a message that fails the security checks', new SecureChannelError('Invalid signature', StatusCode.BadSecurityChecksFailed)],
+    ['something that is no error', 'broken'],
+  ])('reports %s as a lost connection, for pending and later requests', async (_name, cause) => {
     const context = new SecureChannelContext('opc.wss://localhost:4840')
     const readerTransform = new TransformStream<MsgBase, MsgBase>()
     const writerTransform = new TransformStream<MsgBase, MsgBase>()
-
     const facade = new SecureChannelFacade(context, readerTransform, writerTransform)
     void writerTransform.readable.pipeTo(new WritableStream())
+    const pending = facade.issueServiceRequest({} as IOpcType)
 
+    await readerTransform.writable.getWriter().abort(cause)
+
+    for (const request of [pending, facade.issueServiceRequest({} as IOpcType)]) {
+      const error: unknown = await request.catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(ChannelClosedError)
+      // The client did not close the channel itself.
+      expect(error).not.toBeInstanceOf(RequestAbandonedError)
+      expect((error as Error).cause).toBe(cause)
+      expect((error as Error).message).toContain(cause instanceof Error ? cause.message : cause)
+    }
+  }, 2000)
+
+  it('rejects the pending requests as abandoned when close() is called', async () => {
+    const context = new SecureChannelContext('opc.wss://localhost:4840')
+    const writerTransform = new TransformStream<MsgBase, MsgBase>()
+    const facade = new SecureChannelFacade(context, new TransformStream<MsgBase, MsgBase>(), writerTransform)
+    void writerTransform.readable.pipeTo(new WritableStream())
     const pending = facade.issueServiceRequest({} as IOpcType)
 
     facade.close()
 
-    const settled = await Promise.race([
-      pending.then(() => 'resolved', () => 'rejected'),
-      new Promise<'unsettled'>((resolve) => setTimeout(() => resolve('unsettled'), 20)),
-    ])
-
-    expect(settled).toBe('unsettled')
+    await expect(pending).rejects.toThrow(RequestAbandonedError)
   }, 2000)
+
+  it('rejects requests after close() as not sent, and forgets its keys', async () => {
+    const context = new SecureChannelContext('opc.wss://localhost:4840')
+    context.tokens.add({ tokenId: 1, security: {} as never, lifetimeMs: 1000 })
+    const facade = new SecureChannelFacade(
+      context,
+      new TransformStream<MsgBase, MsgBase>(),
+      new TransformStream<MsgBase, MsgBase>(),
+    )
+
+    facade.close()
+
+    const error: unknown = await facade.issueServiceRequest({} as IOpcType).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ChannelClosedError)
+    expect(error).not.toBeInstanceOf(RequestAbandonedError)
+    expect(() => context.tokens.getForSending()).toThrow('not open')
+  })
 })
 
-it('does not schedule a token renewal if the channel is closed while its keys are derived', async () => {
+it('neither keeps the keys nor renews them if the channel is closed while they are derived', async () => {
   vi.useFakeTimers()
   try {
     const readerTransform = new TransformStream<MsgBase, MsgBase>()
@@ -146,9 +184,10 @@ it('does not schedule a token renewal if the channel is closed while its keys ar
       sequenceHeader: request!.sequenceHeader,
       body: response,
     } as unknown as MsgBase)
-    await opening
+    await expect(opening).rejects.toThrow(ChannelClosedError)
 
     expect(vi.getTimerCount()).toBe(0)
+    expect(() => context.tokens.getForSending()).toThrow('not open')
   } finally {
     vi.restoreAllMocks()
     vi.useRealTimers()

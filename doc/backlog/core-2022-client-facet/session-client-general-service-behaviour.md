@@ -70,7 +70,9 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/7.28
 **File**: `src/services/serviceBase.ts`
 
 - Constructs `RequestHeader` for every outgoing request (auth token, timestamp, monotonically increasing `requestHandle`).
-- Reads `ResponseHeader.serviceResult`; throws `OpcUaStatusError(statusCode)` when not `Good`.
+- Reads `ResponseHeader.serviceResult`; throws a `ServiceError` with the `statusCode` when not `Good`, or a `SessionInvalidError` if the session is gone.
+- Sends `ConfigurationClient.requestTimeoutMs` as `timeoutHint` (OPC 10000-4 §7.32). The channel (`pkg/base/src/secureChannel/pendingRequests.ts`) rejects a request without an answer in that time with a `RequestTimeoutError` (`Bad_RequestTimeout`). It is not repeated. `Publish` has no timeout, see [Session Client KeepAlive](./session-client-keepalive.md).
+- `issueOnce()` sends requests that must not be executed twice. If their outcome is unknown, they fail with a `RequestAbandonedError`, see [Session Client Auto Reconnect](./session-client-auto-reconnect.md#which-requests-are-repeated).
 - `returnDiagnostics` is forwarded from `RequestOptions` (see [Base Services Client Diagnostics](./base-services-client-diagnostics.md)).
 
 ## Related Conformance Units

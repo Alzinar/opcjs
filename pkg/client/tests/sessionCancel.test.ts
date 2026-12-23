@@ -194,6 +194,7 @@ describe('read / browse / callMethod – requestHandle on returned Promise', () 
 
   it('callMethod() exposes requestHandle synchronously on the returned Promise', () => {
     const client = new Client('wss://test', makeConfig(), UserIdentity.newAnonymous())
+    ;(client as unknown as Record<string, unknown>)['attributeService'] = {}
     ;(client as unknown as Record<string, unknown>)['methodService'] = {
       call: () => new Promise(() => { /* never resolves */ }),
     }
@@ -206,6 +207,7 @@ describe('read / browse / callMethod – requestHandle on returned Promise', () 
 
   it('browse() exposes requestHandle synchronously on the returned Promise', () => {
     const client = new Client('wss://test', makeConfig(), UserIdentity.newAnonymous())
+    ;(client as unknown as Record<string, unknown>)['attributeService'] = {}
     ;(client as unknown as Record<string, unknown>)['browseService'] = {
       browse: () => new Promise(() => { /* never resolves */ }),
     }

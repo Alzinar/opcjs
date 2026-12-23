@@ -76,16 +76,13 @@ export class SessionService extends ServiceBase {
         }
 
         const castedResponse = response as CreateSessionResponse;
-        if (!castedResponse || !castedResponse.sessionId || !castedResponse.authenticationToken) {
-            throw new Error("CreateSessionResponse missing SessionId or AuthenticationToken");
-        }
-
         const serviceResult = castedResponse.responseHeader?.serviceResult;
-        if (serviceResult !== undefined && serviceResult !== StatusCode.Good) {
-            if (CERTIFICATE_REQUIRED_STATUS_CODES.has(serviceResult)) {
-                throw new CertificateRequiredError(serviceResult);
-            }
-            throw new Error(`CreateSessionRequest failed: ${StatusCodeToString(serviceResult)}`);
+        if (serviceResult !== undefined && CERTIFICATE_REQUIRED_STATUS_CODES.has(serviceResult)) {
+            throw new CertificateRequiredError(serviceResult);
+        }
+        this.checkServiceResult(serviceResult, 'CreateSessionRequest');
+        if (!castedResponse.sessionId || !castedResponse.authenticationToken) {
+            throw new Error("CreateSessionResponse missing SessionId or AuthenticationToken");
         }
 
         try {
@@ -235,12 +232,9 @@ export class SessionService extends ServiceBase {
         request.requestHeader = this.createRequestHeader();
         request.requestHandle = requestHandle;
 
-        const response = await this.secureChannel.issueServiceRequest(request) as CancelResponse;
+        const response = await this.issueOnce(request) as CancelResponse;
 
-        const result = response?.responseHeader?.serviceResult;
-        if (result !== undefined && result !== StatusCode.Good) {
-            throw new Error(`CancelRequest failed: ${StatusCodeToString(result)}`);
-        }
+        this.checkServiceResult(response?.responseHeader?.serviceResult, 'CancelRequest');
 
         const cancelCount = response?.cancelCount ?? 0;
         this.logger.debug(`CancelRequest completed; cancelCount = ${cancelCount}.`);
@@ -262,10 +256,7 @@ export class SessionService extends ServiceBase {
 
         const response = await this.secureChannel.issueServiceRequest(request) as CloseSessionResponse
 
-        const result = response?.responseHeader?.serviceResult
-        if (result !== undefined && result !== StatusCode.Good) {
-            throw new Error(`CloseSession failed: ${StatusCodeToString(result)}`)
-        }
+        this.checkServiceResult(response?.responseHeader?.serviceResult, 'CloseSession')
 
         this.logger.debug('Session closed.')
     }

@@ -99,7 +99,10 @@ async function activate(
   token.policyId = 'anonymous'
   request.userIdentityToken = ExtensionObject.newBinary(token)
   const response = await service.activateSession(request, channelId, secure(server, client, mode))
-  return { status: response.responseHeader.serviceResult, serverNonce: response.serverNonce! }
+  return {
+    status: response.responseHeader.serviceResult,
+    serverNonce: 'serverNonce' in response ? response.serverNonce! : new Uint8Array(0),
+  }
 }
 
 beforeAll(async () => {

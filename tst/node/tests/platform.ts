@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket as WsWebSocket } from 'ws';
 import { createDefaultCertificateStore, type CreateDefaultCertificateStoreOptions, type ICertificateStore } from 'opcjs-base';
 
+export { type ProxyCommand, sendProxyCommand, startConnectionProxy } from './connectionProxy.js';
 export { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from './serverControl.js';
 
 // Shared, easily-gitignored location for every ref/ implementation's generated/received
@@ -37,24 +38,33 @@ export const referenceCredentials = {
     password: process.env.OPCUA_REF_PASSWORD,
 };
 
+export type WebSocketImplementation = 'built-in' | 'ws';
+
+/**
+ * The WebSockets an application can use. They report the loss of a connection differently: the
+ * built-in one with an `error` event before the `close` event, the `ws` package only with the latter.
+ */
+export const webSocketImplementations: WebSocketImplementation[] = ['built-in', 'ws'];
+
+const BuiltInWebSocket = globalThis.WebSocket;
+
 /**
  * `opcjs-client`'s `WebSocketFascade` always dials `wss://` (see
  * pkg/base/src/transports/ws/webSocketFascade.ts), but `opcjs-server`
  * (ref/opcjs/RefServer) only exposes an unencrypted `ws://` listener — see
  * pkg/server/src/transport/webSocketListener.ts. Installs a global
- * `WebSocket` that wraps the Node `ws` package and rewrites `wss://` to `ws://`.
+ * `WebSocket` that rewrites `wss://` to `ws://`.
  *
  * Only call this from tests that talk to ref/opcjs/RefServer: Vitest runs each
  * test file in its own isolated context, so this does not affect the other
  * tests, which need the real, TLS-backed global `WebSocket`.
  */
-export function downgradeWssToWs(): void {
-    class TestWebSocket extends WsWebSocket {
-        constructor(address: string | URL, protocols?: string | string[]) {
-            const url = typeof address === 'string' ? address : address.toString();
-            super(url.replace(/^wss:\/\//, 'ws://'), protocols);
-        }
-    }
+export function downgradeWssToWs(implementation: WebSocketImplementation = 'built-in'): void {
+    const BaseWebSocket = implementation === 'ws' ? WsWebSocket as unknown as typeof WebSocket : BuiltInWebSocket;
 
-    (globalThis as unknown as { WebSocket: unknown }).WebSocket = TestWebSocket;
+    globalThis.WebSocket = class TestWebSocket extends BaseWebSocket {
+        constructor(address: string | URL, protocols?: string | string[]) {
+            super(address.toString().replace(/^wss:\/\//, 'ws://'), protocols);
+        }
+    };
 }

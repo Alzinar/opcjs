@@ -69,7 +69,7 @@ describe('Client detect shutdown – keep-alive path', () => {
 
     const readValue = vi.fn().mockResolvedValue([{ value: makeStatusValue(ServerStateEnum.Shutdown) }])
     c.attributeService = { ReadValue: readValue }
-    c.subscriptionHandler = { hasActiveSubscription: () => false }
+    c.subscriptionHandler = { reportsWithin: () => false }
 
     const reconnect = vi.fn().mockResolvedValue(undefined)
     c.reconnectAndReactivate = reconnect
@@ -97,7 +97,7 @@ describe('Client detect shutdown – keep-alive path', () => {
 
     const readValue = vi.fn().mockResolvedValue([{ value: makeStatusValue(ServerStateEnum.Shutdown) }])
     c.attributeService = { ReadValue: readValue }
-    c.subscriptionHandler = { hasActiveSubscription: () => false }
+    c.subscriptionHandler = { reportsWithin: () => false }
 
     const reconnect = vi.fn().mockResolvedValue(undefined)
     c.reconnectAndReactivate = reconnect
@@ -125,7 +125,7 @@ describe('Client detect shutdown – keep-alive path', () => {
 
     const readValue = vi.fn().mockResolvedValue([{ value: makeStatusValue(ServerStateEnum.Running) }])
     c.attributeService = { ReadValue: readValue }
-    c.subscriptionHandler = { hasActiveSubscription: () => false }
+    c.subscriptionHandler = { reportsWithin: () => false }
 
     const reconnect = vi.fn().mockResolvedValue(undefined)
     c.reconnectAndReactivate = reconnect
@@ -146,7 +146,7 @@ describe('Client detect shutdown – keep-alive path', () => {
 
     const readValue = vi.fn().mockResolvedValue([{ value: undefined }])
     c.attributeService = { ReadValue: readValue }
-    c.subscriptionHandler = { hasActiveSubscription: () => false }
+    c.subscriptionHandler = { reportsWithin: () => false }
 
     const reconnect = vi.fn().mockResolvedValue(undefined)
     c.reconnectAndReactivate = reconnect
@@ -167,7 +167,7 @@ describe('Client detect shutdown – keep-alive path', () => {
 
     const readValue = vi.fn().mockResolvedValue([{ value: makeStatusValue(ServerStateEnum.Shutdown) }])
     c.attributeService = { ReadValue: readValue }
-    c.subscriptionHandler = { hasActiveSubscription: () => false }
+    c.subscriptionHandler = { reportsWithin: () => false }
 
     const reconnect = vi.fn().mockResolvedValue(undefined)
     c.reconnectAndReactivate = reconnect

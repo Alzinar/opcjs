@@ -48,28 +48,38 @@ export class ExtensionObject {
   public readonly encoding: ExtensionObjectEncoding;
 
   /**
-   * The encoded body.
-   * - For Binary encoding, this is a ByteString
-   * - For Xml encoding, this is an XmlElement
-   * - For None encoding, this is null
+   * The decoded body. `undefined` for None encoding, and if the body could not be decoded, see
+   * {@link body}.
    */
   public readonly data?: IOpcType;
+
+  /**
+   * The encoded body, if a received one could not be decoded because its type is unknown: a
+   * ByteString for Binary encoding, or an XmlElement for Xml encoding, which both may be null. It is
+   * sent as it is. `undefined` if there is no such body.
+   *
+   * On a server, the body of a malformed user identity token is kept here as well.
+   */
+  public readonly body?: Uint8Array | string | null;
 
   /**
    * Creates a new ExtensionObject.
    * 
    * @param typeId - The NodeId identifying the structure type
    * @param encoding - The encoding type
-   * @param body - The encoded body (null for None encoding)
+   * @param data - The value to encode, or the decoded one
+   * @param body - The encoded body, if `data` is not known
    */
   constructor(
     typeId: NodeId | ExpandedNodeId,
     encoding: ExtensionObjectEncoding = ExtensionObjectEncoding.None,
-    data?: IOpcType
+    data?: IOpcType,
+    body?: Uint8Array | string | null
   ) {
     this.typeId = typeId;
     this.encoding = encoding;
     this.data = data;
+    this.body = body;
   }
 
   /**

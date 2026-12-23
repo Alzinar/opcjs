@@ -1,8 +1,9 @@
 import {
   ChannelClosedError,
   type ChannelSecurity,
-  type Configuration,
   getLogger,
+  MAX_TIMER_DELAY_MS,
+  RequestTimeoutError,
   SecureChannelChunkReader,
   SecureChannelChunkWriter,
   SecureChannelContext,
@@ -20,11 +21,22 @@ import {
   WebSocketWritableStream,
 } from 'opcjs-base'
 
+import type { ConfigurationClient } from './configuration/configurationClient.js'
 import type { ConnectionAttempts } from './connectionAttempts.js'
 import { HelloRejectedError } from './helloRejectedError.js'
 
 /** Connection to a server and the channel that uses it. Both have to be closed. */
 export type TransportConnection = { ws: WebSocketFascade; sc: SecureChannelFacade }
+
+/** Closes both. After `attempts` were aborted, it does not wait for the peer to close the socket. */
+export function closeTransportConnection(
+  { ws, sc }: TransportConnection,
+  attempts: ConnectionAttempts,
+): void {
+  sc.close()
+  if (attempts.isAborted) ws.terminate()
+  else ws.close()
+}
 
 /**
  * Connects to the server once: opens the WebSocket, exchanges Hello and Acknowledge, and prepares
@@ -32,10 +44,11 @@ export type TransportConnection = { ws: WebSocketFascade; sc: SecureChannelFacad
  *
  * @param attempts - Ends the attempt when they are stopped, even if the server does not answer.
  * @throws {HelloRejectedError} If the server answers with an Error message.
+ * @throws {RequestTimeoutError} If the server does not answer in time.
  */
 export async function openTransportConnection(
   endpointUrl: string,
-  configuration: Configuration,
+  configuration: ConfigurationClient,
   security: ChannelSecurity,
   attempts: ConnectionAttempts,
 ): Promise<TransportConnection> {
@@ -71,27 +84,52 @@ export async function openTransportConnection(
   messageEncoder.readable.pipeTo(injector.writable).catch(onPipelineClosed)
   injector.readable.pipeTo(new WebSocketWritableStream(ws)).catch(onPipelineClosed)
 
-  const sc = new SecureChannelFacade(context, typeDecoder, typeEncoder)
+  const sc = new SecureChannelFacade(
+    context,
+    typeDecoder,
+    typeEncoder,
+    configuration.requestTimeoutMs,
+  )
 
   logger.debug(`Connecting to OPC UA server at ${endpointUrl}...`)
-  await ws.connect()
-  const accepted = Promise.race([
-    // Sending the Hello message only fails if the connection is already closed.
-    handshake.connect(endpointUrl).catch(() => false),
-    socketClosed.then(() => false),
-  ])
-  const isAccepted = await attempts.waitFor(accepted).catch(() => false)
-  if (isAccepted) {
-    logger.info('Connected to OPC UA server.')
-    return { ws, sc }
+  try {
+    await attempts.waitFor(ws.connect())
+    const accepted = Promise.race([
+      // Sending the Hello message only fails if the connection is already closed.
+      handshake.connect(endpointUrl).catch(() => false),
+      socketClosed.then(() => false),
+    ])
+    if (await limitTime(attempts.waitFor(accepted), configuration.requestTimeoutMs)) {
+      logger.info('Connected to OPC UA server.')
+      return { ws, sc }
+    }
+    const { remoteError } = context
+    throw remoteError instanceof SecureChannelError
+      ? new HelloRejectedError(remoteError.message, remoteError.statusCode)
+      : new ChannelClosedError(
+          'The server closed the connection without answering the Hello message',
+        )
+  } catch (error) {
+    // The client closes the connection after an Error message (OPC 10000-6 §7.1.2.5).
+    closeTransportConnection({ ws, sc }, attempts)
+    throw error
   }
+}
 
-  // The client closes the connection after an Error message (OPC 10000-6 §7.1.2.5).
-  sc.close()
-  ws.close()
-  attempts.throwIfStopped()
-  const { remoteError } = context
-  throw remoteError instanceof SecureChannelError
-    ? new HelloRejectedError(remoteError.message, remoteError.statusCode)
-    : new ChannelClosedError('The server closed the connection without answering the Hello message')
+/** Limits the time the server may take to answer the Hello message. 0 means no limit. */
+async function limitTime<T>(answer: Promise<T>, timeoutMs: number): Promise<T> {
+  if (timeoutMs === 0) return answer
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new RequestTimeoutError(`No answer to the Hello message within ${timeoutMs} ms`)),
+      Math.min(timeoutMs, MAX_TIMER_DELAY_MS),
+    )
+  })
+  try {
+    return await Promise.race([answer, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }

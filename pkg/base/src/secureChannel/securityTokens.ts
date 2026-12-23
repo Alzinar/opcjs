@@ -85,5 +85,10 @@ export class SecurityTokens {
     this.tokens = this.tokens.slice(Math.max(index, 0))
   }
 
+  /** Drops all tokens, and with them the keys of the channel. */
+  clear(): void {
+    this.tokens = []
+  }
+
   constructor(private readonly role: 'client' | 'server') {}
 }

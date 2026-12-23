@@ -101,11 +101,8 @@ export class MonitoredItemService extends ServiceBase {
         request.itemsToCreate = items;
 
         this.logger.debug("Sending CreateMonitoredItemsRequest...");
-        const response = await this.secureChannel.issueServiceRequest(request) as CreateMonitoredItemsResponse;
-        const serviceResult = response.responseHeader?.serviceResult;
-        if (serviceResult !== undefined && serviceResult !== StatusCode.Good) {
-            throw new Error(`CreateMonitoredItemsRequest failed: ${StatusCodeToString(serviceResult)}`);
-        }
+        const response = await this.issueOnce(request) as CreateMonitoredItemsResponse;
+        this.checkServiceResult(response.responseHeader?.serviceResult, 'CreateMonitoredItemsRequest');
         for (const result of response.results ?? []) {
             if (result.statusCode !== undefined && result.statusCode !== StatusCode.Good) {
                 const message = `CreateMonitoredItemsRequest failed: ${StatusCodeToString(result.statusCode)}`

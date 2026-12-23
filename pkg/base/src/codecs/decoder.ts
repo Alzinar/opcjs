@@ -5,7 +5,7 @@ export class Decoder {
     private decoders: Map<number, (decoder: IReader) => unknown> = new Map();
     private readerFactories: Map<string, (data: unknown) => IReader> = new Map();
     private encodingIdMap: Map<number, { writerId: string, typeId: number }> = new Map();
-
+    private typesWithMalformedBodies = new Set<number>();
 
     public registerReaderFactory(writerId: string, factory: (data: unknown) => IReader) {
         this.readerFactories.set(writerId, factory);
@@ -17,6 +17,24 @@ export class Decoder {
 
     public registerType(typeId: number, decoder: (decoder: IReader) => unknown): void {
         this.decoders.set(typeId, decoder);
+    }
+
+    /**
+     * Keeps the body of an ExtensionObject with this type undecoded if it is malformed, instead of
+     * rejecting the whole message. Only for types whose users check it, as they get no data.
+     */
+    public allowMalformedBodies(typeId: number): void {
+        this.typesWithMalformedBodies.add(typeId);
+    }
+
+    public allowsMalformedBody(encodingId: number): boolean {
+        const typeId = this.encodingIdMap.get(encodingId)?.typeId;
+        return typeId !== undefined && this.typesWithMalformedBodies.has(typeId);
+    }
+
+    /** Whether {@link decodeWithEncodingId} knows the type. */
+    public knowsEncodingId(encodingId: number): boolean {
+        return this.encodingIdMap.has(encodingId);
     }
 
     public decode<T extends IOpcType>(data: unknown, encodingType: string): T {

@@ -14,6 +14,7 @@ import {
   ModifyMonitoredItemsResponse,
   MonitoringModeEnum,
   NumericRange,
+  type MonitoringParameters,
   type NodeId,
   type SetMonitoringModeRequest,
   SetMonitoringModeResponse,
@@ -87,6 +88,15 @@ export class MonitoredItemService {
       }
 
       const params = itc.requestedParameters
+      if (hasUnknownFilter(params)) {
+        result.statusCode = StatusCode.BadMonitoredItemFilterUnsupported
+        result.monitoredItemId = 0
+        result.revisedSamplingInterval = 0
+        result.revisedQueueSize = 0
+        result.filterResult = ExtensionObject.newEmpty()
+        return result
+      }
+
       const monitoringMode = itc.monitoringMode ?? MonitoringModeEnum.Reporting
       const queueSize = Math.min(MAX_MONITORED_ITEMS_QUEUE_SIZE, Math.max(1, params?.queueSize ?? 1))
 
@@ -151,7 +161,12 @@ export class MonitoredItemService {
         MAX_MONITORED_ITEMS_QUEUE_SIZE,
         Math.max(1, itm.requestedParameters?.queueSize ?? 1),
       )
-      const statusCode = sub.modifyMonitoredItem(itm.monitoredItemId, queueSize)
+      const isRefused =
+        hasUnknownFilter(itm.requestedParameters) &&
+        sub.getMonitoredItem(itm.monitoredItemId) !== undefined
+      const statusCode = isRefused
+        ? StatusCode.BadMonitoredItemFilterUnsupported
+        : sub.modifyMonitoredItem(itm.monitoredItemId, queueSize)
       const mi = statusCode === StatusCode.Good ? sub.getMonitoredItem(itm.monitoredItemId) : undefined
 
       result.statusCode = statusCode
@@ -225,4 +240,12 @@ export class MonitoredItemService {
     response.diagnosticInfos = []
     return response
   }
+}
+
+/**
+ * Whether the filter is of a type that the server does not know. It must not be ignored, or the
+ * client would believe that it is applied (OPC UA Part 4 §5.13.2.4).
+ */
+function hasUnknownFilter(parameters: MonitoringParameters | undefined): boolean {
+  return parameters?.filter?.body !== undefined
 }

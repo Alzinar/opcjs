@@ -2,11 +2,14 @@ import {
     CallMethodRequest,
     ChannelClosedError,
     DataChangeNotification,
+    DEFAULT_REQUEST_TIMEOUT_MS,
     EventNotificationList,
     ExpandedNodeId,
     getLogger,
+    MAX_TIMER_DELAY_MS,
     NodeId,
     PublishResponse,
+    ServiceError,
     StatusChangeNotification,
     StatusCode,
     StatusCodeToString,
@@ -15,6 +18,9 @@ import {
     uaUint32,
 } from 'opcjs-base'
 
+import {
+    getStatusCode, isConnectionLost, isTemporary, needsNewConnection, toUnknownOutcome,
+} from '../failures.js'
 import type { MethodService } from '../services/methodService.js'
 import { MonitoredItemService } from '../services/monitoredItemService'
 import { SubscriptionService } from '../services/subscriptionService'
@@ -39,6 +45,14 @@ const DEFAULT_PUBLISH_PIPELINE_DEPTH = 2
 export class SubscriptionHandler {
     private logger = getLogger('SubscriptionHandler')
     private subscriptions = new Map<number, SubscriptionHandlerEntry[]>()
+    /**
+     * Longest time (ms) between two responses to Publish requests, for each subscription: after
+     * `maxKeepAliveCount` publishing intervals without a notification, the server has to send a
+     * keep-alive message (OPC UA Part 4, §5.14.1.1).
+     */
+    private keepAliveIntervals = new Map<number, number>()
+    /** Expires if the server does not answer Publish requests any more, see {@link watchPublishing}. */
+    private watchdog?: ReturnType<typeof setTimeout>
     private nextHandle = 0
     private isRunning = false
     /**
@@ -55,6 +69,8 @@ export class SubscriptionHandler {
      * cannot resurrect and duplicate the pipeline.
      */
     private generation = 0
+    /** Number of workers of the current generation, i.e. of Publish requests under way. */
+    private workerCount = 0
 
     /**
      * Optional callback invoked when the server announces a shutdown via a
@@ -67,17 +83,28 @@ export class SubscriptionHandler {
     onShutdown?: () => void
 
     /**
-     * Optional callback invoked when a Publish request fails with a transport or
-     * service-level error (e.g. `Bad_NoCommunication`).
+     * Optional callback invoked when a Publish request fails, but may succeed on a new
+     * connection, e.g. because the channel was closed.
      *
      * When fired the publish loop has already stopped.  The client sets this
      * automatically in `initServices()` to trigger a reconnect and loop restart.
      */
     onPublishError?: () => void
 
+    /**
+     * Optional callback invoked when the server does not report anything for subscriptions any
+     * more, and the client has forgotten them. The application has to create them again.
+     */
+    onSubscriptionsLost?: (subscriptionIds: number[], error: Error) => void
+
     /** Returns true when at least one subscription is active and the publish loop is running. */
     hasActiveSubscription(): boolean {
         return this.isRunning && this.hasEntries()
+    }
+
+    /** Whether a running subscription makes the server send something at least every `intervalMs`. */
+    reportsWithin(intervalMs: number): boolean {
+        return this.hasActiveSubscription() && this.getShortestKeepAliveInterval() <= intervalMs
     }
 
     /** Returns true when there are registered subscription entries (even if the loop is not running). */
@@ -94,12 +121,45 @@ export class SubscriptionHandler {
      * auto-reconnect right after the application asked to disconnect.
      */
     stop(): void {
+        this.clear()
+        this.onShutdown = undefined
+        this.onPublishError = undefined
+        this.onSubscriptionsLost = undefined
+    }
+
+    /**
+     * Forgets all subscriptions because the server does not have them any more. Publish requests for
+     * them would only fail, and make the client reconnect again and again.
+     *
+     * @param error - Reason for the application.
+     */
+    dropLostSubscriptions(error: Error): void {
+        if (!this.hasEntries()) return
+        const ids = [...this.subscriptions.keys()]
+        this.clear()
+        this.onSubscriptionsLost?.(ids, error)
+    }
+
+    /**
+     * Gives up all subscriptions because the server refuses to report anything for them. It would do
+     * so on a new connection as well, and the client would reconnect forever.
+     */
+    private abandonSubscriptions(error: Error): void {
+        const ids = [...this.subscriptions.keys()]
+        this.dropLostSubscriptions(error)
+        // Otherwise the server would keep them, and their notifications, until their lifetime ends.
+        this.subscriptionService.deleteSubscriptions(ids).catch((cleanupError: unknown) => {
+            this.logger.debug(`Failed to delete subscriptions ${ids.join(', ')}: ${cleanupError}`)
+        })
+    }
+
+    private clear(): void {
         this.isRunning = false
         this.generation++
         this.subscriptions.clear()
+        this.keepAliveIntervals.clear()
+        clearTimeout(this.watchdog)
         this.acknowledgementQueue = []
-        this.onShutdown = undefined
-        this.onPublishError = undefined
     }
 
     /**
@@ -159,7 +219,12 @@ export class SubscriptionHandler {
         const entries = ids.map(id => new SubscriptionHandlerEntry(
             subscriptionId, this.nextHandle++, id, callback, isEvent,
         ))
-        this.subscriptions.set(subscriptionId, entries)
+        const keepAliveInterval = response.revisedPublishingInterval * response.revisedMaxKeepAliveCount
+        const register = () => {
+            this.subscriptions.set(subscriptionId, entries)
+            this.keepAliveIntervals.set(subscriptionId, keepAliveInterval)
+        }
+        register()
         try {
             if (isEvent) {
                 await this.monitoredItemService.createEventMonitoredItems(subscriptionId, entries, options)
@@ -173,10 +238,13 @@ export class SubscriptionHandler {
             } catch (cleanupError) {
                 this.logger.warn(`Failed to clean up subscription ${subscriptionId}: ${cleanupError}`)
             }
-            throw error
+            // Whatever proves that no monitored items were created does not apply to the subscription.
+            // The server may still have it, so nobody may repeat both requests on a new connection.
+            throw needsNewConnection(error) ? toUnknownOutcome(error as Error) : error
         }
 
         this.restartPublishLoop()
+        this.watchPublishing()
         // The server may reuse the ID after deletion. Match the original entries as well.
         const isActive = () => this.subscriptions.get(subscriptionId) === entries
         let deletion: Promise<void> | undefined
@@ -207,7 +275,7 @@ export class SubscriptionHandler {
                     await deletion
                 } catch (error) {
                     if (!this.subscriptions.has(subscriptionId)) {
-                        this.subscriptions.set(subscriptionId, entries)
+                        register()
                         this.restartPublishLoop()
                     }
                     throw error
@@ -220,11 +288,37 @@ export class SubscriptionHandler {
 
     private removeSubscription(subscriptionId: number): void {
         this.subscriptions.delete(subscriptionId)
+        this.keepAliveIntervals.delete(subscriptionId)
         this.acknowledgementQueue = this.acknowledgementQueue.filter(ack => ack.subscriptionId !== subscriptionId)
         if (!this.hasEntries()) {
             this.isRunning = false
             this.generation++
         }
+        this.watchPublishing()
+    }
+
+    private getShortestKeepAliveInterval(): number {
+        return Math.min(...this.keepAliveIntervals.values())
+    }
+
+    /**
+     * Restarts the time the server has for its next answer to a Publish request. These requests have
+     * no timeout, because the server answers them only when there is something to report. It sends
+     * at least the keep-alive messages, though, so without them the connection is considered lost
+     * (OPC UA Part 4, §5.14.1.1 and §6.7).
+     */
+    private watchPublishing(): void {
+        clearTimeout(this.watchdog)
+        const limit = this.getShortestKeepAliveInterval() + this.requestTimeoutMs
+        // Neither is there a limit without a request timeout, nor for intervals no timer can wait for.
+        if (!this.isRunning || this.requestTimeoutMs === 0 || !(limit <= MAX_TIMER_DELAY_MS)) return
+
+        this.watchdog = setTimeout(() => {
+            this.logger.error(`No answer to a Publish request within ${limit} ms, stopping publish loop`)
+            this.isRunning = false
+            this.generation++
+            this.onPublishError?.()
+        }, limit)
     }
 
     /**
@@ -234,6 +328,8 @@ export class SubscriptionHandler {
      */
     private startPublishPipeline(): void {
         const myGeneration = ++this.generation
+        this.workerCount = this.publishPipelineDepth
+        this.watchPublishing()
         for (let i = 0; i < this.publishPipelineDepth; i++) {
             void this.runPublishWorker(myGeneration)
         }
@@ -254,25 +350,49 @@ export class SubscriptionHandler {
             let response: PublishResponse
             try {
                 response = await this.subscriptionService.publish(acknowledgements)
-            } catch (err) {
+            } catch (error) {
                 // Only the first worker to observe the failure reports it; guard against
                 // duplicate onPublishError calls when multiple pipeline slots fail together.
                 if (!this.isRunning || this.generation !== myGeneration) return
-                // A closed channel isn't a real failure — it's expected on disconnect or
-                // reconnect, so it doesn't warrant an error-level log.
-                if (err instanceof ChannelClosedError) {
-                    this.logger.debug(`Publish loop stopped: ${err.message}`)
-                } else {
-                    this.logger.error(`Publish failed, stopping publish loop: ${err}`)
-                }
-                this.isRunning = false
-                this.onPublishError?.()
+                this.handlePublishError(error as Error, acknowledgements)
                 return
             }
 
             if (!this.isRunning || this.generation !== myGeneration) return
+            this.watchPublishing()
             this.handlePublishResponse(response)
         }
+    }
+
+    /** Decides how to go on after a worker of the current generation has ended with `error`. */
+    private handlePublishError(error: Error, acknowledgements: SubscriptionAcknowledgement[]): void {
+        const statusCode = getStatusCode(error)
+        if (statusCode === StatusCode.BadTooManyPublishRequests && this.workerCount > 1) {
+            // The server accepts fewer requests at a time. The client must not send another one
+            // before it has answered one of the others (OPC UA Part 4, §5.14.5.3).
+            this.workerCount--
+            this.acknowledgementQueue.unshift(...acknowledgements)
+            this.logger.info(`Continuing with ${this.workerCount} Publish requests at a time`)
+            return
+        }
+        if (statusCode === StatusCode.BadNoSubscription) {
+            this.dropLostSubscriptions(error)
+            return
+        }
+        if (!isConnectionLost(error) && !isTemporary(error)) {
+            this.abandonSubscriptions(error)
+            return
+        }
+        // A closed channel isn't a real failure — it's expected on disconnect or
+        // reconnect, so it doesn't warrant an error-level log, unless an error closed it.
+        if (error instanceof ChannelClosedError && error.cause === undefined) {
+            this.logger.debug(`Publish loop stopped: ${error.message}`)
+        } else {
+            this.logger.error(`Publish failed, stopping publish loop: ${error}`)
+        }
+        this.isRunning = false
+        clearTimeout(this.watchdog)
+        this.onPublishError?.()
     }
 
     // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.5
@@ -338,6 +458,13 @@ export class SubscriptionHandler {
                     `Subscription ${subscriptionId} status changed: 0x${statusChange.status?.toString(16).toUpperCase()}`,
                 )
                 this.removeSubscription(subscriptionId)
+                this.onSubscriptionsLost?.(
+                    [subscriptionId],
+                    new ServiceError(
+                        `The server ended subscription ${subscriptionId}: ${StatusCodeToString(statusChange.status)}`,
+                        statusChange.status,
+                    ),
+                )
                 // OPC UA Part 4, §5.13.6.2: BadShutdown / BadServerHalted indicates the server is
                 // shutting down.  Notify the client so it can schedule a reconnect.
                 const status = statusChange.status
@@ -362,5 +489,6 @@ export class SubscriptionHandler {
         private monitoredItemService: MonitoredItemService,
         private readonly publishPipelineDepth: number = DEFAULT_PUBLISH_PIPELINE_DEPTH,
         private methodService?: MethodService,
+        private readonly requestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
     ) {}
 }

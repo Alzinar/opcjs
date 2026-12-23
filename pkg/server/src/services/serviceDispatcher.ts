@@ -9,8 +9,6 @@ import {
   CreateSubscriptionRequest,
   DeleteMonitoredItemsRequest,
   DeleteSubscriptionsRequest,
-  DiagnosticInfo,
-  ExtensionObject,
   FindServersRequest,
   GetEndpointsRequest,
   ModifyMonitoredItemsRequest,
@@ -20,8 +18,6 @@ import {
   ReadRequest,
   RegisterNodesRequest,
   RepublishRequest,
-  ResponseHeader,
-  ServiceFault,
   SetMonitoringModeRequest,
   SetPublishingModeRequest,
   StatusCode,
@@ -37,6 +33,7 @@ import type { SessionManager } from '../sessions/sessionManager.js'
 import type { AttributeService } from './attributeService.js'
 import type { DiscoveryService } from './discoveryService.js'
 import type { MonitoredItemService } from './monitoredItemService.js'
+import { makeServiceFault } from './responseHeader.js'
 import type { SessionService } from './sessionService.js'
 import type { SubscriptionService } from './subscriptionService.js'
 import type { ViewService } from './viewService.js'
@@ -230,18 +227,4 @@ function isRequestStale(request: IOpcType): boolean {
   }
   const elapsedMs = Date.now() - header.timestamp.getTime()
   return elapsedMs > header.timeoutHint
-}
-
-function makeServiceFault(requestHandle: number, statusCode: StatusCode): ServiceFault {
-  const header = new ResponseHeader()
-  header.timestamp = new Date()
-  header.requestHandle = requestHandle
-  header.serviceResult = statusCode
-  header.serviceDiagnostics = new DiagnosticInfo()
-  header.stringTable = []
-  header.additionalHeader = ExtensionObject.newEmpty()
-
-  const fault = new ServiceFault()
-  fault.responseHeader = header
-  return fault
 }

@@ -14,6 +14,8 @@ internal sealed class RefServerHost : StandardServer
 {
     private readonly string? userName;
     private readonly byte[]? password;
+    private RefNodeManager? nodeManager;
+    private volatile bool refusesLogins;
 
     public RefServerHost(string? userName, string? password)
     {
@@ -29,6 +31,14 @@ internal sealed class RefServerHost : StandardServer
         // subscription's diagnostics node, which only exists while server diagnostics are enabled
         // (they are off by default). Without it SourceNode would be null, which clients reject.
         server.DiagnosticsNodeManager.SetDiagnosticsEnabled(server.DefaultSystemContext, true);
+
+        server.SessionManager.ImpersonateUser += (_, args) =>
+        {
+            if (refusesLogins)
+            {
+                args.IdentityValidationError = new ServiceResult(StatusCodes.BadIdentityTokenRejected);
+            }
+        };
 
         if (userName is null || password is null)
         {
@@ -60,11 +70,8 @@ internal sealed class RefServerHost : StandardServer
         IServerInternal server,
         ApplicationConfiguration configuration)
     {
-        return new MasterNodeManager(
-            server,
-            configuration,
-            dynamicNamespaceUri: null,
-            new RefNodeManager(server, configuration));
+        nodeManager = new RefNodeManager(server, configuration);
+        return new MasterNodeManager(server, configuration, dynamicNamespaceUri: null, nodeManager);
     }
 
     /// <summary>
@@ -81,13 +88,22 @@ internal sealed class RefServerHost : StandardServer
     /// <summary>Number of sessions currently held by the server.</summary>
     public int SessionCount => ServerInternal.SessionManager.GetSessions().Count;
 
-    /// <summary>Closes every session without notifying the clients.</summary>
+    /// <inheritdoc cref="RefNodeManager.WriteCount"/>
+    public int WriteCount => nodeManager?.WriteCount ?? 0;
+
+    /// <inheritdoc cref="RefNodeManager.CallCount"/>
+    public int CallCount => nodeManager?.CallCount ?? 0;
+
+    /// <summary>Rejects every following ActivateSession request with Bad_IdentityTokenRejected, or accepts them again.</summary>
+    public void RefuseLogins(bool isRefused) => refusesLogins = isRefused;
+
+    /// <summary>Closes every session and deletes its subscriptions, without notifying the clients.</summary>
     public void CloseSessions()
     {
-        ISessionManager sessionManager = ServerInternal.SessionManager;
-        foreach (ISession session in sessionManager.GetSessions())
+        foreach (ISession session in ServerInternal.SessionManager.GetSessions())
         {
-            sessionManager.CloseSession(session.Id);
+            var context = new OperationContext(session, DiagnosticsMasks.None);
+            ServerInternal.CloseSession(context, session.Id, deleteSubscriptions: true);
         }
     }
 

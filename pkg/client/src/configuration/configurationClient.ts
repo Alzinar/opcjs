@@ -3,6 +3,7 @@ import {
   BinaryWriter,
   Configuration,
   Decoder,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   Encoder,
   ILoggerFactory,
   LoggerFactory,
@@ -34,16 +35,22 @@ export class ConfigurationClient extends Configuration {
   public shutdownReconnectDelayMs = 5_000
 
   /**
-   * Minimum reconnect delay in milliseconds used when
-   * `Server/ServerStatus/EstimatedReturnTime` is already in the past (the server
-   * should already be available again).
+   * How long to wait (ms) before the second reconnect if the first one after a lost connection fails.
+   * The delay then doubles with each failure, up to `maxReconnectDelayMs` (OPC UA Part 4, §6.7). It
+   * starts over after a connection that lasted at least as long as the last delay.
    *
-   * Also acts as the lower bound for the ERT-derived delay, ensuring the client
-   * always waits at least this long before retrying.
+   * Also used when `Server/ServerStatus/EstimatedReturnTime` is already in the past (the server
+   * should already be available again).
    *
    * Defaults to 1 000 ms.
    */
   public minReconnectDelayMs = 1_000
+
+  /**
+   * Longest time to wait (ms) between two reconnects while the server cannot be reached or refuses
+   * the client temporarily, e.g. because it has too many sessions. Defaults to 30 000 ms.
+   */
+  public maxReconnectDelayMs = 30_000
 
   /**
    * How often (ms) the keep-alive timer reads `Server_ServerStatus` when no subscription
@@ -54,6 +61,23 @@ export class ConfigurationClient extends Configuration {
    * Defaults to 25 000 ms.
    */
   public keepAliveIntervalMs = 25_000
+
+  /**
+   * How long (ms) the client waits for the response to a request, and for the server to accept a
+   * connection, before it gives up with a `RequestTimeoutError`. Sent to the server as well
+   * (`RequestHeader.timeoutHint`, OPC UA Part 4, §7.32). An integer; 0 means no limit.
+   *
+   * The request is not repeated, as the server may have processed it. Choose a value that is long
+   * enough for the slowest method the application calls.
+   *
+   * It also applies to the detection of dead connections: the client reconnects if the server does
+   * not answer the keep-alive read in this time, or if a notification of a subscription is overdue
+   * by it. With 0, only a closed connection is detected.
+   *
+   * Takes effect with the next `connect()`. Defaults to 60 000 ms.
+   */
+  public requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
+
   public static getSimple(
     name: string,
     company: string,

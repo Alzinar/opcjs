@@ -18,7 +18,7 @@ import {
   StatusCode,
   getLogger,
 } from 'opcjs-base'
-import type { ILogger } from 'opcjs-base'
+import type { ILogger, ServiceFault } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
@@ -26,7 +26,7 @@ import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
 import { makeEndpointDescriptions } from './endpointDescriptions.js'
-import { makeResponseHeader } from './responseHeader.js'
+import { makeResponseHeader, makeServiceFault } from './responseHeader.js'
 
 /**
  * Handles the three session lifecycle requests:
@@ -127,6 +127,9 @@ export class SessionService {
    * prove possession of its certificate by signing the server's certificate
    * and last nonce.
    *
+   * Returns a `ServiceFault` if the activation fails (§5.3). The channel and the session stay
+   * usable, so that the client can try again, e.g. with another identity token.
+   *
    * Bypasses full-activation check — the session must *exist* but need not be
    * activated yet (first ActivateSession after CreateSession).
    *
@@ -136,11 +139,9 @@ export class SessionService {
     request: ActivateSessionRequest,
     channelId: number,
     security = ChannelSecurity.none,
-  ): Promise<ActivateSessionResponse> {
+  ): Promise<ActivateSessionResponse | ServiceFault> {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const authToken = request.requestHeader?.authenticationToken ?? new NodeId()
-
-    const response = new ActivateSessionResponse()
 
     try {
       await this.sessionManager.verifyClientSignature(authToken, request.clientSignature, security)
@@ -154,25 +155,21 @@ export class SessionService {
       // A nonce can only be used once (OPC UA Part 4 §5.7.3.1).
       session.serverNonce = createSessionNonce()
 
+      const response = new ActivateSessionResponse()
       response.responseHeader = makeResponseHeader(requestHandle)
       response.serverNonce = session.serverNonce
       response.results = []
       response.diagnosticInfos = []
 
       this.logger.debug(`Session activated: ${session.sessionId.toString()}`)
+      return response
     } catch (err) {
-      const code =
-        err instanceof SessionError || err instanceof AuthenticationError
-          ? err.statusCode
-          : StatusCode.BadUnexpectedError
-
-      response.responseHeader = makeResponseHeader(requestHandle, code)
-      response.serverNonce = null
-      response.results = []
-      response.diagnosticInfos = []
+      if (!(err instanceof SessionError || err instanceof AuthenticationError)) {
+        return makeServiceFault(requestHandle, StatusCode.BadUnexpectedError)
+      }
+      this.logger.warn(`Session not activated (channel=${channelId}): ${err.message}`)
+      return makeServiceFault(requestHandle, err.statusCode)
     }
-
-    return response
   }
 
   /**

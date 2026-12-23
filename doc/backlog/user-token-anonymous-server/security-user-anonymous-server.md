@@ -31,7 +31,8 @@ The server must support the `AnonymousIdentityToken` as a valid user identity to
 
 **Files**:
 - `pkg/server/src/services/endpointDescriptions.ts` — advertises an `anonymous` `UserTokenPolicy` (`tokenType = Anonymous`) in every `EndpointDescription`
-- `pkg/server/src/security/anonymousAuthenticator.ts` — `validateAnonymousToken()` accepts a null or empty token, and an `AnonymousIdentityToken` with the advertised `policyId`; it rejects everything else
+- `pkg/server/src/security/anonymousAuthenticator.ts` — `validateAnonymousToken()` accepts a null token, an `AnonymousIdentityToken` without a body, and an `AnonymousIdentityToken` with the advertised `policyId`; it rejects everything else with `Bad_IdentityTokenInvalid`
+- `pkg/server/src/configuration/configurationServer.ts` — makes the decoder keep the body of a malformed identity token, so that it can be rejected instead of ending the connection
 - `pkg/server/src/sessions/sessionManager.ts` — `activateSession()` validates the token during `ActivateSession`
 
 **Not yet implemented**: no configuration flag to disable anonymous access (it is always accepted).

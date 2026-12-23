@@ -3,6 +3,7 @@
  */
 
 export * from './client.js'
+export type { DisconnectOptions } from './disconnectOptions.js'
 export * from './helloRejectedError.js'
 export * from './configuration/configurationClient.js'
 export * from './configuration/issuerConfiguration.js'
@@ -18,6 +19,7 @@ export * from './sessions/certificateRequiredError.js'
 export * from './sessions/serverCertificateRejectedError.js'
 export * from './method/callMethodArgument.js'
 export * from './method/callMethodResult.js'
+export type { RecoveryFailure } from './recoveryFailure.js'
 export * from './requestOptions.js'
 export * from './services/discoveryService.js'
 export type { EventSubscriptionOptions, SubscriptionOptions } from './subscription/subscriptionOptions.js'

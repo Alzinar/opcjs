@@ -43,6 +43,8 @@ The UA Binary Encoding profile requires full implementation of OPC UA's binary c
 | `Variant` | UInt8 type byte + encoded value; arrays indicated by array dimension bits |
 | `DiagnosticInfo` | Nested structure with optional fields controlled by a bitfield |
 
+An `ExtensionObject` of an unknown type is not an error (OPC 10000-6 §5.2.2.15): its `body` stays encoded, and it is sent unchanged.
+
 ### Array encoding
 
 Arrays are encoded as: `Int32 length` (−1 = null array, 0 = empty) followed by `length` encoded elements.  

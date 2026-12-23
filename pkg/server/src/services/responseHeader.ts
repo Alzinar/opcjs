@@ -1,4 +1,4 @@
-import { DiagnosticInfo, ExtensionObject, ResponseHeader, StatusCode } from 'opcjs-base'
+import { DiagnosticInfo, ExtensionObject, ResponseHeader, ServiceFault, StatusCode } from 'opcjs-base'
 
 /**
  * Builds a minimal {@link ResponseHeader} that echoes `requestHandle`.
@@ -21,4 +21,17 @@ export function makeResponseHeader(
   header.stringTable = []
   header.additionalHeader = ExtensionObject.newEmpty()
   return header
+}
+
+/**
+ * Builds the response to a request that failed as a whole. It replaces the response of the
+ * service (OPC UA Part 4 §5.3 and §7.34).
+ *
+ * @param requestHandle - value from the incoming `RequestHeader.requestHandle`
+ * @param statusCode - why the service failed
+ */
+export function makeServiceFault(requestHandle: number, statusCode: StatusCode): ServiceFault {
+  const fault = new ServiceFault()
+  fault.responseHeader = makeResponseHeader(requestHandle, statusCode)
+  return fault
 }

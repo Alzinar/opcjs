@@ -29,7 +29,7 @@ function injectMocks(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const c = client as any
   c.attributeService = { ReadValue: readValue }
-  c.subscriptionHandler = { hasActiveSubscription: () => hasActiveSubscription }
+  c.subscriptionHandler = { reportsWithin: () => hasActiveSubscription }
 }
 
 describe('Client keep-alive', () => {
@@ -104,7 +104,7 @@ describe('Client keep-alive', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const c = client as any
     c.attributeService = undefined
-    c.subscriptionHandler = { hasActiveSubscription: () => false }
+    c.subscriptionHandler = { reportsWithin: () => false }
 
     c.startKeepAlive()
 
