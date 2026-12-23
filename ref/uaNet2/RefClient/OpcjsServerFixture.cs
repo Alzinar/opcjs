@@ -42,7 +42,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     /// <summary>Like <see cref="EndpointUrl"/>, for the server that only accepts trusted clients.</summary>
     public string StrictEndpointUrl => CreateUrl(strictProxy);
 
-    private ApplicationConfiguration Configuration => configuration ?? throw CreateNotInitializedException();
+    public ApplicationConfiguration Configuration => configuration ?? throw CreateNotInitializedException();
 
     /// <inheritdoc/>
     public async Task InitializeAsync()
@@ -119,8 +119,17 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     public Task<ISession> Connect(MessageSecurityMode mode = MessageSecurityMode.None) =>
         Connect(Configuration, EndpointUrl, mode);
 
-    /// <summary>Opens an anonymous session, on a channel of its own, to the server behind one of the proxies.</summary>
-    public async Task<ISession> Connect(ApplicationConfiguration client, string endpointUrl, MessageSecurityMode mode)
+    /// <summary>
+    /// Opens an anonymous session, on a channel of its own, to the server behind one of the proxies. The
+    /// client renews its security token before <paramref name="tokenLifetimeMs"/> is over, or else after the
+    /// default time of the stack, and tells <paramref name="onToken"/> about each renewal.
+    /// </summary>
+    public async Task<ISession> Connect(
+        ApplicationConfiguration client,
+        string endpointUrl,
+        MessageSecurityMode mode,
+        int? tokenLifetimeMs = null,
+        Action<TransportChannelDiagnostic>? onToken = null)
     {
         // Sessions of the same manager would share a channel.
         ClientChannelManager channels = CreateChannelManager(client);
@@ -129,11 +138,15 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
 
+        channels.OnDiagnostics += (_, token) => onToken?.Invoke(token);
+        EndpointConfiguration channelSettings = EndpointConfiguration.Create(client);
+        channelSettings.SecurityTokenLifetime = tokenLifetimeMs ?? channelSettings.SecurityTokenLifetime;
+
         var sessions = new ChannelManagerSessionFactory(
             channels, Telemetry, engineFactory: DefaultSubscriptionEngineFactory.Instance);
         return await sessions.CreateAsync(
             client,
-            new ConfiguredEndpoint(null, description, EndpointConfiguration.Create(client)),
+            new ConfiguredEndpoint(null, description, channelSettings),
             updateBeforeConnect: false,
             sessionName: "RefClient",
             sessionTimeout: 60_000,
@@ -161,7 +174,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     }
 
     /// <summary>Sends a command to the test-only control endpoint of the server and returns its reply.</summary>
-    private async Task<string> SendCommand(string line)
+    public async Task<string> SendCommand(string line)
     {
         using HttpResponseMessage response = await controlClient.PostAsync("/control", new StringContent(line));
         response.EnsureSuccessStatusCode();

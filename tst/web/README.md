@@ -10,7 +10,8 @@ no UI; `npm test` launches the browser, runs the specs and exits.
 - `tests/platform.ts` — the browser implementation: the OPC UA application
   certificate lives in IndexedDB, the RefServers' test-only control channels
   (raw TCP / HTTP without CORS headers, unreachable from a page) are driven
-  through Vitest browser commands executed in Node, like the proxy that loses connections, and the `wss://` → `ws://`
+  through Vitest browser commands executed in Node, like the proxy that loses connections and the relay in
+  `busyEndpoint.ts`, and the `wss://` → `ws://`
   downgrade wraps the browser's native `WebSocket`.
 - `tlsClientCertificate.ts` — `uaNet1/RefServer`'s Kestrel `wss://` listener
   requests an (optional) TLS client certificate (`uaNet2` does not); Chromium cancels a WebSocket

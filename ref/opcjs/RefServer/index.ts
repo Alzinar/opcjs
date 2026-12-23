@@ -16,10 +16,6 @@
  * A second, "strict" server listens on port 62550. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
- * A third endpoint on port 62553 leads to the first server, but can pretend to have problems: the control
- * commands `RejectHello`, `IgnoreHello` and `FreezeConnections` make it reject connections or stop
- * answering (see busyEndpoint.ts).
- *
  * Also exposes a minimal, localhost-only HTTP control endpoint (see
  * `startControlServer`) that RefClient's ref-test suite uses to simulate a
  * server shutdown, drop connections, close sessions, add a namespace, etc. against
@@ -29,10 +25,9 @@
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AddressSpace, ConfigurationServer, OpcUaServer } from 'opcjs-server';
-import { createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, Variant, uaDouble, uaInt32 } from 'opcjs-base';
+import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager } from 'opcjs-server';
+import { createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, uaDouble, uaInt32 } from 'opcjs-base';
 import { buildAddressSpace } from './addressSpace.js';
-import { BusyEndpoint } from './busyEndpoint.js';
 
 const port = 62547;
 const endpointPath = '/RefServer';
@@ -41,8 +36,6 @@ const applicationUri = 'urn:opcjs:RefServer';
 const controlPort = 62548;
 /** Port of the server that only accepts trusted clients. */
 const strictPort = 62550;
-/** Port of the endpoint that rejects or ignores connections on demand. */
-const busyPort = 62553;
 /** Lowered from the 10 s default so tests can exercise session expiry quickly. */
 const minSessionTimeoutMs = 1000;
 
@@ -52,6 +45,8 @@ type RefServer = {
   addressSpace: AddressSpace;
   /** How often a client has written an attribute. */
   getWriteCount: () => number;
+  /** Whether every login is refused. */
+  areLoginsRefused: boolean;
 };
 type StrictServer = { server: OpcUaServer; certificateStore: ICertificateStore };
 
@@ -60,11 +55,11 @@ type StrictServer = { server: OpcUaServer; certificateStore: ICertificateStore }
  * (see "Control channel" in ref/README.md) and returns the reply payload (may be empty).
  */
 async function executeCommand(
-  { server, configuration, addressSpace, getWriteCount }: RefServer,
+  refServer: RefServer,
   strictServer: StrictServer,
-  busyEndpoint: BusyEndpoint,
   line: string,
 ): Promise<string> {
+  const { server, configuration, addressSpace, getWriteCount } = refServer;
   const [command, ...args] = line.trim().split(' ');
   switch (command) {
     case 'Shutdown': {
@@ -77,7 +72,6 @@ async function executeCommand(
       return '';
     case 'DropConnections':
       server.dropAllConnections();
-      busyEndpoint.dropConnections();
       return '';
     case 'CloseSessions':
       server.closeAllSessions();
@@ -86,6 +80,10 @@ async function executeCommand(
       return String(server.sessionCount);
     case 'WriteCount':
       return String(getWriteCount());
+    case 'RefuseLogins':
+      if (args[0] !== 'on' && args[0] !== 'off') throw new Error('RefuseLogins needs on or off');
+      refServer.areLoginsRefused = args[0] === 'on';
+      return '';
     case 'AddNamespace': {
       if (args.length !== 1) throw new Error('AddNamespace needs exactly one URI');
       return String(addressSpace.addNamespace(args[0]));
@@ -107,29 +105,9 @@ async function executeCommand(
       await strictServer.certificateStore.addTrusted(Uint8Array.from(Buffer.from(args[0], 'base64')));
       return '';
     }
-    case 'RejectHello': {
-      const count = parseCount(command, args);
-      const previousCount = busyEndpoint.remainingRejections;
-      busyEndpoint.remainingRejections = count;
-      return String(previousCount);
-    }
-    case 'IgnoreHello':
-      busyEndpoint.remainingSilentConnections = parseCount(command, args);
-      return '';
-    case 'FreezeConnections':
-      busyEndpoint.freezeConnections();
-      return '';
-    case 'ConnectionCount':
-      return String(busyEndpoint.connectionCount);
     default:
       throw new Error(`unknown command: ${line}`);
   }
-}
-
-function parseCount(command: string, args: string[]): number {
-  const count = Number(args[0]);
-  if (!Number.isInteger(count) || count < 0) throw new Error(`${command} needs a non-negative integer`);
-  return count;
 }
 
 /**
@@ -140,7 +118,7 @@ function parseCount(command: string, args: string[]): number {
  *   (epoch ms), equivalent to the `Shutdown <epochMs>` / `Running` lines.
  * Replies `200` with the command's payload, or `400` with the error message.
  */
-function startControlServer(refServer: RefServer, strictServer: StrictServer, busyEndpoint: BusyEndpoint): HttpServer {
+function startControlServer(refServer: RefServer, strictServer: StrictServer): HttpServer {
   const httpServer = createHttpServer((req, res) => {
     if (req.method !== 'POST' || (req.url !== '/control' && req.url !== '/server-state')) {
       res.writeHead(404).end();
@@ -158,7 +136,7 @@ function startControlServer(refServer: RefServer, strictServer: StrictServer, bu
           };
           line = state === 'Shutdown' ? `Shutdown ${estimatedReturnTime ?? 0}` : 'Running';
         }
-        const reply = await executeCommand(refServer, strictServer, busyEndpoint, line);
+        const reply = await executeCommand(refServer, strictServer, line);
         res.writeHead(200).end(reply);
       } catch (error) {
         res.writeHead(400).end(error instanceof Error ? error.message : String(error));
@@ -217,7 +195,7 @@ export async function createServer(): Promise<RefServer> {
   }, 200);
   changeTimer.unref();
 
-  return { server, configuration, addressSpace, getWriteCount };
+  return { server, configuration, addressSpace, getWriteCount, areLoginsRefused: false };
 }
 
 /** Counts the calls of `write()`, which the server makes once per written attribute. */
@@ -229,6 +207,21 @@ function countWrites(addressSpace: AddressSpace): () => number {
     return write(...args);
   };
   return () => count;
+}
+
+/**
+ * Makes a running server reject every ActivateSession request while `areLoginsRefused` is set.
+ * `opcjs-server` accepts every anonymous user and has no hook to change that.
+ */
+function refuseLoginsOnDemand(refServer: RefServer): void {
+  const { sessionManager } = refServer.server as unknown as { sessionManager: SessionManager };
+  const activateSession = sessionManager.activateSession.bind(sessionManager);
+  sessionManager.activateSession = (...args) => {
+    if (refServer.areLoginsRefused) {
+      throw new AuthenticationError('Logins are refused', StatusCode.BadIdentityTokenRejected);
+    }
+    return activateSession(...args);
+  };
 }
 
 /** Creates the server that only accepts trusted clients. It has nothing but the standard nodes. */
@@ -251,10 +244,9 @@ async function main(): Promise<void> {
   const { server } = refServer;
   const strictServer = await createStrictServer();
   await server.start();
+  refuseLoginsOnDemand(refServer);
   await strictServer.server.start();
-  const busyEndpoint = new BusyEndpoint(busyPort, endpointPath, `ws://localhost:${port}${endpointPath}`);
-  await busyEndpoint.start();
-  const controlServer = startControlServer(refServer, strictServer, busyEndpoint);
+  const controlServer = startControlServer(refServer, strictServer);
 
   // opcjs-server's endpointUrl getter labels the scheme "opc.wss://" even though the
   // listener never performs a TLS handshake — see the module doc comment above.
@@ -270,7 +262,6 @@ async function main(): Promise<void> {
   });
 
   await new Promise<void>(resolve => controlServer.close(() => resolve()));
-  await busyEndpoint.stop();
   await strictServer.server.stop();
   await server.stop();
 }

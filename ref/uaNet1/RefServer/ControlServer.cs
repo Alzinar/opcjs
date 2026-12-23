@@ -10,7 +10,8 @@ namespace RefServer;
 /// connects, sends a single line (<c>"Shutdown &lt;estimatedReturnTimeEpochMs&gt;"</c>, <c>"Running"</c>,
 /// <c>"DropConnections"</c>, <c>"CloseSessions"</c>, <c>"SessionCount"</c>, <c>"AddNamespace &lt;uri&gt;"</c>,
 /// <c>"SetMaxSessions &lt;n&gt;"</c>, <c>"SetMaxSessionTimeout &lt;ms&gt;"</c>, <c>"WriteCount"</c>,
-/// <c>"CallCount"</c> or <c>"RefuseLogins &lt;on|off&gt;"</c>),
+/// <c>"CallCount"</c>, <c>"RefuseLogins &lt;on|off&gt;"</c>, <c>"RequireTrustedClients &lt;on|off&gt;"</c>
+/// or <c>"TrustClient &lt;base64&gt;"</c>),
 /// and receives <c>"OK"</c> (optionally followed by a payload) once the command has been applied, or
 /// <c>"ERROR ..."</c>. The shutdown commands simulate a server shutdown announcement for the Session
 /// Client Detect Shutdown conformance unit.
@@ -40,7 +41,7 @@ internal static class ControlServer
                 string? line = await reader.ReadLineAsync(cancellationToken);
                 try
                 {
-                    string payload = Execute(host, line ?? string.Empty);
+                    string payload = await Execute(host, line ?? string.Empty);
                     await writer.WriteLineAsync(payload.Length == 0 ? "OK" : $"OK {payload}");
                 }
                 catch (Exception ex)
@@ -60,7 +61,7 @@ internal static class ControlServer
     }
 
     /// <summary>Executes one control-protocol line (see "Control channel" in ref/README.md) and returns its payload (may be empty).</summary>
-    private static string Execute(RefServerHost host, string line)
+    private static async Task<string> Execute(RefServerHost host, string line)
     {
         string[] parts = line.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
         switch (parts.FirstOrDefault())
@@ -86,6 +87,12 @@ internal static class ControlServer
                 return host.CallCount.ToString();
             case "RefuseLogins" when parts.Length == 2 && parts[1] is ("on" or "off"):
                 host.RefuseLogins(parts[1] == "on");
+                return string.Empty;
+            case "RequireTrustedClients" when parts.Length == 2 && parts[1] is ("on" or "off"):
+                host.RequireTrustedClients(parts[1] == "on");
+                return string.Empty;
+            case "TrustClient" when parts.Length == 2:
+                await host.TrustClient(Convert.FromBase64String(parts[1]));
                 return string.Empty;
             case "AddNamespace" when parts.Length == 2:
                 return host.AddNamespace(parts[1]).ToString();

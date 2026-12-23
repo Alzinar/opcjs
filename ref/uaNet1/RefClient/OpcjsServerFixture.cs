@@ -126,24 +126,29 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     /// uses Basic256Sha256, the only secured policy of the server.
     /// </summary>
     public Task<ISession> ConnectAsync(
-        MessageSecurityMode mode = MessageSecurityMode.None, CancellationToken ct = default) =>
-        ConnectAsync(Configuration, EndpointUrl, mode, ct);
+        MessageSecurityMode mode = MessageSecurityMode.None, int? tokenLifetimeMs = null) =>
+        ConnectAsync(Configuration, EndpointUrl, mode, tokenLifetimeMs);
 
-    /// <summary>Opens an anonymous session to the server behind one of the proxies.</summary>
+    /// <summary>
+    /// Opens an anonymous session to the server behind one of the proxies. The client renews its security
+    /// token before <paramref name="tokenLifetimeMs"/> is over, or else after the default time of the stack.
+    /// </summary>
     public async Task<ISession> ConnectAsync(
         ApplicationConfiguration configuration,
         string endpointUrl,
         MessageSecurityMode mode,
-        CancellationToken ct = default)
+        int? tokenLifetimeMs = null)
     {
-        EndpointDescription description = (await GetEndpointsAsync(configuration, endpointUrl, ct))
+        EndpointDescription description = (await GetEndpointsAsync(configuration, endpointUrl, CancellationToken.None))
             .First(e => e.SecurityMode == mode);
         // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
 
-        var endpoint = new ConfiguredEndpoint(null, description, EndpointConfiguration.Create(configuration));
+        EndpointConfiguration channelSettings = EndpointConfiguration.Create(configuration);
+        channelSettings.SecurityTokenLifetime = tokenLifetimeMs ?? channelSettings.SecurityTokenLifetime;
+        var endpoint = new ConfiguredEndpoint(null, description, channelSettings);
         return await new DefaultSessionFactory(Telemetry).CreateAsync(
-            configuration, endpoint, false, "RefClient", 60_000, new UserIdentity(), null, ct);
+            configuration, endpoint, false, "RefClient", 60_000, new UserIdentity(), null, CancellationToken.None);
     }
 
     /// <summary>Adds the client certificate of a configuration to the trust list of the strict server.</summary>
@@ -160,7 +165,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     public async Task<int> CountSessions() => int.Parse(await SendCommand("SessionCount"));
 
     /// <summary>Sends a command to the test-only control endpoint of the server and returns its reply.</summary>
-    private static async Task<string> SendCommand(string line)
+    public async Task<string> SendCommand(string line)
     {
         using var http = new HttpClient();
         using HttpResponseMessage response = await http.PostAsync(

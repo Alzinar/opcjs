@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket as WsWebSocket } from 'ws';
 import { createDefaultCertificateStore, type CreateDefaultCertificateStoreOptions, type ICertificateStore } from 'opcjs-base';
 
+export { sendBusyCommand, startBusyEndpoint } from './busyEndpoint.js';
 export { type ProxyCommand, sendProxyCommand, startConnectionProxy } from './connectionProxy.js';
 export { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from './serverControl.js';
 
@@ -55,9 +56,9 @@ const BuiltInWebSocket = globalThis.WebSocket;
  * pkg/server/src/transport/webSocketListener.ts. Installs a global
  * `WebSocket` that rewrites `wss://` to `ws://`.
  *
- * Only call this from tests that talk to ref/opcjs/RefServer: Vitest runs each
- * test file in its own isolated context, so this does not affect the other
- * tests, which need the real, TLS-backed global `WebSocket`.
+ * Only call this for tests that talk to ref/opcjs/RefServer or to the relay in busyEndpoint.ts. Vitest
+ * runs each test file in its own isolated context, so it does not affect other test files. Within the
+ * same file, `restoreWebSocket()` ends it.
  */
 export function downgradeWssToWs(implementation: WebSocketImplementation = 'built-in'): void {
     const BaseWebSocket = implementation === 'ws' ? WsWebSocket as unknown as typeof WebSocket : BuiltInWebSocket;
@@ -67,6 +68,11 @@ export function downgradeWssToWs(implementation: WebSocketImplementation = 'buil
             super(address.toString().replace(/^wss:\/\//, 'ws://'), protocols);
         }
     };
+}
+
+/** Reverts `downgradeWssToWs()`. */
+export function restoreWebSocket(): void {
+    globalThis.WebSocket = BuiltInWebSocket;
 }
 
 /**

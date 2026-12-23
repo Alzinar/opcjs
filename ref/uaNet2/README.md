@@ -52,7 +52,11 @@ against [`ref/opcjs/RefServer`](../opcjs/README.md#refserver).
 - `TlsTerminatingProxy.cs` — the WebSocket transport of the stack always dials `wss://`, while `opcjs-server`
   only speaks plain `ws://`, so the tests connect through a small TLS-terminating proxy. Version 2.0
   validates its self-signed certificate itself, so nothing is added to the user's trusted root store.
-- `OpcjsRefServerTests.cs` — the tests.
+- `OpcjsRefServerTests.cs` — discovery, secured channels, user tokens, writing, subscribing and shutdown detection.
+- `OpcjsAddressSpaceTests.cs` — browsing, and reading the common address space.
+- `OpcjsSessionTests.cs` — several sessions, their limits, token renewal, reconnecting, keep-alive messages and
+  error codes of subscriptions.
+- `RawSession.cs` — a session that sends nothing on its own.
 
 ### Running
 

@@ -10,13 +10,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
+import { isBusyCommand } from './busyCommands.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
-import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
-import { countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
+import { countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { downgradeWssToWs, sendControlCommandHttp, sendProxyCommand, setServerStateHttp, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
+import { downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
 import { Client } from 'opcjs-client';
 import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 
@@ -26,8 +27,9 @@ downgradeWssToWs();
 const endpointUrl = 'wss://localhost:62547/RefServer';
 /** The second server of the same process, which only accepts trusted clients. */
 const strictEndpointUrl = 'wss://localhost:62550/RefServer';
-/** Another endpoint of the first server, which rejects connections or stops answering on demand. */
-const busyEndpointUrl = 'wss://localhost:62553/RefServer';
+/** Port of the relay that rejects connections or stops answering on demand (see busyEndpoint.ts). */
+const busyPort = 62553;
+const busyEndpointUrl = `wss://localhost:${busyPort}/RefServer`;
 /** Port of the proxy that loses connections (see connectionProxy.ts). */
 const proxyPort = 62554;
 // Test-only, localhost-only HTTP control endpoint (see startControlServer in
@@ -43,9 +45,17 @@ async function control(line: string): Promise<string> {
     return sendControlCommandHttp(controlCommandUrl, line);
 }
 
+/** Control commands for tests that connect through the relay. */
+async function busyControl(line: string): Promise<string> {
+    return isBusyCommand(line) ? sendBusyCommand(busyPort, line) : control(line);
+}
+
 async function setServerState(state: ServerState, estimatedReturnTime?: number): Promise<void> {
     return setServerStateHttp(controlUrl, state, estimatedReturnTime);
 }
+
+beforeAll(() => startBusyEndpoint(busyPort, endpointUrl.replace(/^wss:/, 'ws:')));
+afterAll(() => sendBusyCommand(busyPort, 'Stop'));
 
 // Runs first: DropConnections also severs connections lingering from earlier tests of this file,
 // which would surface as unhandled rejections inside their (already finished) clients.
@@ -101,6 +111,11 @@ describe('getEndpoints', () => {
 
         await verifyReadInteger(client);
     });
+
+    // The server returns its endpoints without a trailing slash. It accepts no other path, but the relay does.
+    it('connects with an endpoint URL with a trailing slash', async () => {
+        await verifyReadInteger(await createClientFor(`${busyEndpointUrl}/`));
+    });
 });
 
 // opcjs-server has no user authentication, so this test is skipped.
@@ -148,17 +163,23 @@ describe('session', () => {
     });
 });
 
+describe('unknown path', () => {
+    it('makes connect() fail', async () => {
+        await verifyUnknownEndpointUrl(endpointUrl.replace(/RefServer$/, 'Unknown'));
+    }, GIVE_UP_TIMEOUT_MS);
+});
+
 describe('rejected Hello message', () => {
     it('makes the client give up after 10 attempts', async () => {
-        await verifyClientGivesUp(busyEndpointUrl, control);
+        await verifyClientGivesUp(busyEndpointUrl, busyControl);
     }, GIVE_UP_TIMEOUT_MS);
 
     it('makes the client give up reconnecting after 10 attempts', async () => {
-        await verifyClientGivesUpReconnecting(busyEndpointUrl, control);
+        await verifyClientGivesUpReconnecting(busyEndpointUrl, busyControl);
     }, GIVE_UP_TIMEOUT_MS);
 
     it('does not prevent a reconnect once the server accepts connections again', async () => {
-        await verifyReconnectAfterRejections(busyEndpointUrl, control);
+        await verifyReconnectAfterRejections(busyEndpointUrl, busyControl);
     }, 20_000);
 });
 
@@ -210,9 +231,12 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
             await verifyRecoveryFromSessionLimit(endpointUrl, control);
         }, 20_000);
 
-        // Only the uaNet RefServers can refuse a login on demand, see uaNet1.test.ts.
+        it('ends if the server refuses the login, which is reported', async () => {
+            await verifyRefusedLoginReported(endpointUrl, control);
+        }, 20_000);
+
         it('ends if the server rejects the connection ten times, which is reported', async () => {
-            await verifyRejectedHelloReported(busyEndpointUrl, control);
+            await verifyRejectedHelloReported(busyEndpointUrl, busyControl);
         }, GIVE_UP_TIMEOUT_MS);
 
         it('reports subscriptions that ended with their session', async () => {
@@ -222,19 +246,19 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
 
     describe('request timeout', () => {
         it('makes requests fail that the server does not answer', async () => {
-            await verifyRequestTimeout(busyEndpointUrl, control);
+            await verifyRequestTimeout(busyEndpointUrl, busyControl);
         });
 
         it('makes connect() and getEndpoints() fail if the server does not answer', async () => {
-            await verifyConnectTimeout(busyEndpointUrl, control);
+            await verifyConnectTimeout(busyEndpointUrl, busyControl);
         });
 
         it('makes the client replace a dead connection', async () => {
-            await verifyDeadConnectionReplaced(busyEndpointUrl, control);
+            await verifyDeadConnectionReplaced(busyEndpointUrl, busyControl);
         }, 20_000);
 
         it('resumes the subscriptions of a dead connection', async () => {
-            await verifySubscriptionOfDeadConnectionResumed(busyEndpointUrl, control);
+            await verifySubscriptionOfDeadConnectionResumed(busyEndpointUrl, busyControl);
         }, 20_000);
 
         it('does not apply to waiting for notifications', async () => {
@@ -248,11 +272,11 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
         });
 
         it('ends everything that waits for a server that does not answer', async () => {
-            await verifyForcedDisconnectFromSilentServer(busyEndpointUrl, control);
+            await verifyForcedDisconnectFromSilentServer(busyEndpointUrl, busyControl);
         });
 
         it('closes the WebSocket', async () => {
-            await verifySocketClosedByForcedDisconnect(busyEndpointUrl, control);
+            await verifySocketClosedByForcedDisconnect(busyEndpointUrl, busyControl);
         });
     });
 });

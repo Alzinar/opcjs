@@ -63,7 +63,11 @@ announcement, get rejected while its certificate is not trusted — against [`re
   TLS-terminating TCP proxy with a throw-away self-signed certificate. That certificate is
   added to the current user's trusted root store for the duration of the run (the transport
   offers no certificate-validation hook) and removed afterwards.
-- `OpcjsRefServerTests.cs` — the tests.
+- `OpcjsRefServerTests.cs` — discovery, secured channels, user tokens, writing, subscribing and shutdown detection.
+- `OpcjsAddressSpaceTests.cs` — browsing, and reading the common address space.
+- `OpcjsSessionTests.cs` — several sessions, their limits, token renewal, reconnecting, keep-alive messages and
+  error codes of subscriptions.
+- `RawSession.cs` — a session that sends nothing on its own.
 
 ### Running
 

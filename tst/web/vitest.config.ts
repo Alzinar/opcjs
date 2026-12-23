@@ -4,6 +4,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sendBusyCommand, startBusyEndpoint } from '../node/tests/busyEndpoint.js';
 import { type ProxyCommand, sendProxyCommand, startConnectionProxy } from '../node/tests/connectionProxy.js';
 import { sendControlCommandHttp, sendControlCommandTcp, setServerStateHttp, setServerStateTcp, type ServerState } from '../node/tests/serverControl.js';
 import { loadTlsClientCertificate } from './tlsClientCertificate.js';
@@ -31,6 +32,10 @@ const startConnectionProxyCommand: BrowserCommand<[number, number]> =
     (_ctx, port, targetPort) => startConnectionProxy(port, targetPort);
 const sendProxyCommandCommand: BrowserCommand<[number, ProxyCommand]> =
     (_ctx, port, command) => sendProxyCommand(port, command);
+const startBusyEndpointCommand: BrowserCommand<[number, string]> =
+    (_ctx, port, targetUrl) => startBusyEndpoint(port, targetUrl);
+const sendBusyCommandCommand: BrowserCommand<[number, string]> =
+    (_ctx, port, line) => sendBusyCommand(port, line);
 const setServerStateTcpCommand: BrowserCommand<[number, ServerState, number?]> =
     (_ctx, port, state, estimatedReturnTime) => setServerStateTcp(port, state, estimatedReturnTime);
 const setServerStateHttpCommand: BrowserCommand<[string, ServerState, number?]> =
@@ -79,6 +84,8 @@ export default defineConfig({
                 sendControlCommandHttp: sendControlCommandHttpCommand,
                 startConnectionProxy: startConnectionProxyCommand,
                 sendProxyCommand: sendProxyCommandCommand,
+                startBusyEndpoint: startBusyEndpointCommand,
+                sendBusyCommand: sendBusyCommandCommand,
                 setServerStateTcp: setServerStateTcpCommand,
                 setServerStateHttp: setServerStateHttpCommand,
             },

@@ -120,8 +120,7 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
         using ISession owner = await server.ConnectAsync();
         try
         {
-            var client = new SessionClient(owner.TransportChannel, server.Telemetry);
-            RequestHeader session = await CreateUnactivatedSession(client);
+            RawSession session = await RawSession.Create(owner, server);
             // Announces a string of 200 bytes, but ends before it.
             byte[] malformedBody = [200, 0, 0, 0, 1];
             ExtensionObject[] tokens =
@@ -137,12 +136,12 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
             foreach (ExtensionObject token in tokens)
             {
                 var rejection = await Assert.ThrowsAsync<ServiceResultException>(
-                    () => ActivateSession(client, session, token));
+                    () => session.Activate(token));
                 Assert.Equal(StatusCodes.BadIdentityTokenInvalid, rejection.StatusCode);
             }
 
-            await ActivateSession(client, session, null);
-            await client.CloseSessionAsync(session, true, CancellationToken.None);
+            await session.Activate(null);
+            await session.Close();
         }
         finally
         {
@@ -161,17 +160,16 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
         using ISession stranger = await server.ConnectAsync();
         try
         {
-            var client = new SessionClient(owner.TransportChannel, server.Telemetry);
             int sessionsBefore = await server.CountSessions();
-            RequestHeader session = await CreateUnactivatedSession(client);
+            RawSession session = await RawSession.Create(owner, server);
 
             var otherClient = new SessionClient(stranger.TransportChannel, server.Telemetry);
             var rejection = await Assert.ThrowsAsync<ServiceResultException>(
-                () => otherClient.CloseSessionAsync(session, true, CancellationToken.None));
+                () => otherClient.CloseSessionAsync(session.Header, true, CancellationToken.None));
             Assert.Equal(StatusCodes.BadSecureChannelIdInvalid, rejection.StatusCode);
             Assert.Equal(sessionsBefore + 1, await server.CountSessions());
 
-            await client.CloseSessionAsync(session, true, CancellationToken.None);
+            await session.Close();
 
             Assert.Equal(sessionsBefore, await server.CountSessions());
         }
@@ -285,28 +283,6 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
             await session.CloseAsync(CancellationToken.None);
         }
     }
-
-    /// <summary>Creates a session and returns the header for its requests.</summary>
-    private async Task<RequestHeader> CreateUnactivatedSession(SessionClient client)
-    {
-        CreateSessionResponse response = await client.CreateSessionAsync(
-            null,
-            new ApplicationDescription { ApplicationUri = "urn:opcjs:RefClient", ApplicationType = ApplicationType.Client },
-            null,
-            server.EndpointUrl,
-            "Unactivated",
-            null,
-            null,
-            60_000,
-            0,
-            CancellationToken.None);
-        return new RequestHeader { AuthenticationToken = response.AuthenticationToken };
-    }
-
-    /// <summary>Activates a session on a channel without security, which needs no signatures.</summary>
-    private static Task ActivateSession(SessionClient client, RequestHeader session, ExtensionObject? userIdentityToken) =>
-        client.ActivateSessionAsync(
-            session, new SignatureData(), [], [], userIdentityToken, new SignatureData(), CancellationToken.None);
 
     private static NodeId IntegerNodeId(ISession session) =>
         new("Integer", (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri));

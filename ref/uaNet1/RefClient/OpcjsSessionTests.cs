@@ -1,0 +1,253 @@
+using Opc.Ua;
+using Opc.Ua.Client;
+
+namespace RefClient;
+
+/// <summary>
+/// Checks the sessions, secure channels and subscriptions of the opcjs RefServer with the
+/// UA-.NETStandard client: limits, renewal of security tokens, reconnecting and error codes.
+/// </summary>
+[Collection(OpcjsServerCollection.Name)]
+public sealed class OpcjsSessionTests(OpcjsServerFixture server)
+{
+    private static readonly TimeSpan timeout = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public async Task ServesSeveralSessionsAtTheSameTime()
+    {
+        int sessionsBefore = await server.CountSessions();
+        using ISession first = await server.ConnectAsync();
+        using ISession second = await server.ConnectAsync(MessageSecurityMode.SignAndEncrypt);
+        try
+        {
+            Assert.Equal(sessionsBefore + 2, await server.CountSessions());
+            Assert.NotEqual(first.SessionId, second.SessionId);
+
+            await Task.WhenAll(Enumerable.Range(0, 20).Select(index => ReadInteger(index % 2 == 0 ? first : second)));
+
+            // Closing one session does not affect the other one.
+            await first.CloseAsync(CancellationToken.None);
+            await ReadInteger(second);
+        }
+        finally
+        {
+            await first.CloseAsync(CancellationToken.None);
+            await second.CloseAsync(CancellationToken.None);
+        }
+        Assert.Equal(sessionsBefore, await server.CountSessions());
+    }
+
+    [Fact]
+    public async Task IsRejectedAboveTheSessionLimit()
+    {
+        using ISession session = await server.ConnectAsync();
+        try
+        {
+            await server.SendCommand($"SetMaxSessions {await server.CountSessions()}");
+
+            var rejection = await Assert.ThrowsAsync<ServiceResultException>(() => server.ConnectAsync());
+
+            Assert.Equal(StatusCodes.BadTooManySessions, rejection.StatusCode);
+            await ReadInteger(session);
+        }
+        finally
+        {
+            await server.SendCommand("SetMaxSessions 100");
+            await session.CloseAsync(CancellationToken.None);
+        }
+        using ISession next = await server.ConnectAsync();
+        await next.CloseAsync(CancellationToken.None);
+    }
+
+    /// <summary>The server closes a session without any requests after its timeout (OPC 10000-4 §5.7.2).</summary>
+    [Fact]
+    public async Task LosesAnIdleSession()
+    {
+        using ISession owner = await server.ConnectAsync();
+        try
+        {
+            int sessionsBefore = await server.CountSessions();
+            await server.SendCommand("SetMaxSessionTimeout 1000");
+            RawSession idle = await RawSession.Open(owner, server);
+            Assert.Equal(sessionsBefore + 1, await server.CountSessions());
+
+            using var timeLimit = new CancellationTokenSource(timeout);
+            while (await server.CountSessions() > sessionsBefore)
+            {
+                await Task.Delay(100, timeLimit.Token);
+            }
+
+            var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+                () => idle.Client.ReadAsync(idle.Header, 0, TimestampsToReturn.Neither, [ServerState()], CancellationToken.None));
+            Assert.Equal(StatusCodes.BadSessionIdInvalid, rejection.StatusCode);
+        }
+        finally
+        {
+            await server.SendCommand("SetMaxSessionTimeout 3600000");
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// The client renews the security token before it expires, and the server accepts the new one
+    /// (OPC 10000-4 §5.6.2).
+    /// </summary>
+    [Theory]
+    [InlineData(MessageSecurityMode.None)]
+    [InlineData(MessageSecurityMode.Sign)]
+    [InlineData(MessageSecurityMode.SignAndEncrypt)]
+    public async Task KeepsWorkingWhenTheSecurityTokenIsRenewed(MessageSecurityMode mode)
+    {
+        const int tokenLifetimeMs = 2_000;
+        using ISession session = await server.ConnectAsync(mode, tokenLifetimeMs);
+        try
+        {
+            var channel = (ISecureChannel)session.TransportChannel;
+            Assert.NotNull(channel.CurrentToken);
+            uint channelId = channel.CurrentToken.ChannelId;
+            var tokenIds = new HashSet<uint>();
+            using var timeLimit = new CancellationTokenSource(timeout);
+            while (tokenIds.Count < 3)
+            {
+                await ReadInteger(session);
+                Assert.Equal(tokenLifetimeMs, channel.CurrentToken.Lifetime);
+                tokenIds.Add(channel.CurrentToken.TokenId);
+                await Task.Delay(50, timeLimit.Token);
+            }
+
+            await ReadInteger(session);
+            // A client that reconnects instead would have opened a new channel.
+            Assert.Equal(channelId, channel.CurrentToken.ChannelId);
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// A client that lost its connection activates its session on a new channel, and its subscription goes
+    /// on (OPC 10000-4 §5.7.3 and §6.7).
+    /// </summary>
+    [Theory]
+    [InlineData(MessageSecurityMode.None)]
+    [InlineData(MessageSecurityMode.SignAndEncrypt)]
+    public async Task ResumesItsSessionAfterAConnectionLoss(MessageSecurityMode mode)
+    {
+        using ISession session = await server.ConnectAsync(mode);
+        try
+        {
+            NodeId sessionId = session.SessionId;
+            int sessionCount = await server.CountSessions();
+            using var received = new SemaphoreSlim(0);
+            var subscription = new Subscription(server.Telemetry, new SubscriptionOptions
+            {
+                PublishingInterval = 200,
+                PublishingEnabled = true,
+            })
+            {
+                FastDataChangeCallback = (_, _, _) => received.Release(),
+            };
+            session.AddSubscription(subscription);
+            await subscription.CreateAsync();
+            subscription.AddItem(new MonitoredItem(server.Telemetry, new MonitoredItemOptions
+            {
+                StartNodeId = new NodeId("Integer", NamespaceIndex(session)),
+                AttributeId = Attributes.Value,
+                SamplingInterval = 200,
+            }));
+            await subscription.ApplyChangesAsync();
+            await WaitForNotifications(received, 2);
+
+            await server.SendCommand("DropConnections");
+            await session.ReconnectAsync(null, null, CancellationToken.None);
+            // More than those that may have arrived before the connection was lost.
+            await WaitForNotifications(received, received.CurrentCount + 3);
+
+            await ReadInteger(session);
+            Assert.Equal(sessionId, session.SessionId);
+            Assert.Equal(sessionCount, await server.CountSessions());
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>A subscription without notifications sends keep-alive messages (OPC 10000-4 §5.14.1.1).</summary>
+    [Fact]
+    public async Task ReceivesKeepAliveMessages()
+    {
+        using ISession owner = await server.ConnectAsync();
+        try
+        {
+            RawSession session = await RawSession.Open(owner, server);
+            CreateSubscriptionResponse subscription = await session.Client.CreateSubscriptionAsync(
+                session.Header, 100, 50, 2, 0, true, 0, CancellationToken.None);
+
+            for (int message = 0; message < 2; message++)
+            {
+                PublishResponse response = await session.Client.PublishAsync(session.Header, null, CancellationToken.None);
+
+                Assert.Equal(subscription.SubscriptionId, response.SubscriptionId);
+                Assert.Empty(response.NotificationMessage.NotificationData);
+            }
+            await session.Close();
+        }
+        finally
+        {
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ReportsAMissingSubscription()
+    {
+        using ISession owner = await server.ConnectAsync();
+        try
+        {
+            RawSession session = await RawSession.Open(owner, server);
+
+            var publish = await Assert.ThrowsAsync<ServiceResultException>(
+                () => session.Client.PublishAsync(session.Header, null, CancellationToken.None));
+            Assert.Equal(StatusCodes.BadNoSubscription, publish.StatusCode);
+
+            var item = new MonitoredItemCreateRequest
+            {
+                ItemToMonitor = ServerState(),
+                MonitoringMode = MonitoringMode.Reporting,
+                RequestedParameters = new MonitoringParameters { ClientHandle = 1, SamplingInterval = 100, QueueSize = 1 },
+            };
+            var monitor = await Assert.ThrowsAsync<ServiceResultException>(
+                () => session.Client.CreateMonitoredItemsAsync(
+                    session.Header, 99_999, TimestampsToReturn.Both, [item], CancellationToken.None));
+            Assert.Equal(StatusCodes.BadSubscriptionIdInvalid, monitor.StatusCode);
+
+            await session.Close();
+        }
+        finally
+        {
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task WaitForNotifications(SemaphoreSlim received, int count)
+    {
+        for (int index = 0; index < count; index++)
+        {
+            Assert.True(await received.WaitAsync(timeout), "No notification arrived.");
+        }
+    }
+
+    private static ushort NamespaceIndex(ISession session) =>
+        (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri);
+
+    private static ReadValueId ServerState() =>
+        new() { NodeId = VariableIds.Server_ServerStatus_State, AttributeId = Attributes.Value };
+
+    private static async Task ReadInteger(ISession session)
+    {
+        DataValue value = await session.ReadValueAsync(new NodeId("Integer", NamespaceIndex(session)));
+        Assert.True(StatusCode.IsGood(value.StatusCode));
+    }
+}

@@ -18,6 +18,8 @@ declare module 'vitest/browser' {
         sendControlCommandHttp: (url: string, line: string) => Promise<string>;
         startConnectionProxy: (port: number, targetPort: number) => Promise<void>;
         sendProxyCommand: (port: number, command: ProxyCommand) => Promise<string>;
+        startBusyEndpoint: (port: number, targetUrl: string) => Promise<void>;
+        sendBusyCommand: (port: number, line: string) => Promise<string>;
         setServerStateTcp: (port: number, state: ServerState, estimatedReturnTime?: number) => Promise<void>;
         setServerStateHttp: (url: string, state: ServerState, estimatedReturnTime?: number) => Promise<void>;
     }
@@ -68,6 +70,14 @@ export async function sendProxyCommand(port: number, command: ProxyCommand): Pro
     return commands.sendProxyCommand(port, command);
 }
 
+export async function startBusyEndpoint(port: number, targetUrl: string): Promise<void> {
+    await commands.startBusyEndpoint(port, targetUrl);
+}
+
+export async function sendBusyCommand(port: number, line: string): Promise<string> {
+    return commands.sendBusyCommand(port, line);
+}
+
 export async function setServerStateTcp(port: number, state: ServerState, estimatedReturnTime?: number): Promise<void> {
     await commands.setServerStateTcp(port, state, estimatedReturnTime);
 }
@@ -84,8 +94,8 @@ export const webSocketImplementations: WebSocketImplementation[] = ['built-in'];
 const BuiltInWebSocket = globalThis.WebSocket;
 
 /**
- * Rewrites the `wss://` scheme `opcjs-client` always dials to `ws://` for ref/opcjs/RefServer,
- * which has no TLS listener. Vitest's browser mode runs each test file in its own iframe, so
+ * Rewrites the `wss://` scheme `opcjs-client` always dials to `ws://` for ref/opcjs/RefServer and the
+ * relay in busyEndpoint.ts, which have no TLS listener. Vitest's browser mode runs each test file in its own iframe, so
  * this only affects the calling test file.
  */
 export function downgradeWssToWs(_implementation: WebSocketImplementation = 'built-in'): void {
@@ -96,6 +106,11 @@ export function downgradeWssToWs(_implementation: WebSocketImplementation = 'bui
     }
 
     globalThis.WebSocket = TestWebSocket;
+}
+
+/** Reverts `downgradeWssToWs()`. */
+export function restoreWebSocket(): void {
+    globalThis.WebSocket = BuiltInWebSocket;
 }
 
 /**

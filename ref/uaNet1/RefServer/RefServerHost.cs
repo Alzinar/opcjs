@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Opc.Ua;
 using Opc.Ua.Server;
@@ -96,6 +97,22 @@ internal sealed class RefServerHost : StandardServer
 
     /// <summary>Rejects every following ActivateSession request with Bad_IdentityTokenRejected, or accepts them again.</summary>
     public void RefuseLogins(bool isRefused) => refusesLogins = isRefused;
+
+    /// <summary>
+    /// Whether clients are rejected as long as their certificate is not in the trust list. Also applies
+    /// to clients that were accepted before.
+    /// </summary>
+    public void RequireTrustedClients(bool isRequired) =>
+        CertificateValidator.AutoAcceptUntrustedCertificates = !isRequired;
+
+    /// <summary>Adds a DER encoded certificate to the trust list.</summary>
+    public async Task TrustClient(byte[] encodedCertificate)
+    {
+        using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(encodedCertificate);
+        using ICertificateStore store =
+            Configuration.SecurityConfiguration.TrustedPeerCertificates.OpenStore(MessageContext.Telemetry);
+        await store.AddAsync(certificate);
+    }
 
     /// <summary>Closes every session and deletes its subscriptions, without notifying the clients.</summary>
     public void CloseSessions()

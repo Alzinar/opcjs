@@ -9,15 +9,15 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
   In addition, it can be told to only accept trusted clients, and decrypts long passwords and issued tokens.
 - [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space (minus the `Methods`
   object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). Like uaNet1's, it offers SecurityPolicy None
-  and Basic256Sha256 (`Sign` and `SignAndEncrypt`). A second endpoint only accepts trusted clients, and a third one
-  rejects connections or stops answering on demand.
+  and Basic256Sha256 (`Sign` and `SignAndEncrypt`). A second endpoint only accepts trusted clients.
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
   `opcjs-client`, running in Node.js, to try out by hand against RefServer.
 - [`tst/node`](../tst/node) — the test package: runs the specs against all RefServers in Node.js.
 - [`tst/web`](../tst/web/README.md) — runs the very same test specs as
   `tst/node`, but inside a headless Chromium (Vitest browser mode + Playwright).
 - [`uaNet1/RefClient`](uaNet1/README.md#refclient) and [`uaNet2/RefClient`](uaNet2/README.md#refclient) —
-  UA-.NETStandard (xUnit) clients of version 1.5 and 2.0 running the same checks as `tst/node`'s `opcjs.test.ts`, against `opcjs/RefServer`.
+  UA-.NETStandard (xUnit) clients of version 1.5 and 2.0 against `opcjs/RefServer`: discovery, secured channels and token renewal,
+  sessions and their limits, reading, writing, browsing, subscriptions, reconnecting and shutdown detection.
 
 ## Common address space
 
@@ -59,9 +59,8 @@ tests manipulate the running server. The protocol is one command line per reques
 | `uaNet1/RefServer` | raw TCP | 62549 |
 | `uaNet2/RefServer` | raw TCP | 62558 |
 
-`uaNet2/RefServer` knows all commands except `RejectHello`, `IgnoreHello`, `FreezeConnections` and `ConnectionCount`.
-`uaNet1/RefServer` does not know `RequireTrustedClients`, `TrustClient`, `CreateUser` and `IssueToken` either.
-`opcjs/RefServer` knows all except `RequireTrustedClients`, `CreateUser`, `IssueToken`, `CallCount` and `RefuseLogins`.
+`uaNet2/RefServer` knows all commands, `uaNet1/RefServer` all except `CreateUser` and `IssueToken`, and
+`opcjs/RefServer` all except `RequireTrustedClients`, `CreateUser`, `IssueToken` and `CallCount`.
 
 | Command | Effect | Reply payload |
 |---------|--------|---------------|
@@ -75,10 +74,6 @@ tests manipulate the running server. The protocol is one command line per reques
 | `WriteCount` | Number of times clients have written an attribute (`uaNet1/RefServer` and `uaNet2/RefServer`: only `Int64Array`) | the count |
 | `CallCount` | Number of times clients have called `Add` | the count |
 | `RefuseLogins <on\|off>` | Answer every `ActivateSession` with `BadIdentityTokenRejected`, or accept them again | — |
-| `RejectHello <n>` | Answer the Hello message of the next `n` connections to the third endpoint of `opcjs/RefServer` (port 62553) with `BadTcpServerTooBusy` | the previous, remaining number |
-| `IgnoreHello <n>` | Do not answer the next `n` connections to that endpoint at all | — |
-| `FreezeConnections` | Stop answering on all open connections to that endpoint, although they stay open | — |
-| `ConnectionCount` | Number of open connections to that endpoint | the count |
 | `RequireTrustedClients <on\|off>` | Reject clients whose certificate is not in the trust list, or accept every client again (the default) | — |
 | `TrustClient <certificate>` | Add a base64 encoded DER certificate to the trust list (`opcjs/RefServer`: of its second endpoint) | — |
 | `CreateUser <name> <length>` | Create or replace a user with a random password | the password |
@@ -114,19 +109,19 @@ no manual server setup is required.
 |---|---|---|
 | drop connections | `verifyDropConnections` | `DropConnections` control command severs open connections |
 | Basic256Sha256 (with `Sign` and `SignAndEncrypt`) | `verifySecuredRead`, `verifySecuredChunks`, `verifyTokenRenewal`, `verifySecuredReconnect`, `verifySecuredUserName` (needs credentials; not opcjs), `verifyAutomaticEndpointSelection`, `verifyUntrustedServerRejected` in `basic256Sha256.ts` | Secured channels: single and multi-chunk messages, new SecurityToken with an active subscription, reconnect, encrypted password, endpoint selection, untrusted server certificate |
-| client certificate (with `Sign` and `SignAndEncrypt`) | `verifyUntrustedClientRejected` in `clientTrust.ts` | Untrusted client rejected with `BadSecurityChecksFailed`, accepted once trusted (opcjs and uaNet2) |
+| client certificate (with `Sign` and `SignAndEncrypt`) | `verifyUntrustedClientRejected` in `clientTrust.ts` | Untrusted client rejected with `BadSecurityChecksFailed`, accepted once trusted. `uaNet1/RefServer` loses most of its Error messages, so there the client only has to be refused |
 | encrypted user token (with `None`, `Sign` and `SignAndEncrypt`) | `verifyLongPassword`, `verifyIssuedToken` in `encryptedSecrets.ts` | Password of more than 64 bytes and issued token as `RsaEncryptedSecret`, wrong ones rejected, reconnect (uaNet2 only: `opcjs-server` has no user authentication, and version 1.5 of UA-.NETStandard cannot decrypt the format) |
 | getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
 | impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`; not opcjs) |
 | session | `verifySessionLifecycle`, `verifyIndependentSessions`, `verifySecretAuthenticationTokens` | Create/activate/close a session, concurrent sessions, random authentication tokens |
 | session | `verifySessionClosedAfterReconnect`, `verifySingleSessionOfOverlappingCalls`, `verifySessionClosedAfterRejectedLogin`, `verifyCloseUnactivatedSession`, `verifyInvalidUserTokens` in `sessionClosing.ts` | No session stays open after a reconnect, overlapping calls or a rejected login, closing a session before its activation, user identity tokens that are not supported or cannot be decoded |
-| rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections` (opcjs), `verifyUnknownEndpointUrl` (uaNet2: `uaNet1/RefServer` accepts every URL) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers |
-| request timeout | `verifyRequestTimeout`, `verifyConnectTimeout`, `verifyDeadConnectionReplaced`, `verifySubscriptionOfDeadConnectionResumed` (opcjs only: need an endpoint that stops answering), `verifySubscriptionOutlivesRequestTimeout` in `unresponsiveServer.ts` | Requests and connecting time out, dead connections are replaced, waiting for notifications does not time out |
+| rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections`, `verifyUnknownEndpointUrl` (`uaNet1/RefServer` accepts every URL, but then the client finds no matching endpoint) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers. The connections lead through `busyEndpoint.ts` (port 62553 for opcjs, 62551 for uaNet1, 62552 for uaNet2), a relay that can reject them or stop answering |
+| request timeout | `verifyRequestTimeout`, `verifyConnectTimeout`, `verifyDeadConnectionReplaced`, `verifySubscriptionOfDeadConnectionResumed` (all through the relay `busyEndpoint.ts`), `verifySubscriptionOutlivesRequestTimeout` in `unresponsiveServer.ts` | Requests and connecting time out, dead connections are replaced, waiting for notifications does not time out |
 | connection loss | `verifyConnectionReplaced`, `verifySubscriptionResumed`, `verifyRecoveryFromLossDuringLogin`, `verifyConnectWithoutNetwork` in `connectionLoss.ts` | The client reconnects on its own, with the same session, after a reset, a close, a network that is down for a second, and a second loss at any point of the login, with and without a subscription; `connect()` fails at once. The connections lead through `connectionProxy.ts` (port 62554 for opcjs, 62555 for uaNet1, 62559 for uaNet2) |
 | connection loss | `verifyInterruptedRequestNotRepeated`, `verifyRequestSentAfterReconnect` in `recovery.ts` | `write()` and `callMethod()` (not opcjs) are executed once if the connection is cut after the server has received the request, but before the client receives the answer, or if it was cut before; the server counts them |
-| reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported` (not opcjs: `opcjs-server` accepts every anonymous login), `verifyRejectedHelloReported` (opcjs only: needs an endpoint that rejects Hello messages), `verifyLostSubscriptionsReported` in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect or subscribe again from within the callback |
+| reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported`, `verifyRejectedHelloReported` (through the relay `busyEndpoint.ts`), `verifyLostSubscriptionsReported` in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect or subscribe again from within the callback |
 | lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and does not reconnect again because of the lost subscriptions; it can subscribe again |
-| forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two only opcjs) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
+| forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two through the relay `busyEndpoint.ts`) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
 | attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
 | publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |

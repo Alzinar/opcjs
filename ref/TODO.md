@@ -40,7 +40,7 @@ Findings while building the prerequisites (to fix or work around in the tests be
 
 ### SecurityPolicy Basic256Sha256 (client and server)
 - [x] Read, multi-chunk read/write, token renewal, reconnect, endpoint selection and untrusted server in Node.js and Chromium (`tst/node/tests/basic256Sha256.ts`); .NET client in `OpcjsRefServerTests.cs`
-- [x] Server rejects an untrusted client certificate and accepts it once trusted: opcjs-client against opcjs and uaNet2 (`tst/node/tests/clientTrust.ts`), .NET client against opcjs (`OpcjsRefServerTests.cs`)
+- [x] Server rejects an untrusted client certificate and accepts it once trusted: opcjs-client against all servers (`tst/node/tests/clientTrust.ts`), .NET client against opcjs (`OpcjsRefServerTests.cs`)
 
 ### Encrypted user tokens
 - [x] Issued token and password of more than 64 bytes (`RsaEncryptedSecret`) on channels with None, Sign and SignAndEncrypt, incl. rejection and reconnect (`tst/node/tests/encryptedSecrets.ts`, only against `uaNet2/RefServer`)

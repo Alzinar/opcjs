@@ -33,6 +33,8 @@ npm run tsc             # type-check the tests
   clients, and for encrypted user tokens.
 - `tests/connectionLoss.ts`, `tests/connectionProxy.ts` — assertions for a client that loses its connection,
   and the TCP proxy that does it.
+- `tests/helloRejection.ts`, `tests/unresponsiveServer.ts`, `tests/busyEndpoint.ts` — assertions for a client whose
+  server is too busy or does not answer, and the WebSocket relay that pretends it.
 - `tests/recovery.ts` — assertions for requests that must not be executed twice, and for a client that keeps
   reconnecting or tells the application that it does not.
 - `tests/shared.ts` — the platform-neutral assertions used by the test files.
