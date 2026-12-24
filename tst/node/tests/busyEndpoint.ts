@@ -13,13 +13,17 @@
  */
 
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { Socket } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import { BinaryWriter, MsgError, StatusCode } from 'opcjs-base';
 import { isBusyCommand } from './busyCommands.js';
 
 class BusyEndpoint {
     private readonly connections = new Set<WebSocket>();
-    private readonly listener: WebSocketServer;
+    private readonly listener = createServer();
+    /** All TCP connections, including those on which no WebSocket was opened. */
+    private readonly sockets = new Set<Socket>();
     private remainingRejections = 0;
     private remainingSilentConnections = 0;
 
@@ -49,7 +53,8 @@ class BusyEndpoint {
                 return '';
             default: {
                 const stopped = new Promise((resolve) => this.listener.close(resolve));
-                this.dropConnections();
+                // A client that gives up while it connects may leave a socket without a WebSocket.
+                for (const socket of this.sockets) socket.destroy();
                 await stopped;
                 return '';
             }
@@ -100,8 +105,12 @@ class BusyEndpoint {
     }
 
     constructor(port: number, private readonly targetUrl: string) {
-        this.listener = new WebSocketServer({ port, host: '127.0.0.1' });
-        this.listener.on('connection', (connection) => this.accept(connection));
+        this.listener.on('connection', (socket) => {
+            this.sockets.add(socket);
+            socket.on('close', () => this.sockets.delete(socket));
+        });
+        new WebSocketServer({ server: this.listener }).on('connection', (connection) => this.accept(connection));
+        this.listener.listen(port, '127.0.0.1');
     }
 }
 

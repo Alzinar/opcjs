@@ -123,11 +123,13 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
 
     /// <summary>
     /// Opens an anonymous session to the server. Every mode except <see cref="MessageSecurityMode.None"/>
-    /// uses Basic256Sha256, the only secured policy of the server.
+    /// uses <paramref name="securityPolicy"/>.
     /// </summary>
     public Task<ISession> ConnectAsync(
-        MessageSecurityMode mode = MessageSecurityMode.None, int? tokenLifetimeMs = null) =>
-        ConnectAsync(Configuration, EndpointUrl, mode, tokenLifetimeMs);
+        MessageSecurityMode mode = MessageSecurityMode.None,
+        string securityPolicy = SecurityPolicies.Basic256Sha256,
+        int? tokenLifetimeMs = null) =>
+        ConnectAsync(Configuration, EndpointUrl, mode, securityPolicy, tokenLifetimeMs);
 
     /// <summary>
     /// Opens an anonymous session to the server behind one of the proxies. The client renews its security
@@ -137,10 +139,12 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         ApplicationConfiguration configuration,
         string endpointUrl,
         MessageSecurityMode mode,
+        string securityPolicy = SecurityPolicies.Basic256Sha256,
         int? tokenLifetimeMs = null)
     {
         EndpointDescription description = (await GetEndpointsAsync(configuration, endpointUrl, CancellationToken.None))
-            .First(e => e.SecurityMode == mode);
+            .First(e => e.SecurityMode == mode &&
+                (mode == MessageSecurityMode.None || e.SecurityPolicyUri == securityPolicy));
         // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
 

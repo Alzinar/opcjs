@@ -108,7 +108,8 @@ function injectSessionService(
   const fakeService = {
     createSession: createSessionMock,
     recreate: vi.fn(() => fakeService),
-    activateSession: vi.fn(() => Promise.resolve()),
+    getLocalIdentity: () => undefined,
+    activateSession: vi.fn(() => Promise.resolve({})),
     closeSession: vi.fn(() => Promise.resolve()),
   }
 
@@ -173,6 +174,17 @@ describe('SessionHandler – OPC UA 1.0 cert fallback (createNewSession)', () =>
     )
     expect(createSessionMock).toHaveBeenCalledTimes(1)
     expect(createSessionMock).toHaveBeenCalledWith(cert)
+  })
+
+  it('sends no certificate if the one in the store cannot be read', async () => {
+    const store = makeFakeCertificateStore()
+    vi.mocked(store.getOwn).mockRejectedValue(new Error('damaged'))
+    const handler = new SessionHandler(makeChannel() as never, makeConfig(), store)
+    const { createSessionMock } = injectSessionService(handler, [{ result: makeFakeSessionResult() }])
+
+    await handler.createNewSession(UserIdentity.newAnonymous())
+
+    expect(createSessionMock).toHaveBeenCalledExactlyOnceWith(null)
   })
 
   it('propagates CertificateRequiredError when no cert is configured', async () => {

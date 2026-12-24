@@ -209,7 +209,7 @@ describe('legacy token secrets (OPC 10000-4 §7.40.2.2)', () => {
     const encrypted = await encryptTokenSecret(policy, server.certificate, secret, nonce)
 
     const plain = new Uint8Array(
-      await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, server.decryptionKey, encrypted as BufferSource),
+      await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, server.decryptionKey!, encrypted as BufferSource),
     )
     expect(new DataView(plain.buffer).getUint32(0, true)).toBe(secret.length + nonce.length)
     expect(plain.slice(4, 4 + secret.length)).toEqual(secret)

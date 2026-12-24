@@ -17,4 +17,4 @@ The hash algorithm is SHA2 with 384 bits and described in https://tools.ietf.org
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

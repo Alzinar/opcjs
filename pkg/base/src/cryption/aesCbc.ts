@@ -1,11 +1,14 @@
 /**
- * AES-256 in CBC mode without padding, on top of WebCrypto. Conformance unit
- * "SymmetricEncryptionAlgorithm_AES256-CBC".
+ * AES in CBC mode without padding, on top of WebCrypto. Conformance units
+ * "SymmetricEncryptionAlgorithm_AES128-CBC" and "SymmetricEncryptionAlgorithm_AES256-CBC".
  *
  * OPC UA pads messages itself (OPC 10000-6 §6.7.2.5.1), but WebCrypto always applies PKCS#7
  * padding. Both functions therefore add or remove one PKCS#7 padding block around the call.
  */
 import { SecurityChecksFailedError } from './securityChecksFailedError.js'
+
+/** Length of an AES-128 key in bytes. */
+export const AES128_KEY_LENGTH = 16
 
 /** Length of an AES-256 key in bytes. */
 export const AES256_KEY_LENGTH = 32
@@ -14,13 +17,14 @@ export const AES256_KEY_LENGTH = 32
 export const AES_BLOCK_SIZE = 16
 
 /**
- * Imports a raw AES-256 key for {@link encryptAes256Cbc} and {@link decryptAes256Cbc}.
+ * Imports a raw key for {@link encryptAesCbc} and {@link decryptAesCbc}.
  *
- * @throws {RangeError} If the key is not 256 bits long.
+ * @param keyLength - Key length demanded by the SecurityPolicy, in bytes.
+ * @throws {RangeError} If the key has another length.
  */
-export async function importAes256CbcKey(rawKey: Uint8Array): Promise<CryptoKey> {
-  if (rawKey.length !== AES256_KEY_LENGTH) {
-    throw new RangeError(`Expected an AES key of ${AES256_KEY_LENGTH} bytes, got ${rawKey.length}.`)
+export async function importAesCbcKey(rawKey: Uint8Array, keyLength: number): Promise<CryptoKey> {
+  if (rawKey.length !== keyLength) {
+    throw new RangeError(`Expected an AES key of ${keyLength} bytes, got ${rawKey.length}.`)
   }
   return crypto.subtle.importKey('raw', rawKey as Uint8Array<ArrayBuffer>, 'AES-CBC', false, [
     'encrypt',
@@ -48,7 +52,7 @@ async function encryptWithPkcs7(
  * @returns Ciphertext with the same length as `plainText`.
  * @throws {RangeError} If the length is not a multiple of the block size.
  */
-export async function encryptAes256Cbc(
+export async function encryptAesCbc(
   key: CryptoKey,
   iv: Uint8Array,
   plainText: Uint8Array,
@@ -67,7 +71,7 @@ export async function encryptAes256Cbc(
  * @throws {SecurityChecksFailedError} If the ciphertext is empty or not a multiple of the block
  *   size.
  */
-export async function decryptAes256Cbc(
+export async function decryptAesCbc(
   key: CryptoKey,
   iv: Uint8Array,
   cipherText: Uint8Array,

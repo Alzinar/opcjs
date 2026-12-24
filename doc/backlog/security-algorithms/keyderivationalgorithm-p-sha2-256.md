@@ -18,4 +18,4 @@ The URI is http://docs.oasis-open.org/ws-sx/ws-secureconversation/200512/dk/p_sh
 
 ## Implementation
 
-Implemented on WebCrypto in `pkg/base/src/cryption/pSha256.ts`. SecurityPolicy Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) uses it, in client and server.
+Implemented on WebCrypto in `pkg/base/src/cryption/pSha256.ts`. The SecurityPolicies Basic256Sha256, Aes128_Sha256_RsaOaep and Aes256_Sha256_RsaPss (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`, `pkg/base/src/security/securityPolicyAes128Sha256RsaOaep.ts` and `pkg/base/src/security/securityPolicyAes256Sha256RsaPss.ts`) use it, in client and server.

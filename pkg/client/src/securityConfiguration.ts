@@ -1,6 +1,23 @@
 import type { ICertificateStore, MessageSecurityModeEnum, UserTokenTypeEnum } from 'opcjs-base'
 
-export { SECURITY_POLICY_BASIC256SHA256_URI, SECURITY_POLICY_NONE_URI } from 'opcjs-base'
+export {
+  SECURITY_POLICY_AES128_SHA256_RSAOAEP_URI,
+  SECURITY_POLICY_AES256_SHA256_RSAPSS_URI,
+  SECURITY_POLICY_BASIC256SHA256_URI,
+  SECURITY_POLICY_ECC_CURVE25519_AESGCM_URI,
+  SECURITY_POLICY_ECC_NISTP256_AESGCM_URI,
+  SECURITY_POLICY_ECC_NISTP384_AESGCM_URI,
+  SECURITY_POLICY_NONE_URI,
+  SECURITY_POLICY_RSA_DH_AESGCM_URI,
+} from 'opcjs-base'
+
+/** ApplicationInstanceCertificate of the client with its private key. */
+export type ClientCertificate = {
+  /** DER-encoded X.509 certificate. */
+  certificate: Uint8Array
+  /** DER-encoded PKCS#8 private key matching `certificate`. */
+  privateKey: Uint8Array
+}
 
 /**
  * OPC UA client security configuration (OPC UA Part 2, Security Administration CU).
@@ -36,8 +53,8 @@ export type SecurityConfiguration = {
    *
    * Set to `false` to require a secure channel. Unless an endpoint is passed to
    * `connect()`, the client then discovers the endpoints of the server and uses the
-   * most secure one it supports (Basic256Sha256, preferably with `SignAndEncrypt`).
-   * `connect()` throws if there is none. Discovery itself is not secured, but its
+   * most secure one that it supports and has a suitable certificate for, preferably with
+   * `SignAndEncrypt`. `connect()` throws if there is none. Discovery itself is not secured, but its
    * result is verified over the secured channel.
    *
    * Default: `true` (SecurityPolicy None is permitted).
@@ -76,9 +93,19 @@ export type SecurityConfiguration = {
    * (Security Certificate Administration conformance unit).
    *
    * Required together with `applicationInstanceCertificate` for secured channels.
-   * Without both, the own certificate of the certificate store is used.
+   * Without any configured certificate, those of the certificate store are used.
    */
   privateKey?: Uint8Array
+
+  /**
+   * Certificates for SecurityPolicies that require another kind of key than
+   * `applicationInstanceCertificate`: an RSA key, or one of the elliptic curves P-256
+   * (ECC_nistP256_AesGcm), P-384 (ECC_nistP384_AesGcm) and Ed25519 (ECC_curve25519_AesGcm).
+   *
+   * If any certificate is configured, the own certificates of the certificate store are not used
+   * for secured channels.
+   */
+  additionalCertificates?: ClientCertificate[]
 
   /**
    * Persistent certificate store used to manage this client's own application

@@ -7,18 +7,21 @@ import {
   CloseSessionRequest,
   CloseSessionResponse,
   CreateSessionRequest,
+  createEphemeralKeyError,
+  createEphemeralKeyResponse,
+  createServerSignature,
   CreateSessionResponse,
   createSessionNonce,
+  getRequestedKeyPolicyUri,
   isSessionNonceValid,
   MessageSecurityModeEnum,
   NodeId,
   parseCertificate,
-  signSessionData,
   splitCertificateChain,
   StatusCode,
   getLogger,
 } from 'opcjs-base'
-import type { ILogger, ServiceFault } from 'opcjs-base'
+import type { ExtensionObject, ILogger, RequestHeader, ServiceFault } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
@@ -85,12 +88,15 @@ export class SessionService {
     // it is only informative (Security Admin – Certificate Management, OPC 10000-6 §6.2).
     const serverCertificate =
       security.certificates?.local.certificate ??
-      (await this.config.certificateStore?.getOwn())?.certificate ??
-      null
-    const serverSignature = await signSessionData(
-      security,
-      request.clientNonce ?? new Uint8Array(0),
-    )
+      (await this.readStoredCertificate())
+    const nonces = {
+      clientNonce: request.clientNonce ?? new Uint8Array(0),
+      serverNonce: createSessionNonce(),
+    }
+    const serverSignature = await createServerSignature(security, nonces)
+    const additionalHeader = !isKeyPolicyValid(request.requestHeader, security)
+      ? createEphemeralKeyError(StatusCode.BadSecurityPolicyRejected)
+      : await createRequestedKey(request.requestHeader, security)
     const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrl)
 
     // Created last, so that a failure above does not leave an unusable session behind.
@@ -98,10 +104,12 @@ export class SessionService {
       channelId,
       request.requestedSessionTimeout ?? this.config.maxSessionTimeoutMs,
       security,
+      nonces,
     )
 
     const response = new CreateSessionResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
+    response.responseHeader.additionalHeader = additionalHeader ?? response.responseHeader.additionalHeader
     response.sessionId = session.sessionId
     response.authenticationToken = session.authenticationToken
     response.revisedSessionTimeout = session.revisedTimeoutMs
@@ -117,6 +125,16 @@ export class SessionService {
     )
 
     return response
+  }
+
+  /** Without security the certificate is only informative, so a failure must not prevent the session. */
+  private async readStoredCertificate(): Promise<Uint8Array | null> {
+    try {
+      return (await this.config.certificateStore?.getOwn())?.certificate ?? null
+    } catch (error) {
+      this.logger.error('The own certificate cannot be read, so it is not sent to the client:', error)
+      return null
+    }
   }
 
   /**
@@ -145,6 +163,14 @@ export class SessionService {
 
     try {
       await this.sessionManager.verifyClientSignature(authToken, request.clientSignature, security)
+      if (!isKeyPolicyValid(request.requestHeader, security)) {
+        throw new SessionError(
+          'The SecurityPolicy for user tokens is not supported on this channel',
+          StatusCode.BadSecurityPolicyRejected,
+        )
+      }
+      // Before the activation, so that a failure leaves the session unchanged.
+      const additionalHeader = await createRequestedKey(request.requestHeader, security)
       const session = this.sessionManager.activateSession(
         authToken,
         request.userIdentityToken,
@@ -157,6 +183,7 @@ export class SessionService {
 
       const response = new ActivateSessionResponse()
       response.responseHeader = makeResponseHeader(requestHandle)
+      response.responseHeader.additionalHeader = additionalHeader ?? response.responseHeader.additionalHeader
       response.serverNonce = session.serverNonce
       response.results = []
       response.diagnosticInfos = []
@@ -222,6 +249,35 @@ export class SessionService {
       throw new SessionError('The client nonce has an invalid length', StatusCode.BadNonceInvalid)
     }
   }
+}
+
+/**
+ * Whether the SecurityPolicy that a client wants to encrypt user tokens with is usable, if it names
+ * one. The certificate of the channel has to sign the ephemeral key, and the policy must use the same
+ * algorithms as the channel, so only the policy of the channel is (OPC UA Part 6 §6.8.2). Channels
+ * without ephemeral keys ignore the parameter.
+ */
+function isKeyPolicyValid(header: RequestHeader | undefined, { policy }: ChannelSecurity): boolean {
+  const policyUri = getRequestedKeyPolicyUri(header?.additionalHeader)
+  return !policy.enhancements || policyUri === undefined || policyUri === policy.uri
+}
+
+/**
+ * Creates the ephemeral key that a client requests for the encryption of its next user token (OPC UA
+ * Part 6 §6.8.2).
+ *
+ * The private key is dropped: this server only supports anonymous users, whose tokens contain nothing
+ * to decrypt. For the same reason, no key is ever used, so there is none to replace without a request.
+ */
+async function createRequestedKey(
+  header: RequestHeader | undefined,
+  { policy, certificates }: ChannelSecurity,
+): Promise<ExtensionObject | undefined> {
+  if (!policy.enhancements || !certificates || !getRequestedKeyPolicyUri(header?.additionalHeader)) {
+    return undefined
+  }
+  const { publicKey } = await policy.enhancements.keyExchange.generateKeyPair()
+  return createEphemeralKeyResponse(policy, certificates.local, publicKey)
 }
 
 /** Compares a received certificate, which may be followed by its issuers, with a leaf certificate. */

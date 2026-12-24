@@ -21,4 +21,4 @@ The ECDHE shared secret is calculated according to RFC8422.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

@@ -47,8 +47,11 @@ export type ServerOptions = {
    * OPC UA Part 6, §6.2). When omitted, `CreateSessionResponse.serverCertificate`
    * remains `null` (current default behaviour).
    *
-   * With an own certificate in the store, the server also offers endpoints with
-   * SecurityPolicy Basic256Sha256. Clients must be trusted by the store to use them.
+   * The server also offers secured endpoints for the own certificates in the store. An RSA
+   * certificate enables Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss and
+   * RSA_DH_AesGcm. The policies ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and
+   * ECC_curve25519_AesGcm each require a certificate with a key on their curve. Clients must be
+   * trusted by the store.
    */
   certificateStore?: ICertificateStore
   /**

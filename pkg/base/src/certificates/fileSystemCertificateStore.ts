@@ -5,13 +5,18 @@ import {
   exportPrivateKeyPkcs8,
   generateSelfSignedCertificate,
   getThumbprintHex,
-  importPrivateKeyPkcs8,
   parseCertificate,
-  renewOwnCertificate,
+  renewOwnCertificates,
   validateCertificateChain,
 } from './certificateCrypto.js'
-import { importRsaOaepSha1PrivateKey } from '../cryption/rsaOaepSha1.js'
+import type { CertificateKeyType } from './certificateKeyType.js'
 import type { CertificateSubject, CertificateValidationResult, ICertificateStore, OwnCertificate } from './iCertificateStore.js'
+import { importOwnCertificate } from './ownCertificate.js'
+
+/** Name of the files with an own certificate and its key, without extension. */
+function getOwnFileName(keyType: CertificateKeyType): string {
+  return keyType === 'rsa' ? 'own' : `own-${keyType}`
+}
 
 /**
  * Node.js `ICertificateStore` implementation backed by the standard OPC UA PKI
@@ -24,7 +29,8 @@ import type { CertificateSubject, CertificateValidationResult, ICertificateStore
  * <baseDir>/issuers/certs, <baseDir>/issuers/crl
  * ```
  *
- * One DER file per certificate/CRL; the own private key is stored as PKCS#8 DER.
+ * One DER file per certificate/CRL; the own private keys are stored as PKCS#8 DER. There is one
+ * own certificate per kind of key: `own.der` for RSA, `own-nistP256.der` etc. for the others.
  * Only usable in Node.js (relies on `node:fs/promises`) — use
  * `createDefaultCertificateStore()` to pick this implementation automatically.
  */
@@ -36,9 +42,6 @@ export class FileSystemCertificateStore implements ICertificateStore {
   private readonly rejectedCertsDir: string
   private readonly issuersCertsDir: string
   private readonly issuersCrlDir: string
-
-  private static readonly OWN_CERT_FILE = 'own.der'
-  private static readonly OWN_KEY_FILE = 'own.key'
 
   constructor(
     private readonly baseDir: string,
@@ -106,28 +109,29 @@ export class FileSystemCertificateStore implements ICertificateStore {
     return this.readDerFiles(this.rejectedCertsDir)
   }
 
-  async getOwn(): Promise<OwnCertificate | null> {
+  async getOwn(keyType: CertificateKeyType = 'rsa'): Promise<OwnCertificate | null> {
+    const fileName = getOwnFileName(keyType)
     let certificate: Uint8Array
     try {
-      certificate = new Uint8Array(await fsp.readFile(pathMod.join(this.ownCertsDir, FileSystemCertificateStore.OWN_CERT_FILE)))
+      certificate = new Uint8Array(await fsp.readFile(pathMod.join(this.ownCertsDir, `${fileName}.der`)))
     } catch {
       return null
     }
-    const keyDer = new Uint8Array(await fsp.readFile(pathMod.join(this.ownPrivateDir, FileSystemCertificateStore.OWN_KEY_FILE)))
-    const privateKey = await importPrivateKeyPkcs8(keyDer)
-    return { certificate, privateKey, decryptionKey: await importRsaOaepSha1PrivateKey(keyDer) }
+    const keyDer = new Uint8Array(await fsp.readFile(pathMod.join(this.ownPrivateDir, `${fileName}.key`)))
+    return importOwnCertificate(certificate, keyDer)
   }
 
-  async generateOwn(subject: CertificateSubject): Promise<void> {
+  async generateOwn(subject: CertificateSubject, keyType: CertificateKeyType = 'rsa'): Promise<void> {
     await this.ensureDirs()
-    const { certificateDer, keyPair } = await generateSelfSignedCertificate(subject)
+    const fileName = getOwnFileName(keyType)
+    const { certificateDer, keyPair } = await generateSelfSignedCertificate(subject, keyType)
     const keyDer = await exportPrivateKeyPkcs8(keyPair.privateKey)
-    await fsp.writeFile(pathMod.join(this.ownCertsDir, FileSystemCertificateStore.OWN_CERT_FILE), certificateDer)
-    await fsp.writeFile(pathMod.join(this.ownPrivateDir, FileSystemCertificateStore.OWN_KEY_FILE), keyDer)
+    await fsp.writeFile(pathMod.join(this.ownCertsDir, `${fileName}.der`), certificateDer)
+    await fsp.writeFile(pathMod.join(this.ownPrivateDir, `${fileName}.key`), keyDer)
   }
 
   async renewOwn(validityDays?: number): Promise<void> {
-    await renewOwnCertificate(this, validityDays)
+    await renewOwnCertificates(this, validityDays)
   }
 
   async validate(certificate: Uint8Array, expectedApplicationUri?: string): Promise<CertificateValidationResult> {

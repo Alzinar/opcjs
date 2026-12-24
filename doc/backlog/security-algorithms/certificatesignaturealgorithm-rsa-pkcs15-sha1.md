@@ -22,4 +22,4 @@ The SHA2 algorithm is described in https://tools.ietf.org/html/rfc6234.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

@@ -4,6 +4,7 @@ import {
   SecurityTokenRequestTypeEnum,
 } from "../schema/enums";
 import {
+  CloseSecureChannelRequest,
   OpenSecureChannelRequest,
   OpenSecureChannelResponse,
   RequestHeader,
@@ -17,7 +18,7 @@ import { MsgHeader } from "./messages/msgHeader";
 import { MsgSecurityHeaderSymmetric } from "./messages/msgSecurityHeaderSymmetric";
 import { MsgSequenceHeader } from "./messages/msgSequenceHeader";
 import { MsgSymmetric } from "./messages/msgSymmetric";
-import { MsgTypeAbort, MsgTypeFinal, MsgTypeOpenFinal } from "./messages/msgType";
+import { MsgTypeAbort, MsgTypeCloseFinal, MsgTypeFinal, MsgTypeOpenFinal } from "./messages/msgType";
 import { ChannelClosedError, PendingRequests, RequestAbandonedError } from "./pendingRequests";
 import { assertValidRequestTimeout, DEFAULT_REQUEST_TIMEOUT_MS } from "./requestTimeout";
 import { ServiceError } from "./serviceError";
@@ -26,6 +27,7 @@ import { getLogger } from "../utils/logger/loggerProvider";
 import { MsgBase } from "./messages/msgBase";
 import { ISecureChannel } from "./iSecureChannel";
 import { ChannelSecurity } from "../security/channelSecurity";
+import type { KeyAgreement } from "../security/keyAgreement";
 import { StatusCode, StatusCodeToString } from "../types/statusCode";
 import { SecureChannelError } from "./secureChannelError";
 
@@ -56,12 +58,31 @@ export class SecureChannelFacade implements ISecureChannel {
   private readonly logger = getLogger("secureChannel.SecureChannelFacade");
   private readonly writer: WritableStreamDefaultWriter<MsgBase>;
   private readonly reader: ReadableStreamDefaultReader<MsgBase>;
+  /** Negotiates the keys of all tokens of the channel. */
+  private readonly keyAgreement: KeyAgreement;
+  /** Settles when the last requested token was issued, or could not be. */
+  private lastExchange: Promise<unknown> = Promise.resolve();
   /** Timer handle for the scheduled token renewal; undefined when no renewal is pending. */
   private renewalTimer: ReturnType<typeof setTimeout> | undefined
   /** Set once `close()` has been called, so a graceful shutdown isn't mistaken for a connection loss. */
   private closed = false
+  /** Whether the CloseSecureChannel request, and the end of the messages after it, were written. */
+  private isServerNotified = false
   /** Why the connection was lost; set once no response can arrive any more. */
   private connectionError: Error | undefined
+
+  /** Header of the requests that manage the channel. They do not belong to a Session. */
+  private createRequestHeader(): RequestHeader {
+    const requestHeader = new RequestHeader()
+    requestHeader.authenticationToken = NodeId.newTwoByte(0)
+    requestHeader.timestamp = new Date()
+    requestHeader.requestHandle = 0
+    requestHeader.returnDiagnostics = 0
+    requestHeader.auditEntryId = ""
+    requestHeader.timeoutHint = this.requestTimeoutMs
+    requestHeader.additionalHeader = ExtensionObject.newEmpty()
+    return requestHeader
+  }
 
   /**
    * Builds and sends an OpenSecureChannel request.
@@ -73,19 +94,11 @@ export class SecureChannelFacade implements ISecureChannel {
    */
   private async sendOpenSecureChannel(requestType: SecurityTokenRequestTypeEnum): Promise<void> {
     const { policy, mode } = this.context.security
-    const clientNonce = policy.createNonce()
-
-    const requestHeader = new RequestHeader()
-    requestHeader.authenticationToken = NodeId.newTwoByte(0)
-    requestHeader.timestamp = new Date()
-    requestHeader.requestHandle = 0
-    requestHeader.returnDiagnostics = 0
-    requestHeader.auditEntryId = ""
-    requestHeader.timeoutHint = this.requestTimeoutMs
-    requestHeader.additionalHeader = ExtensionObject.newEmpty()
+    const keyExchange = await this.keyAgreement.startExchange()
+    const clientNonce = keyExchange.nonce
 
     const request = new OpenSecureChannelRequest()
-    request.requestHeader = requestHeader
+    request.requestHeader = this.createRequestHeader()
     request.clientProtocolVersion = 0
     request.requestType = requestType
     request.securityMode = mode
@@ -119,11 +132,7 @@ export class SecureChannelFacade implements ISecureChannel {
       )
     }
 
-    const security = await policy.createSymmetricSecurity(
-      mode,
-      clientNonce,
-      serverNonce ?? new Uint8Array(0),
-    )
+    const security = await keyExchange.deriveSecurity(mode, serverNonce ?? new Uint8Array(0))
     // close() may have been called in the meantime. It has forgotten the keys for good.
     if (this.closed) throw new ChannelClosedError("The SecureChannel is closed")
 
@@ -174,29 +183,85 @@ export class SecureChannelFacade implements ISecureChannel {
    * Requests a new SecurityToken, and with it new keys, for the open channel. This happens
    * automatically before the token expires; call it to renew earlier, e.g. after a large amount
    * of data has been exchanged (OPC 10000-4 §5.6.2.2, `requestedLifetime`).
+   *
+   * Overlapping calls are processed one after the other, because the keys of a token may depend on
+   * those of the token before.
    */
   public renewSecurityToken(): Promise<void> {
-    return this.sendOpenSecureChannel(SecurityTokenRequestTypeEnum.Renew)
+    const renewal = this.lastExchange.then(() => this.requestNextToken())
+    this.lastExchange = renewal.catch(() => undefined)
+    return renewal
+  }
+
+  private async requestNextToken(): Promise<void> {
+    try {
+      await this.sendOpenSecureChannel(SecurityTokenRequestTypeEnum.Renew)
+    } catch (error) {
+      // The server may have issued a token that this end does not know. If the keys of later tokens
+      // depend on it (OPC 10000-6 §6.8.1), no further renewal can succeed, so a new channel is
+      // needed. After a ServiceFault, the server has not issued a token.
+      if (this.context.security.policy.enhancements && !(error instanceof ServiceError)) {
+        this.handleConnectionLost(error)
+      }
+      throw error
+    }
   }
 
   /**
    * Cancels any pending token renewal timer, releases the stream writer and forgets the keys.
    * Call this when the secure channel is no longer needed.
    *
+   * If the channel is open, the server is told with a CloseSecureChannel request, which has no
+   * response (OPC 10000-6 §7.1.4). It is the last message: the outbound stream ends after it,
+   * which closes the WebSocket. The keys are kept until the request has been secured.
+   *
    * Requests that still wait for a response fail with a {@link RequestAbandonedError}, as nobody
    * would receive it. Later requests fail with a {@link ChannelClosedError} and are not sent.
+   *
+   * @param options.notifyServer - `false` sends nothing and forgets the keys at once, even if an
+   *   earlier call is still sending the request.
+   * @returns Whether the WebSocket gets closed by the end of the outbound stream. Otherwise, the
+   *   caller has to close it.
    */
-  public close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.connectionError ??= new ChannelClosedError("The SecureChannel is closed")
-    this.pending.failAll(new RequestAbandonedError())
-    this.context.tokens.clear()
-    if (this.renewalTimer !== undefined) {
-      clearTimeout(this.renewalTimer)
-      this.renewalTimer = undefined
+  public close({ notifyServer = true }: { notifyServer?: boolean } = {}): boolean {
+    if (!this.closed) {
+      const isOpen = this.context.channelId !== 0 && !this.connectionError
+      this.closed = true
+      this.connectionError ??= new ChannelClosedError("The SecureChannel is closed")
+      this.pending.failAll(new RequestAbandonedError())
+      if (this.renewalTimer !== undefined) {
+        clearTimeout(this.renewalTimer)
+        this.renewalTimer = undefined
+      }
+      if (isOpen && notifyServer) {
+        this.sendCloseSecureChannel()
+        this.isServerNotified = true
+      }
+      this.writer.releaseLock()
     }
-    this.writer.releaseLock()
+    if (!notifyServer || !this.isServerNotified) {
+      this.context.tokens.clear()
+      return false
+    }
+    return true
+  }
+
+  /** Writes the last message of the channel and ends the outbound stream. */
+  private sendCloseSecureChannel(): void {
+    const request = new CloseSecureChannelRequest()
+    request.requestHeader = this.createRequestHeader()
+    const msg = new MsgSymmetric(
+      new MsgHeader(MsgTypeCloseFinal, 0, this.context.channelId),
+      // Token and sequence number are assigned by SecureChannelMessageEncoder.
+      new MsgSecurityHeaderSymmetric(0),
+      new MsgSequenceHeader(0, this.context.nextRequestId()),
+      request,
+    )
+    const ignoreLostConnection = (error: unknown): void => {
+      this.logger.debug("CloseSecureChannel request not sent:", error)
+    }
+    this.writer.write(msg).catch(ignoreLostConnection)
+    this.writer.close().catch(ignoreLostConnection)
   }
 
   // ─── ISecureChannel implementation ─────────────────────────────────────────────
@@ -336,6 +401,7 @@ export class SecureChannelFacade implements ISecureChannel {
     readonly requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   ) {
     assertValidRequestTimeout(requestTimeoutMs);
+    this.keyAgreement = context.security.policy.createKeyAgreement('client');
     this.writer = this.writerTransform.writable.getWriter();
     this.reader = this.readerTransform.readable.getReader();
     void this.routeFrames();

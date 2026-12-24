@@ -21,4 +21,4 @@ The URI is http://www.w3.org/2001/04/xmldsig-more#rsa-sha256.
 
 ## Implementation
 
-Implemented on WebCrypto in `pkg/base/src/cryption/rsaPkcs15Sha256.ts`. SecurityPolicy Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) uses it, in client and server.
+Implemented on WebCrypto in `pkg/base/src/cryption/signatureAlgorithms.ts`. The SecurityPolicies Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`), Aes128_Sha256_RsaOaep (`pkg/base/src/security/securityPolicyAes128Sha256RsaOaep.ts`) and RSA_DH_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) use it, in client and server.

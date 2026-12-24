@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
-import { createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
+import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
     ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
@@ -23,11 +23,13 @@ export async function createClientFor(
     // Supplying our own certificateStore opts out of Client's automatic own-certificate
     // generation (it assumes a caller-supplied store is already provisioned), so replicate
     // that step here to keep the previous behaviour, just pointed at the shared tmp dir.
-    if (!(await certificateStore.getOwn())) {
-        await certificateStore.generateOwn({
-            applicationUri: configuration.applicationUri,
-            commonName: configuration.applicationName,
-        });
+    for (const keyType of CERTIFICATE_KEY_TYPES) {
+        if (!(await certificateStore.getOwn(keyType))) {
+            await certificateStore.generateOwn({
+                applicationUri: configuration.applicationUri,
+                commonName: configuration.applicationName,
+            }, keyType);
+        }
     }
 
     configuration.securityConfiguration = { certificateStore, ...configuration.securityConfiguration };

@@ -38,8 +38,8 @@ cd ref/uaNet2/RefServer
 dotnet run
 ```
 
-The server accepts sessions with security policy `None` or `Basic256Sha256` (Sign / SignAndEncrypt). It
-always offers logins with a user name or a token, which have to be encrypted. Set both `OPCUA_REF_USERNAME` and
+The server accepts sessions with security policy `None`, `Basic256Sha256`, `Aes128_Sha256_RsaOaep`,
+`Aes256_Sha256_RsaPss`, `RSA_DH_AesGcm`, `ECC_nistP256_AesGcm` or `ECC_nistP384_AesGcm` (Sign / SignAndEncrypt). It always offers logins with a user name or a token, which have to be encrypted. Set both `OPCUA_REF_USERNAME` and
 `OPCUA_REF_PASSWORD` to create a user at the start.
 
 ## RefClient
@@ -52,6 +52,7 @@ against [`ref/opcjs/RefServer`](../opcjs/README.md#refserver).
 - `TlsTerminatingProxy.cs` — the WebSocket transport of the stack always dials `wss://`, while `opcjs-server`
   only speaks plain `ws://`, so the tests connect through a small TLS-terminating proxy. Version 2.0
   validates its self-signed certificate itself, so nothing is added to the user's trusted root store.
+- `SecuredChannels.cs` — the security policies that the tests are run with.
 - `OpcjsRefServerTests.cs` — discovery, secured channels, user tokens, writing, subscribing and shutdown detection.
 - `OpcjsAddressSpaceTests.cs` — browsing, and reading the common address space.
 - `OpcjsSessionTests.cs` — several sessions, their limits, token renewal, reconnecting, keep-alive messages and

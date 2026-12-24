@@ -16,12 +16,25 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
+import { BinaryReader } from '../../src/codecs/binary/binaryReader'
 import { SecureChannelFacade } from '../../src/secureChannel/secureChannelFacade'
+import { SecureChannelChunkWriter } from '../../src/secureChannel/secureChannelChunkWriter'
 import { SecureChannelContext } from '../../src/secureChannel/secureChannelContext'
+import { SecureChannelMessageDecoder } from '../../src/secureChannel/secureChannelMessageDecoder'
+import { SecureChannelMessageEncoder } from '../../src/secureChannel/secureChannelMessageEncoder'
 import { SecureChannelError } from '../../src/secureChannel/secureChannelError'
 import { ChannelClosedError, RequestAbandonedError } from '../../src/secureChannel/pendingRequests'
 import type { MsgBase } from '../../src/secureChannel/messages/msgBase'
-import { ChannelSecurityToken, OpenSecureChannelResponse, ResponseHeader } from '../../src/schema/types'
+import { MsgHeader } from '../../src/secureChannel/messages/msgHeader'
+import { MsgTypeCloseFinal, MsgTypeFinal } from '../../src/secureChannel/messages/msgType'
+import { MessageSecurityModeEnum } from '../../src/schema/enums'
+import {
+  ChannelSecurityToken,
+  CloseSecureChannelRequest,
+  OpenSecureChannelResponse,
+  ResponseHeader,
+} from '../../src/schema/types'
+import { securityPolicyBasic256Sha256 } from '../../src/security/securityPolicyBasic256Sha256'
 import { MsgError } from '../../src/transports/messages/msgError'
 import { TcpConnectionHandler } from '../../src/transports/ws/tcpConnectionHandler'
 import { TcpMessageInjector } from '../../src/transports/ws/tcpMessageInjector'
@@ -163,13 +176,21 @@ it('neither keeps the keys nor renews them if the channel is closed while they a
     const readerTransform = new TransformStream<MsgBase, MsgBase>()
     const writerTransform = new TransformStream<MsgBase, MsgBase>()
     const context = new SecureChannelContext('opc.wss://localhost:4840')
-    const facade = new SecureChannelFacade(context, readerTransform, writerTransform)
     const { policy } = context.security
-    const createSecurity = policy.createSymmetricSecurity.bind(policy)
-    vi.spyOn(policy, 'createSymmetricSecurity').mockImplementation(async (...args) => {
-      facade.close()
-      return createSecurity(...args)
-    })
+    const createKeyAgreement = policy.createKeyAgreement.bind(policy)
+    vi.spyOn(policy, 'createKeyAgreement').mockImplementation((role) => ({
+      startExchange: async () => {
+        const { nonce, deriveSecurity } = await createKeyAgreement(role).startExchange()
+        return {
+          nonce,
+          deriveSecurity: async (...args) => {
+            facade.close()
+            return deriveSecurity(...args)
+          },
+        }
+      },
+    }))
+    const facade = new SecureChannelFacade(context, readerTransform, writerTransform)
 
     const opening = facade.openSecureChannel()
     const { value: request } = await writerTransform.readable.getReader().read()
@@ -192,4 +213,106 @@ it('neither keeps the keys nor renews them if the channel is closed while they a
     vi.restoreAllMocks()
     vi.useRealTimers()
   }
+})
+
+describe('CloseSecureChannel (OPC 10000-6 §7.1.4)', () => {
+  const CHANNEL_ID = 7
+
+  async function createContext(): Promise<SecureChannelContext> {
+    const context = new SecureChannelContext('opc.wss://localhost:4840')
+    const nonce = new Uint8Array(32)
+    const security = await securityPolicyBasic256Sha256.createSymmetricSecurity(
+      MessageSecurityModeEnum.SignAndEncrypt,
+      nonce,
+      nonce,
+    )
+    context.channelId = CHANNEL_ID
+    context.tokens.add({ tokenId: 3, security, lifetimeMs: 60_000 })
+    return context
+  }
+
+  /** A facade on an open channel, with everything between it and the socket. */
+  async function openChannel() {
+    const context = await createContext()
+    const bodies: unknown[] = []
+    const typeEncoder = new TransformStream<MsgBase, MsgBase>({
+      transform: (msg, controller) => {
+        bodies.push(msg.body)
+        msg.body = Uint8Array.of(1, 2, 3)
+        controller.enqueue(msg)
+      },
+    })
+    const events: (Uint8Array | 'closed')[] = []
+    const socket = new WritableStream<Uint8Array>({
+      write: (frame) => void events.push(frame),
+      close: () => void events.push('closed'),
+    })
+    typeEncoder.readable
+      .pipeThrough(new SecureChannelChunkWriter(context))
+      .pipeThrough(new SecureChannelMessageEncoder(context))
+      .pipeTo(socket)
+      .catch(() => undefined)
+    const facade = new SecureChannelFacade(
+      context,
+      new TransformStream<MsgBase, MsgBase>(),
+      typeEncoder,
+    )
+    return { bodies, context, events, facade }
+  }
+
+  const getType = (frame: Uint8Array | 'closed') =>
+    frame === 'closed' ? frame : MsgHeader.decode(new BinaryReader(frame)).msgType
+
+  it('is the last message, and the socket is closed after it', async () => {
+    const { bodies, context, events, facade } = await openChannel()
+    const pending = facade.issueServiceRequest({} as IOpcType).catch((e: unknown) => e)
+
+    expect(facade.close()).toBe(true)
+    expect(facade.close()).toBe(true)
+
+    expect(await pending).toBeInstanceOf(RequestAbandonedError)
+    await vi.waitFor(() => expect(events).toContain('closed'))
+    expect(events.map(getType)).toEqual([MsgTypeFinal, MsgTypeCloseFinal, 'closed'])
+    expect(bodies[1]).toBeInstanceOf(CloseSecureChannelRequest)
+    expect(() => context.tokens.getForSending()).toThrow('not open')
+  })
+
+  it('is not sent if the caller does not want to wait, whose keys are gone at once', async () => {
+    const { context, events, facade } = await openChannel()
+
+    expect(facade.close({ notifyServer: false })).toBe(false)
+
+    expect(() => context.tokens.getForSending()).toThrow('not open')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(events).toEqual([])
+  })
+
+  it('does not keep the keys if the connection is dropped while it is being sent', async () => {
+    const { context, facade } = await openChannel()
+    facade.close()
+
+    expect(facade.close({ notifyServer: false })).toBe(false)
+
+    expect(() => context.tokens.getForSending()).toThrow('not open')
+  })
+
+  it('ends the connection of the receiver without an error', async () => {
+    const { events, facade } = await openChannel()
+    facade.close()
+    await vi.waitFor(() => expect(events).toContain('closed'))
+    const context = await createContext()
+    context.onReceiveError = vi.fn()
+    const cancel = vi.fn()
+    // The peer does not close the socket itself.
+    const socket = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(events[0] as Uint8Array),
+      cancel,
+    })
+
+    const received = socket.pipeThrough(new SecureChannelMessageDecoder(context)).getReader().read()
+
+    expect(await received).toEqual({ done: true, value: undefined })
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
+    expect(context.onReceiveError).not.toHaveBeenCalled()
+  }, 2000)
 })

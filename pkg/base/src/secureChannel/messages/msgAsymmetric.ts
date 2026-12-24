@@ -1,6 +1,6 @@
 import { BinaryReader } from "../../codecs/binary/binaryReader";
 import { BinaryWriter } from "../../codecs/binary/binaryWriter";
-import { ChunkSecurity } from "../../cryption/chunkSecurity";
+import type { ChunkProtection } from "../../cryption/chunkProtection";
 import { MsgBase } from "./msgBase";
 import { MsgHeader } from "./msgHeader";
 import { MsgSecurityHeaderAsymmetric } from "./msgSecurityHeaderAsymmetric";
@@ -12,10 +12,17 @@ export class MsgAsymmetric extends MsgBase {
         buffer: BinaryReader,
         header: MsgHeader,
         securityHeader: MsgSecurityHeaderAsymmetric,
-        security: ChunkSecurity,
+        security: ChunkProtection,
     ): Promise<MsgAsymmetric> {
-        const { sequenceHeader, body } = await MsgBase.decodePayload(buffer, security);
+        const { sequenceHeader, body } = await MsgBase.decodePayload(buffer, security, {
+            tokenId: 0,
+            lastSequenceNumber: 0,
+        });
         return new MsgAsymmetric(header, securityHeader, sequenceHeader, body);
+    }
+
+    protected override getTokenId(): number {
+        return 0;
     }
 
     protected override encodeSecurityHeader(buffer: BinaryWriter): void {

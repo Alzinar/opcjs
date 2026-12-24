@@ -5,8 +5,11 @@
 
 import { expect } from 'vitest';
 import type { Client } from 'opcjs-client';
-import { ChannelClosedError, EndpointDescription, type ICertificateStore, MessageSecurityModeEnum, NodeId, SecureChannelError, StatusCode } from 'opcjs-base';
-import { discoverEndpoint } from './basic256Sha256.js';
+import {
+    type CertificateKeyType, ChannelClosedError, EndpointDescription, findSecurityPolicy, type ICertificateStore, NodeId,
+    SecureChannelError, StatusCode,
+} from 'opcjs-base';
+import { type ChannelSettings, discoverEndpoint } from './securedChannels.js';
 import { createTemporaryCertificateStore } from './platform.js';
 import { type ControlCommand, createClientFor } from './shared.js';
 
@@ -14,10 +17,13 @@ import { type ControlCommand, createClientFor } from './shared.js';
 const serverState = NodeId.newNumeric(0, 2259);
 
 /** Runs `check` with a certificate store that holds a new certificate, unknown to every server. */
-export async function withNewClientCertificate(check: (store: ICertificateStore) => Promise<void>): Promise<void> {
+export async function withNewClientCertificate(
+    check: (store: ICertificateStore) => Promise<void>,
+    keyType?: CertificateKeyType,
+): Promise<void> {
     const { store, dispose } = await createTemporaryCertificateStore('trust');
     try {
-        await store.generateOwn({ applicationUri: 'urn:opcjs:RefClient', commonName: 'RefClient' });
+        await store.generateOwn({ applicationUri: 'urn:opcjs:RefClient', commonName: 'RefClient' }, keyType);
         await check(store);
     } finally {
         await dispose();
@@ -25,8 +31,12 @@ export async function withNewClientCertificate(check: (store: ICertificateStore)
 }
 
 /** Adds the certificate of a client to the trust list of the server. */
-export async function trustClient(store: ICertificateStore, control: ControlCommand): Promise<void> {
-    const certificate = (await store.getOwn())!.certificate;
+export async function trustClient(
+    store: ICertificateStore,
+    control: ControlCommand,
+    keyType?: CertificateKeyType,
+): Promise<void> {
+    const certificate = (await store.getOwn(keyType))!.certificate;
     await control(`TrustClient ${btoa(String.fromCharCode(...certificate))}`);
 }
 
@@ -54,16 +64,17 @@ function addressAs(endpoint: EndpointDescription, endpointUrl: string): Endpoint
  */
 export async function verifyUntrustedClientRejected(
     endpointUrl: string,
-    mode: MessageSecurityModeEnum,
+    settings: ChannelSettings,
     control: ControlCommand,
     { maxAttempts = 1, isErrorOptional = false }: { maxAttempts?: number; isErrorOptional?: boolean } = {},
 ): Promise<void> {
+    const keyType = findSecurityPolicy(settings.policyUri)?.certificateKeyType;
     await withNewClientCertificate(async (store) => {
         const client = await createClientFor(endpointUrl, (configuration) => {
             configuration.securityConfiguration = { certificateStore: store };
         });
         // Discovery needs no security, so it works for untrusted clients, too.
-        const endpoint = addressAs(await discoverEndpoint(client, mode), endpointUrl);
+        const endpoint = addressAs(await discoverEndpoint(client, settings), endpointUrl);
 
         let rejection: unknown;
         for (let attempt = 0; attempt < maxAttempts && !(rejection instanceof SecureChannelError); attempt++) {
@@ -75,7 +86,7 @@ export async function verifyUntrustedClientRejected(
             expect((rejection as SecureChannelError).statusCode).toBe(StatusCode.BadSecurityChecksFailed);
         }
 
-        await trustClient(store, control);
+        await trustClient(store, control, keyType);
         // Connects twice, as the server has to accept every new channel of the client.
         for (let connection = 0; connection < 2; connection++) {
             try {
@@ -85,5 +96,5 @@ export async function verifyUntrustedClientRejected(
                 await client.disconnect();
             }
         }
-    });
+    }, keyType);
 }

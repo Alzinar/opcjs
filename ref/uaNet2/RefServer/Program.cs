@@ -19,6 +19,18 @@ string wssEndpointUrl = $"opc.wss://localhost:{wssPort}/{applicationName}";
 string repoRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", ".."));
 string pkiRoot = Path.Combine(repoRoot, "tmp", "ref", "uaNet2", applicationName, "pki");
 
+// The policies of opcjs, except for ECC_curve25519_AesGcm: the stack declares it, but does not support
+// it on any platform.
+string[] securityPolicies =
+[
+    SecurityPolicies.Basic256Sha256,
+    SecurityPolicies.Aes128_Sha256_RsaOaep,
+    SecurityPolicies.Aes256_Sha256_RsaPss,
+    SecurityPolicies.RSA_DH_AesGcm,
+    SecurityPolicies.ECC_nistP256_AesGcm,
+    SecurityPolicies.ECC_nistP384_AesGcm,
+];
+
 var logins = new Logins(
     Environment.GetEnvironmentVariable("OPCUA_REF_USERNAME"),
     Environment.GetEnvironmentVariable("OPCUA_REF_PASSWORD"));
@@ -59,25 +71,29 @@ builder.Services
         options.ConfigureRateLimits = limits => limits.Enabled = false;
         options.ConfigureBuilder = configuration =>
         {
+            configuration.AddUserTokenPolicy(UserTokenType.Anonymous);
+            foreach (string securityPolicy in securityPolicies)
+            {
+                configuration
+                    .AddPolicy(MessageSecurityMode.Sign, securityPolicy)
+                    .AddPolicy(MessageSecurityMode.SignAndEncrypt, securityPolicy)
+                    // RefServerHost selects the one for each endpoint.
+                    .AddUserTokenPolicy(new UserTokenPolicy
+                    {
+                        PolicyId = "username",
+                        TokenType = UserTokenType.UserName,
+                        SecurityPolicyUri = securityPolicy,
+                    })
+                    .AddUserTokenPolicy(new UserTokenPolicy
+                    {
+                        PolicyId = "jwt",
+                        TokenType = UserTokenType.IssuedToken,
+                        IssuedTokenType = Profiles.JwtUserToken,
+                        IssuerEndpointUrl = Logins.CreateIssuerEndpointUrl(applicationUri),
+                        SecurityPolicyUri = securityPolicy,
+                    });
+            }
             configuration
-                .AddPolicy(MessageSecurityMode.Sign, SecurityPolicies.Basic256Sha256)
-                .AddPolicy(MessageSecurityMode.SignAndEncrypt, SecurityPolicies.Basic256Sha256)
-                .AddUserTokenPolicy(UserTokenType.Anonymous)
-                // Always encrypted: the secrets would be readable on endpoints that only sign or do nothing.
-                .AddUserTokenPolicy(new UserTokenPolicy
-                {
-                    PolicyId = "username",
-                    TokenType = UserTokenType.UserName,
-                    SecurityPolicyUri = SecurityPolicies.Basic256Sha256,
-                })
-                .AddUserTokenPolicy(new UserTokenPolicy
-                {
-                    PolicyId = "jwt",
-                    TokenType = UserTokenType.IssuedToken,
-                    IssuedTokenType = Profiles.JwtUserToken,
-                    IssuerEndpointUrl = Logins.CreateIssuerEndpointUrl(applicationUri),
-                    SecurityPolicyUri = SecurityPolicies.Basic256Sha256,
-                })
                 // Lowered from the 10 s default so tests can exercise session expiry quickly.
                 .SetMinSessionTimeout(1000)
                 // The tests log in with invalid tokens on purpose, which would lock them out for minutes.

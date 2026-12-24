@@ -67,7 +67,8 @@ The recommended time to renew is at **75% of the token lifetime** to give time f
 ### CloseSecureChannel (OPC 10000-4 §5.6.3)
 
 Closes the SecureChannel and releases server resources.  
-Sent as part of `client.disconnect()` after `CloseSession`.
+Sent by the client before it closes the WebSocket, e.g. in `client.disconnect()` after `CloseSession`, but not by `disconnect({ force: true })`.  
+There is no response: the server closes the connection when it receives the request (OPC 10000-6 §7.1.4 and §7.1.5).
 
 ## Specification References
 

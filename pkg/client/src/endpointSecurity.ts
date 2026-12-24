@@ -1,17 +1,16 @@
 import {
   certificateMatchesHostName,
   ChannelSecurity,
-  createApplicationIdentity,
   findSecurityPolicy,
   getLogger,
-  loadApplicationIdentity,
   MessageSecurityModeEnum,
   parseCertificate,
   SECURITY_POLICY_NONE_URI,
   splitCertificateChain,
 } from 'opcjs-base'
-import type { ApplicationIdentity, EndpointDescription, ICertificateStore } from 'opcjs-base'
+import type { EndpointDescription, ICertificateStore } from 'opcjs-base'
 
+import type { OwnIdentities } from './ownIdentities.js'
 import type { SecurityConfiguration } from './securityConfiguration.js'
 import { validateServerCertificate } from './serverCertificateValidation.js'
 
@@ -30,33 +29,50 @@ export function isUnsecured(endpoint: EndpointDescription): boolean {
   return !endpoint.securityPolicyUri || endpoint.securityPolicyUri === SECURITY_POLICY_NONE_URI
 }
 
+/** Whether the client supports the SecurityPolicy, and both sides have a suitable certificate. */
+function isUsable(endpoint: EndpointDescription, identities: OwnIdentities): boolean {
+  const policy = findSecurityPolicy(endpoint.securityPolicyUri)
+  if (!policy || isUnsecured(endpoint) || !identities.findFor(policy)) {
+    return false
+  }
+  try {
+    policy.checkCertificate(splitCertificateChain(endpoint.serverCertificate ?? new Uint8Array(0))[0])
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * Selects the most secure endpoint that this client supports: SignAndEncrypt before Sign, then
+ * Selects the most secure endpoint that this client can use: SignAndEncrypt before Sign, then
  * by the security level the server assigned.
  *
  * @param endpointUrl - URL the client uses; only endpoints with the same protocol are considered.
+ * @param identities - Certificates of this client. They limit the SecurityPolicies it can use.
  * @throws If the server offers no suitable endpoint.
  */
 export function selectSecuredEndpoint(
   endpoints: EndpointDescription[],
   endpointUrl: string,
   requiredMode: MessageSecurityModeEnum | undefined,
+  identities: OwnIdentities,
 ): EndpointDescription {
   const protocol = getTransportProtocol(endpointUrl)
   const [best] = endpoints
     .filter(
       (endpoint) =>
-        !isUnsecured(endpoint) &&
-        findSecurityPolicy(endpoint.securityPolicyUri) !== undefined &&
+        isUsable(endpoint, identities) &&
         (requiredMode === undefined || endpoint.securityMode === requiredMode) &&
         getTransportProtocol(endpoint.endpointUrl ?? '') === protocol,
     )
     // SignAndEncrypt has the highest value of the enumeration.
     .sort((a, b) => b.securityMode - a.securityMode || b.securityLevel - a.securityLevel)
   if (!best) {
+    const unreadable = identities.unreadableKeyTypes.map((keyType) => `'${keyType}'`).join(', ')
     throw new Error(
       'Connection refused: the server offers no endpoint that meets the client security ' +
-        'configuration.',
+        'configuration and suits the certificates of the client.' +
+        (unreadable && ` Client certificates of these types cannot be read: ${unreadable}.`),
     )
   }
   return best
@@ -79,6 +95,7 @@ export async function createChannelSecurity(
   endpointUrl: string,
   configuration: SecurityConfiguration | undefined,
   store: ICertificateStore,
+  identities: OwnIdentities,
 ): Promise<ChannelSecurity> {
   if (isUnsecured(endpoint)) {
     return ChannelSecurity.none
@@ -105,7 +122,7 @@ export async function createChannelSecurity(
   )
   reportHostNameMismatch(remoteCertificate, endpointUrl)
 
-  const local = await loadOwnIdentity(configuration, store)
+  const local = identities.getFor(policy)
   return new ChannelSecurity(policy, mode, { local, remoteCertificate })
 }
 
@@ -117,27 +134,6 @@ function reportHostNameMismatch(serverCertificate: Uint8Array, endpointUrl: stri
       `The server certificate was not issued for the host name '${hostName}'.`,
     )
   }
-}
-
-async function loadOwnIdentity(
-  configuration: SecurityConfiguration | undefined,
-  store: ICertificateStore,
-): Promise<ApplicationIdentity> {
-  const certificate = configuration?.applicationInstanceCertificate
-  if (certificate) {
-    if (!configuration.privateKey) {
-      throw new Error('A secured channel requires the privateKey of applicationInstanceCertificate.')
-    }
-    return createApplicationIdentity(certificate, configuration.privateKey)
-  }
-  const identity = await loadApplicationIdentity(store)
-  if (!identity) {
-    throw new Error(
-      'A secured channel requires a client certificate with private key. Generate one with ' +
-        'ICertificateStore.generateOwn() or configure applicationInstanceCertificate and privateKey.',
-    )
-  }
-  return identity
 }
 
 /**

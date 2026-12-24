@@ -66,6 +66,21 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     /// <summary>Sets the upper bound (ms) a client's requested session timeout is revised to.</summary>
     public void SetMaxSessionTimeout(int milliseconds) => Sessions.MaxSessionTimeout = milliseconds;
 
+    /// <summary>
+    /// Leaves one policy for each type of token: the secrets are encrypted with the security policy of the
+    /// endpoint, or with Basic256Sha256 if it has none. They would be readable otherwise.
+    /// </summary>
+    public override ArrayOf<UserTokenPolicy> GetUserTokenPolicies(
+        ApplicationConfiguration configuration,
+        EndpointDescription description)
+    {
+        string? securityPolicy = description.SecurityMode == MessageSecurityMode.None
+            ? SecurityPolicies.Basic256Sha256
+            : description.SecurityPolicyUri;
+        return base.GetUserTokenPolicies(configuration, description).Filter(policy =>
+            policy.TokenType == UserTokenType.Anonymous || policy.SecurityPolicyUri == securityPolicy);
+    }
+
     /// <inheritdoc/>
     protected override ISessionManager CreateSessionManager(IServerInternal server, ApplicationConfiguration configuration)
     {

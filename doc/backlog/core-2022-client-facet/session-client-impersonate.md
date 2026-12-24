@@ -60,11 +60,13 @@ auto-reconnect or session refresh uses it instead of the original identity.
 
 `src/sessions/userTokenProtection.ts` protects the secret of the token as demanded by the `UserTokenPolicy`:
 
-| Secret | SecurityPolicy None | Basic256Sha256 |
-|--------|---------------------|----------------|
-| Password of up to 64 bytes | Clear text; refused on channels that only sign | Legacy format (§7.40.2.2) |
-| Longer password | as above | `RsaEncryptedSecret` (§7.40.2.4) |
-| Issued token | as above | `RsaEncryptedSecret` (§7.40.2.4) |
+| Secret | SecurityPolicy None | Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss | Policies with `_AesGcm` |
+|--------|---------------------|----------------|----------------|
+| Password of up to 64 bytes | Clear text; refused on channels that only sign | Legacy format (§7.40.2.2) | `EccEncryptedSecret` (§7.40.2.5) |
+| Longer password | as above | `RsaEncryptedSecret` (§7.40.2.4) | `EccEncryptedSecret` (§7.40.2.5) |
+| Issued token | as above | `RsaEncryptedSecret` (§7.40.2.4) | `EccEncryptedSecret` (§7.40.2.5) |
+
+`EccEncryptedSecret` needs an ephemeral key of the server, which the client requests with every `CreateSession` and `ActivateSession`.
 
 ## Related Conformance Units
 

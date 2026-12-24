@@ -1,7 +1,9 @@
-import type { ChunkSecurity } from '../cryption/chunkSecurity.js'
-import type { MessageSecurityModeEnum } from '../schema/enums.js'
+import type { CertificateKeyType } from '../certificates/certificateKeyType.js'
+import type { ChunkProtection } from '../cryption/chunkProtection.js'
 
 import type { ApplicationIdentity } from './applicationIdentity.js'
+import type { EphemeralKeyAlgorithms } from './ephemeralKeyAgreement.js'
+import type { ChannelRole, KeyAgreement } from './keyAgreement.js'
 
 /**
  * Symmetric algorithms of a SecurityPolicy with the lengths of their keys, in bytes. Used with
@@ -23,6 +25,12 @@ export type SymmetricAlgorithms = {
   sign(signingKey: Uint8Array, data: Uint8Array): Promise<Uint8Array>
 }
 
+/** Additions of the SecurityPolicies with SecureChannelEnhancements = TRUE. */
+export type SecureChannelEnhancements = EphemeralKeyAlgorithms & {
+  /** Hash of the CertificateThumbprintAlgorithm, used in signatures (OPC 10000-4 §6.1.8). */
+  readonly certificateThumbprintHash: 'SHA-256' | 'SHA-384'
+}
+
 /** Algorithms and parameters used together to secure a SecureChannel (OPC 10000-6 §6.1, Table 49). */
 export type SecurityPolicy = {
   /** URI assigned to the SecurityPolicy. */
@@ -31,17 +39,26 @@ export type SecurityPolicy = {
   /** Relative strength, used for `EndpointDescription.securityLevel`; 0 means not recommended. */
   readonly securityLevel: number
 
-  /** URI of the AsymmetricSignatureAlgorithm; empty if the policy does not sign. */
+  /** Kind of key the certificates must have; undefined if the policy needs no certificates. */
+  readonly certificateKeyType?: CertificateKeyType
+
+  /** URI of the AsymmetricSignatureAlgorithm; empty if the policy defines none. */
   readonly asymmetricSignatureUri: string
 
-  /** URI of the AsymmetricEncryptionAlgorithm; empty if the policy does not encrypt. */
+  /** URI of the AsymmetricEncryptionAlgorithm; empty if the policy does not encrypt with it. */
   readonly asymmetricEncryptionUri: string
 
-  /** Symmetric algorithms; undefined if the policy does not encrypt. */
+  /**
+   * Symmetric algorithms of a policy that encrypts secrets for the owner of a certificate;
+   * undefined for None and policies with {@link enhancements}, which use ephemeral keys instead.
+   */
   readonly symmetricAlgorithms?: SymmetricAlgorithms
 
-  /** Creates a random nonce with the SecureChannelNonceLength of the policy. */
-  createNonce(): Uint8Array
+  /** Undefined for policies with SecureChannelEnhancements = FALSE. */
+  readonly enhancements?: SecureChannelEnhancements
+
+  /** Whether SequenceNumbers follow the rules of LegacySequenceNumbers (OPC 10000-6 §6.7.2.4). */
+  readonly hasLegacySequenceNumbers: boolean
 
   /** Whether `nonce` has the SecureChannelNonceLength of the policy. */
   isNonceValid(nonce: Uint8Array | null | undefined): boolean
@@ -54,18 +71,23 @@ export type SecurityPolicy = {
    */
   checkCertificate(certificate: Uint8Array): void
 
-  /** Creates the security of OpenSecureChannel messages. They are always signed and encrypted. */
+  /** Whether the certificate of `identity` has the required kind of key, in all forms it is used. */
+  isIdentityUsable(identity: ApplicationIdentity): boolean
+
+  /**
+   * Creates the security of the OpenSecureChannel messages of one channel. They are always signed,
+   * and also encrypted if the policy has an AsymmetricEncryptionAlgorithm.
+   */
   createAsymmetricSecurity(
     local: ApplicationIdentity,
     remoteCertificate: Uint8Array,
-  ): Promise<ChunkSecurity>
+  ): Promise<ChunkProtection>
 
-  /** Derives the keys of a SecurityToken from the exchanged nonces (OPC 10000-6 §6.7.6). */
-  createSymmetricSecurity(
-    mode: MessageSecurityModeEnum,
-    localNonce: Uint8Array,
-    remoteNonce: Uint8Array,
-  ): Promise<ChunkSecurity>
+  /** Creates what negotiates the keys of the SecurityTokens of one channel. */
+  createKeyAgreement(role: ChannelRole): KeyAgreement
+
+  /** Length of the signatures of {@link sign}, in bytes. */
+  getSignatureLength(local: ApplicationIdentity): number
 
   /** Signs data with the AsymmetricSignatureAlgorithm. */
   sign(local: ApplicationIdentity, data: Uint8Array): Promise<Uint8Array>
@@ -73,6 +95,10 @@ export type SecurityPolicy = {
   /** Verifies a signature created by {@link sign} of the owner of `certificate`. */
   verify(certificate: Uint8Array, data: Uint8Array, signature: Uint8Array): Promise<boolean>
 
-  /** Encrypts data with the AsymmetricEncryptionAlgorithm for the owner of `certificate`. */
+  /**
+   * Encrypts data with the AsymmetricEncryptionAlgorithm for the owner of `certificate`.
+   *
+   * @throws If the policy has certificates, but no such algorithm.
+   */
   encrypt(certificate: Uint8Array, plainText: Uint8Array): Promise<Uint8Array>
 }

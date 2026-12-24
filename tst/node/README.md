@@ -28,7 +28,7 @@ npm run tsc             # type-check the tests
   [`ref/README.md`](../../ref/README.md#what-the-specs-cover) for the full table.
 - `tests/certificateStore.test.ts` — certificate management through the platform's
   default certificate store; needs no server.
-- `tests/basic256Sha256.ts` — assertions for secured channels, used by all RefServer test files.
+- `tests/securedChannels.ts` — assertions for secured channels, used by all RefServer test files.
 - `tests/clientTrust.ts`, `tests/encryptedSecrets.ts` — assertions for servers that only accept trusted
   clients, and for encrypted user tokens.
 - `tests/connectionLoss.ts`, `tests/connectionProxy.ts` — assertions for a client that loses its connection,

@@ -20,4 +20,4 @@ It supersedes the Minimum UA Client Facet, making support for ECC security polic
 
 | Status | Document | Conformance Unit |
 |--------|----------|-----------------|
-| ❌ | [security-ecc-policy.md](./security-ecc-policy.md) | Security ECC Policy |
+| ✅ | [security-ecc-policy.md](./security-ecc-policy.md) | Security ECC Policy |

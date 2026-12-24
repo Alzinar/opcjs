@@ -1,15 +1,22 @@
 import {
   ApplicationDescription,
   ApplicationTypeEnum,
+  CERTIFICATE_KEY_TYPES,
   EndpointDescription,
-  findSecurityPolicy,
+  getLogger,
   loadApplicationIdentity,
   LocalizedText,
   MessageSecurityModeEnum,
-  SECURITY_POLICY_BASIC256SHA256_URI,
+  SECURITY_POLICIES,
   SECURITY_POLICY_NONE_URI,
   UserTokenPolicy,
   UserTokenTypeEnum,
+} from 'opcjs-base'
+import type {
+  ApplicationIdentity,
+  CertificateKeyType,
+  ICertificateStore,
+  SecurityPolicy,
 } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
@@ -32,6 +39,58 @@ export function makeApplicationDescription(
   return desc
 }
 
+/** A SecurityPolicy and the certificate this server uses with it. */
+type SecuredPolicy = { policy: SecurityPolicy; identity: ApplicationIdentity }
+
+/** Modes of endpoints with security. */
+const SECURED_MODES = [MessageSecurityModeEnum.Sign, MessageSecurityModeEnum.SignAndEncrypt]
+
+/**
+ * Added to the level of SignAndEncrypt endpoints. More than the level of any policy, so that
+ * encryption always ranks above signatures only.
+ */
+const ENCRYPTION_SECURITY_LEVEL = 100
+
+/** Loads a certificate. One that cannot be read must not make the other endpoints unavailable. */
+async function tryLoadIdentity(
+  store: ICertificateStore,
+  keyType: CertificateKeyType,
+): Promise<ApplicationIdentity | undefined> {
+  try {
+    return await loadApplicationIdentity(store, keyType)
+  } catch (error) {
+    getLogger('services.EndpointDescriptions').error(
+      `The own certificate of the type '${keyType}' cannot be used:`,
+      error,
+    )
+    return undefined
+  }
+}
+
+/**
+ * Finds the SecurityPolicies that the certificates in the store allow. Every kind of key needs its
+ * own certificate (OPC UA Part 6 §6.8.1).
+ */
+async function findSecuredPolicies(store: ICertificateStore): Promise<SecuredPolicy[]> {
+  const identities = await Promise.all(
+    CERTIFICATE_KEY_TYPES.map((keyType) => tryLoadIdentity(store, keyType)),
+  )
+  return SECURITY_POLICIES.flatMap((policy) => {
+    const identity = identities.find((candidate) => candidate && policy.isIdentityUsable(candidate))
+    return policy.certificateKeyType && identity ? [{ policy, identity }] : []
+  })
+}
+
+function makeAnonymousPolicy(): UserTokenPolicy {
+  const anonymousPolicy = new UserTokenPolicy()
+  anonymousPolicy.policyId = ANONYMOUS_POLICY_ID
+  anonymousPolicy.tokenType = UserTokenTypeEnum.Anonymous
+  anonymousPolicy.issuedTokenType = null
+  anonymousPolicy.issuerEndpointUrl = null
+  anonymousPolicy.securityPolicyUri = null
+  return anonymousPolicy
+}
+
 /**
  * Describes every endpoint of this server (OPC UA Part 4 §7.14). GetEndpoints and CreateSession
  * have to return the same list, as clients compare them to detect manipulated discovery responses.
@@ -40,46 +99,34 @@ export async function makeEndpointDescriptions(
   config: ConfigurationServer,
   endpointUrl: string,
 ): Promise<EndpointDescription[]> {
-  const identity = config.certificateStore
-    ? await loadApplicationIdentity(config.certificateStore)
-    : undefined
-
   const makeEndpoint = (
     securityPolicyUri: string,
     securityMode: MessageSecurityModeEnum,
+    securityLevel: number,
+    serverCertificate: Uint8Array | null,
   ): EndpointDescription => {
-    const isSecured = securityMode !== MessageSecurityModeEnum.None
-    const anonymousPolicy = new UserTokenPolicy()
-    anonymousPolicy.policyId = ANONYMOUS_POLICY_ID
-    anonymousPolicy.tokenType = UserTokenTypeEnum.Anonymous
-    anonymousPolicy.issuedTokenType = null
-    anonymousPolicy.issuerEndpointUrl = null
-    anonymousPolicy.securityPolicyUri = null
-
     const endpoint = new EndpointDescription()
     endpoint.endpointUrl = endpointUrl
     endpoint.server = makeApplicationDescription(config, endpointUrl)
-    endpoint.serverCertificate = isSecured ? (identity?.certificate ?? null) : null
+    endpoint.serverCertificate = serverCertificate
     endpoint.securityMode = securityMode
     endpoint.securityPolicyUri = securityPolicyUri
-    endpoint.userIdentityTokens = [anonymousPolicy]
+    endpoint.userIdentityTokens = [makeAnonymousPolicy()]
     endpoint.transportProfileUri = TRANSPORT_PROFILE_WS
-    // Encryption ranks above the policy strength, so SignAndEncrypt always beats Sign.
-    const policyLevel = findSecurityPolicy(securityPolicyUri)?.securityLevel ?? 0
-    endpoint.securityLevel =
-      securityMode === MessageSecurityModeEnum.SignAndEncrypt ? policyLevel + 100 : policyLevel
+    endpoint.securityLevel = securityLevel
     return endpoint
   }
 
-  const endpoints: EndpointDescription[] = []
-  if (config.allowSecurityPolicyNone) {
-    endpoints.push(makeEndpoint(SECURITY_POLICY_NONE_URI, MessageSecurityModeEnum.None))
-  }
-  if (identity) {
-    endpoints.push(
-      makeEndpoint(SECURITY_POLICY_BASIC256SHA256_URI, MessageSecurityModeEnum.Sign),
-      makeEndpoint(SECURITY_POLICY_BASIC256SHA256_URI, MessageSecurityModeEnum.SignAndEncrypt),
-    )
-  }
-  return endpoints
+  const unsecured = config.allowSecurityPolicyNone
+    ? [makeEndpoint(SECURITY_POLICY_NONE_URI, MessageSecurityModeEnum.None, 0, null)]
+    : []
+  const policies = config.certificateStore ? await findSecuredPolicies(config.certificateStore) : []
+  const secured = policies.flatMap(({ policy, identity }) =>
+    SECURED_MODES.map((mode) => {
+      const isEncrypted = mode === MessageSecurityModeEnum.SignAndEncrypt
+      const level = policy.securityLevel + (isEncrypted ? ENCRYPTION_SECURITY_LEVEL : 0)
+      return makeEndpoint(policy.uri, mode, level, identity.certificate)
+    }),
+  )
+  return [...unsecured, ...secured]
 }

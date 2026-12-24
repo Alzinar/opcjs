@@ -11,12 +11,20 @@ export const securityPolicyNone: SecurityPolicy = {
   securityLevel: 0,
   asymmetricSignatureUri: '',
   asymmetricEncryptionUri: '',
-  createNonce: () => new Uint8Array(0),
+  hasLegacySequenceNumbers: true,
   // Nonces are ignored with SecurityMode None (OPC 10000-6 §6.7.4).
   isNonceValid: () => true,
   checkCertificate: () => undefined,
+  isIdentityUsable: () => true,
   createAsymmetricSecurity: () => Promise.resolve(ChunkSecurity.none),
-  createSymmetricSecurity: () => Promise.resolve(ChunkSecurity.none),
+  createKeyAgreement: () => ({
+    startExchange: () =>
+      Promise.resolve({
+        nonce: new Uint8Array(0),
+        deriveSecurity: () => Promise.resolve(ChunkSecurity.none),
+      }),
+  }),
+  getSignatureLength: () => 0,
   sign: () => Promise.resolve(new Uint8Array(0)),
   verify: () => Promise.resolve(true),
   encrypt: (_certificate, plainText) => Promise.resolve(plainText),

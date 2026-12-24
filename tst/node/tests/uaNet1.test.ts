@@ -10,12 +10,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from 'opcjs-client';
 import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
-import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
 import { isBusyCommand } from './busyCommands.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
@@ -47,6 +47,9 @@ async function createClient(): Promise<Client> {
 const refUserName = referenceCredentials.userName;
 const refPassword = referenceCredentials.password;
 
+// UA-.NETStandard 1.5 does not support the SecurityPolicies with AES-GCM; uaNet2.test.ts and opcjs.test.ts cover them.
+const channels = securedChannels(rsaPolicies);
+
 // Runs first: DropConnections also severs connections lingering from earlier tests of this file,
 // which would surface as unhandled rejections inside their (already finished) clients.
 describe('drop connections', () => {
@@ -55,29 +58,29 @@ describe('drop connections', () => {
   });
 });
 
-describe.each(securedModes)('Basic256Sha256 with %s', (_name, mode) => {
+describe.each(channels)('%s', (_name, settings) => {
   it('reads a value', async () => {
-    await verifySecuredRead(endpointUrl, mode);
+    await verifySecuredRead(endpointUrl, settings);
   });
 
   it('writes and reads a value that spans several chunks', async () => {
-    await verifySecuredChunks(endpointUrl, mode);
+    await verifySecuredChunks(endpointUrl, settings);
   }, 20_000);
 
   it('keeps working when the security token is renewed', async () => {
-    await verifyTokenRenewal(endpointUrl, mode);
+    await verifyTokenRenewal(endpointUrl, settings);
   }, 40_000);
 
   it('reconnects after the connection was dropped', async () => {
-    await verifySecuredReconnect(endpointUrl, mode, control);
+    await verifySecuredReconnect(endpointUrl, settings, control);
   }, 20_000);
 
   it.skipIf(!refUserName || !refPassword)('accepts a user name and password', async () => {
-    await verifySecuredUserName(endpointUrl, mode, refUserName ?? '', refPassword ?? '');
+    await verifySecuredUserName(endpointUrl, settings, refUserName ?? '', refPassword ?? '');
   });
 });
 
-describe('Basic256Sha256', () => {
+describe('secured channel', () => {
   it('is selected when the client does not allow SecurityPolicy None', async () => {
     await verifyAutomaticEndpointSelection(endpointUrl);
   });
@@ -271,10 +274,10 @@ describe('busy or silent server', () => {
   });
 
   // Through the relay, as Chromium shows this server a TLS client certificate that it would not trust.
-  it.each(securedModes)('is reached with %s only by clients that the server trusts', async (_name, mode) => {
+  it.each(channels)('is reached with %s only by clients that the server trusts', async (_name, settings) => {
     await control('RequireTrustedClients on');
     try {
-      await verifyUntrustedClientRejected(busyEndpointUrl, mode, control, { isErrorOptional: true });
+      await verifyUntrustedClientRejected(busyEndpointUrl, settings, control, { isErrorOptional: true });
     } finally {
       // The other tests use clients that the server does not know.
       await control('RequireTrustedClients off');

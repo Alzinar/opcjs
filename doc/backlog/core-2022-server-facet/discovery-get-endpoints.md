@@ -35,4 +35,4 @@ The server must support the `GetEndpoints` Service to return all available endpo
 - `pkg/server/src/services/discoveryService.ts` — `getEndpoints()` handles the service.
 - `pkg/server/src/services/endpointDescriptions.ts` — builds one `EndpointDescription` per SecurityPolicy and mode (WS transport profile, anonymous `UserTokenPolicy`).
 
-SecurityPolicy None is always returned unless it is disabled; Basic256Sha256 is added when the server has a certificate. The endpoints are not filtered by `profileUris`.
+SecurityPolicy None is always returned unless it is disabled; the policies that its certificates allow are added, see [SecurityPolicy Support](./security-policy-support.md). The endpoints are not filtered by `profileUris`.

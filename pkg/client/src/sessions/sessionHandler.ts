@@ -2,6 +2,7 @@ import { ConfigurationClient } from "../configuration/configurationClient";
 import { EndpointDescription, ICertificateStore, ISecureChannel, NodeId, UserTokenTypeEnum, getLogger } from "opcjs-base";
 import { type CreatedSession, SessionService } from "../services/sessionService";
 import { UserIdentity } from "../userIdentity";
+import type { ActivationData } from "./activationData.js";
 import { Session } from "./session";
 import { CertificateRequiredError } from "./certificateRequiredError.js";
 import { isSessionInvalid, isTemporary } from "../failures.js";
@@ -25,8 +26,7 @@ export class SessionHandler {
         let certificateToSend = this.secureChannel.getSecurity().certificates?.local.certificate
             ?? this.configuration.securityConfiguration?.applicationInstanceCertificate ?? null
         if (!certificateToSend) {
-            const own = await this.certificateStore.getOwn()
-            if (own) certificateToSend = own.certificate
+            certificateToSend = await this.readStoredCertificate()
         }
 
         let sessionResult: Awaited<ReturnType<SessionService['createSession']>>
@@ -52,7 +52,7 @@ export class SessionHandler {
 
         const previousServices = this.sessionServices
         this.sessionServices = previousServices.recreate(sessionResult.authToken)
-        const session = new Session(sessionResult.sessionId, sessionResult.authToken, sessionResult.endpoint, this.sessionServices, sessionResult.serverNonce);
+        const session = new Session(sessionResult.sessionId, sessionResult.authToken, sessionResult.endpoint, this.sessionServices, sessionResult.activationData);
         try {
             await this.verifyAndActivate(session, sessionResult, identity)
             return session;
@@ -60,6 +60,16 @@ export class SessionHandler {
             await this.closeUnusedSession()
             this.sessionServices = previousServices
             throw error
+        }
+    }
+
+    /** Without security the certificate is only informative, so a failure must not prevent the Session. */
+    private async readStoredCertificate(): Promise<Uint8Array | null> {
+        try {
+            return (await this.certificateStore.getOwn())?.certificate ?? null
+        } catch (error) {
+            this.logger.warn('The own certificate cannot be read, so it is not sent to the server:', error)
+            return null
         }
     }
 
@@ -114,7 +124,7 @@ export class SessionHandler {
         existingSessionId: number,
         existingEndpoint: EndpointDescription,
         identity: UserIdentity,
-        serverNonce: Uint8Array | null = null,
+        activationData: ActivationData = {},
     ): Promise<Session | null> {
         // Build a SessionService bound to the existing auth token so the RequestHeader
         // carries it and the server can correlate the ActivateSession to the right session.
@@ -122,7 +132,7 @@ export class SessionHandler {
         const previousServices = this.sessionServices
         this.sessionServices = previousServices.recreate(existingAuthToken)
         try {
-            const session = new Session(existingSessionId, existingAuthToken, existingEndpoint, this.sessionServices, serverNonce)
+            const session = new Session(existingSessionId, existingAuthToken, existingEndpoint, this.sessionServices, activationData)
             await session.activateSession(identity)
             return session
         } catch (err) {

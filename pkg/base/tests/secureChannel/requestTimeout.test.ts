@@ -101,7 +101,7 @@ describe('issueServiceRequest()', () => {
   it.each<[string, () => Promise<unknown> | void]>([
     ['a response', () => respond(sent[0], new ReadResponse())],
     ['a fault', () => respond(sent[0], new ServiceFault())],
-    ['close()', () => facade.close()],
+    ['close()', () => void facade.close()],
   ])('leaves no timer behind after %s', async (_name, end) => {
     const request = facade.issueServiceRequest(createRequest(500)).catch(() => undefined)
     await vi.advanceTimersByTimeAsync(0)

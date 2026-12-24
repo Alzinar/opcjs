@@ -33,8 +33,9 @@ export function createSecurityNegotiator(config: ConfigurationServer): SecurityN
 
     const policy = findSecurityPolicy(header.securityPolicyUri)
     const store = config.certificateStore
-    const local = store ? await loadApplicationIdentity(store) : undefined
-    if (!policy || !store || !local) {
+    const local =
+      policy && store ? await loadApplicationIdentity(store, policy.certificateKeyType) : undefined
+    if (!policy || !store || !local || !policy.isIdentityUsable(local)) {
       throw new SecureChannelError(
         'The SecurityPolicy is not supported.',
         StatusCode.BadSecurityPolicyRejected,

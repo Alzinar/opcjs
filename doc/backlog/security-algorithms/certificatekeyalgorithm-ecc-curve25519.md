@@ -1,7 +1,7 @@
 # CertificateKeyAlgorithm_ECC-curve25519
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -22,4 +22,4 @@ The ECDHE shared secret is calculated according to http://tools.ietf.org/html/rf
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+The certificate stores generate Ed25519 keys on request (`pkg/base/src/certificates/certificateCrypto.ts`), next to certificates with other kinds of keys. SecurityPolicy ECC_curve25519_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) accepts only certificates with such a key.

@@ -1,7 +1,7 @@
 # EphemeralKeyAlgorithm_ECC-curve25519
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -22,4 +22,4 @@ The ECDHE shared secret is calculated according to http://tools.ietf.org/html/rf
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Implemented on WebCrypto in `pkg/base/src/cryption/ecdh.ts`. SecurityPolicy ECC_curve25519_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) uses it for the keys of a SecureChannel and to encrypt user token secrets, in client and server.

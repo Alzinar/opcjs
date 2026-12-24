@@ -7,6 +7,7 @@ import {
   BinaryWriter,
   ChannelSecurity,
   createDefaultCertificateStore,
+  createSessionNonce,
   findSecurityPolicy,
   loadApplicationIdentity,
   MessageSecurityModeEnum,
@@ -17,20 +18,27 @@ import {
   OpenSecureChannelResponse,
   ScMsgHeader,
   SECURITY_POLICY_BASIC256SHA256_URI,
+  SECURITY_POLICY_RSA_DH_AESGCM_URI,
+  SecureChannelChunkReader,
+  SecureChannelChunkWriter,
   SecureChannelContext,
+  SecureChannelFacade,
+  SecureChannelMessageDecoder,
+  SecureChannelMessageEncoder,
+  SecureChannelTypeDecoder,
+  SecureChannelTypeEncoder,
   SecurityTokenRequestTypeEnum,
   ServiceFault,
   StatusCode,
+  TcpConnectionHandler,
+  TcpMessageDecoupler,
+  TcpMessageInjector,
 } from 'opcjs-base'
-import type {
-  IOpcType,
-  ScMsgBase,
-  SecureChannelTypeDecoder,
-  SecureChannelTypeEncoder,
-} from 'opcjs-base'
+import type { IOpcType, ScMsgBase } from 'opcjs-base'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 
+import { ConfigurationServer } from '../src/configuration/configurationServer.js'
 import { OpcUaServer } from '../src/opcUaServer.js'
 import { SecureChannelServer } from '../src/secureChannel/secureChannelServer.js'
 
@@ -85,7 +93,7 @@ function createChannel(security: ChannelSecurity) {
   const open = async (
     requestType: SecurityTokenRequestTypeEnum,
     securityMode: MessageSecurityModeEnum,
-    clientNonce: Uint8Array | null = policy.createNonce(),
+    clientNonce: Uint8Array | null = createSessionNonce(),
   ): Promise<StatusCode> => {
     const request = new OpenSecureChannelRequest()
     request.requestType = requestType
@@ -133,12 +141,28 @@ describe('OpenSecureChannel', () => {
 
   it('rejects missing, short and repeated nonces', async () => {
     const { open } = createChannel(secured)
-    const nonce = policy.createNonce()
+    const nonce = createSessionNonce()
 
     expect(await open(Issue, Sign, null)).toBe(StatusCode.BadNonceInvalid)
     expect(await open(Issue, Sign, new Uint8Array(31))).toBe(StatusCode.BadNonceInvalid)
     expect(await open(Issue, Sign, nonce)).toBe(StatusCode.Good)
     expect(await open(Renew, Sign, nonce)).toBe(StatusCode.BadNonceInvalid)
+  })
+
+  it('rejects an ephemeral key that is not a valid public key', async () => {
+    const ephemeral = new ChannelSecurity(
+      findSecurityPolicy(SECURITY_POLICY_RSA_DH_AESGCM_URI)!,
+      SignAndEncrypt,
+      secured.certificates,
+    )
+    const { context, open } = createChannel(ephemeral)
+    const { publicKey } = await ephemeral.policy.enhancements!.keyExchange.generateKeyPair()
+
+    // Zero would lead to a shared secret that is known to everyone.
+    expect(await open(Issue, Sign, new Uint8Array(384))).toBe(StatusCode.BadNonceInvalid)
+    expect(await open(Issue, Sign, publicKey.slice(1))).toBe(StatusCode.BadNonceInvalid)
+    expect(context.channelId).toBe(0)
+    expect(await open(Issue, Sign, publicKey)).toBe(StatusCode.Good)
   })
 
   it('needs no nonce without security', async () => {
@@ -218,3 +242,49 @@ describe('rejected messages', () => {
     }
   }, 5000)
 })
+
+it('closes the connection after a CloseSecureChannel request, without a response (OPC 10000-6 §7.1.4)', async () => {
+  const server = new OpcUaServer({ productName: 'TestServer', company: 'test', port: 0 })
+  await server.start()
+  const socket = new WebSocket(server.endpointUrl.replace(/^opc\.wss?:/, 'ws:'), 'opcua+uacp')
+  try {
+    const { encoder, decoder } = ConfigurationServer.getSimple('TestServer', 'test')
+    const received: string[] = []
+    const context = new SecureChannelContext(server.endpointUrl)
+    const injector = new TcpMessageInjector()
+    const handshake = new TcpConnectionHandler(injector, context)
+    const decoupler = new TcpMessageDecoupler(handshake.onTcpMessage.bind(handshake))
+    const inbound = decoupler.writable.getWriter()
+    const typeDecoder = new SecureChannelTypeDecoder(decoder)
+    const typeEncoder = new SecureChannelTypeEncoder(encoder)
+    decoupler.readable
+      .pipeThrough(new SecureChannelMessageDecoder(context))
+      .pipeThrough(new SecureChannelChunkReader(context))
+      .pipeTo(typeDecoder.writable)
+      .catch(() => undefined)
+    typeEncoder.readable
+      .pipeThrough(new SecureChannelChunkWriter(context))
+      .pipeThrough(new SecureChannelMessageEncoder(context))
+      .pipeThrough(injector)
+      // Leaves it to the server to close the socket.
+      .pipeTo(new WritableStream({ write: (frame) => socket.send(frame) }))
+      .catch(() => undefined)
+    socket.on('message', (data: Buffer) => {
+      received.push(data.toString('latin1', 0, 4))
+      inbound.write(new Uint8Array(data)).catch(() => undefined)
+    })
+    const socketClosed = new Promise((resolve) => socket.on('close', resolve))
+    await new Promise((resolve) => socket.on('open', resolve))
+    await handshake.connect(server.endpointUrl)
+    const channel = new SecureChannelFacade(context, typeDecoder, typeEncoder)
+    await channel.openSecureChannel()
+
+    channel.close()
+
+    await socketClosed
+    expect(received).toEqual(['ACKF', 'OPNF'])
+  } finally {
+    socket.terminate()
+    await server.stop()
+  }
+}, 5000)

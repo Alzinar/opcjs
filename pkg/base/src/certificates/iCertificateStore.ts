@@ -1,3 +1,5 @@
+import type { CertificateKeyType } from './certificateKeyType.js'
+
 /**
  * Subject fields used to generate a self-signed OPC UA application instance
  * certificate (OPC 10000-6 §6.2).
@@ -15,18 +17,37 @@ export type CertificateSubject = {
   validityDays?: number
 }
 
-/** Own application instance certificate with its private key. */
+/**
+ * Own application instance certificate with its private key.
+ *
+ * WebCrypto binds a key to one algorithm, so the same RSA key is held several times. Only
+ * `privateKey` is mandatory, so that stores written for fewer SecurityPolicies keep working: a
+ * policy is not used if a key it needs is missing. An application that has the encoded private key
+ * can create all of them with `importOwnCertificate()`.
+ */
 export type OwnCertificate = {
   /** DER-encoded certificate. */
   certificate: Uint8Array
-  /** Private key for RSASSA-PKCS1-v1_5 signatures with SHA-256. */
+  /**
+   * Private key for signatures: RSASSA-PKCS1-v1_5 with SHA-256, ECDSA or Ed25519, depending on the
+   * key of the certificate.
+   */
   privateKey: CryptoKey
   /**
-   * The same private key for RSA-OAEP decryption with SHA-1, needed for every SecurityPolicy
-   * except None. It is separate because WebCrypto binds a key to one algorithm, and optional so
-   * that stores written for SecurityPolicy None keep working.
+   * RSA only: the private key for RSA-OAEP decryption with SHA-1, needed for the SecurityPolicies
+   * Basic256Sha256 and Aes128_Sha256_RsaOaep.
    */
   decryptionKey?: CryptoKey
+  /**
+   * RSA only: the private key for RSA-OAEP decryption with SHA-256, needed for the SecurityPolicy
+   * Aes256_Sha256_RsaPss.
+   */
+  oaepSha256DecryptionKey?: CryptoKey
+  /**
+   * RSA only: the private key for RSA-PSS signatures with SHA-256, needed for the SecurityPolicy
+   * Aes256_Sha256_RsaPss.
+   */
+  pssSigningKey?: CryptoKey
 }
 
 /** Outcome of {@link ICertificateStore.validate}. */
@@ -62,13 +83,23 @@ export interface ICertificateStore {
   /** Returns all DER-encoded certificates currently in the rejected list. */
   listRejected(): Promise<Uint8Array[]>
 
-  /** Returns this application's own certificate and private key, or `null` if none has been generated yet. */
-  getOwn(): Promise<OwnCertificate | null>
+  /**
+   * Returns this application's own certificate and private key, or `null` if none has been
+   * generated yet.
+   *
+   * @param keyType - Kind of the key, as there is one certificate for each. Default: `'rsa'`.
+   */
+  getOwn(keyType?: CertificateKeyType): Promise<OwnCertificate | null>
 
-  /** Generates a self-signed application instance certificate + key pair and stores it as "own". */
-  generateOwn(subject: CertificateSubject): Promise<void>
+  /**
+   * Generates a self-signed application instance certificate + key pair and stores it as "own". It
+   * replaces an existing one with the same kind of key.
+   *
+   * @param keyType - Kind of the key. Default: `'rsa'`.
+   */
+  generateOwn(subject: CertificateSubject, keyType?: CertificateKeyType): Promise<void>
 
-  /** Regenerates the own certificate (same subject as the previous one) before it expires. */
+  /** Regenerates all own certificates (same subjects as the previous ones) before they expire. */
   renewOwn(validityDays?: number): Promise<void>
 
   /**

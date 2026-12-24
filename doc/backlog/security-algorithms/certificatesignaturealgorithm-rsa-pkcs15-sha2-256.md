@@ -23,4 +23,4 @@ The URI is http://www.w3.org/2001/04/xmldsig-more#rsa-sha256.
 
 ## Implementation
 
-Application instance certificates are created with RSASSA-PKCS1-v1_5 and SHA-256 (`pkg/base/src/certificates/certificateCrypto.ts`). SecurityPolicy Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) accepts only certificates of the peer that are signed with this algorithm and SHA-256, SHA-384 or SHA-512.
+Application instance certificates are created with RSASSA-PKCS1-v1_5 and SHA-256 (`pkg/base/src/certificates/certificateCrypto.ts`). All SecurityPolicies with RSA keys accept only certificates of the peer that are signed with this algorithm and SHA-256, SHA-384 or SHA-512 (`pkg/base/src/security/certificateRequirements.ts`).

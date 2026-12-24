@@ -22,4 +22,4 @@ No known exploits exist when using SHA1 with RSAES-OAEP, however, SHA1 was broke
 
 ## Implementation
 
-The algorithm is implemented on WebCrypto in `pkg/base/src/cryption/rsaOaepSha1.ts`: key import from certificate and PKCS#8, block sizes, and encryption and decryption of data spanning several blocks. SecurityPolicy Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) uses it, in client and server.
+The algorithm is implemented on WebCrypto in `pkg/base/src/cryption/rsaOaep.ts`: key import from certificate and PKCS#8, block sizes, and encryption and decryption of data spanning several blocks. The SecurityPolicies Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) and Aes128_Sha256_RsaOaep (`pkg/base/src/security/securityPolicyAes128Sha256RsaOaep.ts`) use it, in client and server.

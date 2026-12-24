@@ -8,8 +8,7 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 - [`uaNet2/RefServer`](uaNet2/README.md) — the same server, built with version 2.0 of these packages.
   In addition, it can be told to only accept trusted clients, and decrypts long passwords and issued tokens.
 - [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space (minus the `Methods`
-  object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). Like uaNet1's, it offers SecurityPolicy None
-  and Basic256Sha256 (`Sign` and `SignAndEncrypt`). A second endpoint only accepts trusted clients.
+  object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). A second endpoint only accepts trusted clients.
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
   `opcjs-client`, running in Node.js, to try out by hand against RefServer.
 - [`tst/node`](../tst/node) — the test package: runs the specs against all RefServers in Node.js.
@@ -18,6 +17,19 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 - [`uaNet1/RefClient`](uaNet1/README.md#refclient) and [`uaNet2/RefClient`](uaNet2/README.md#refclient) —
   UA-.NETStandard (xUnit) clients of version 1.5 and 2.0 against `opcjs/RefServer`: discovery, secured channels and token renewal,
   sessions and their limits, reading, writing, browsing, subscriptions, reconnecting and shutdown detection.
+
+## Security policies
+
+Every RefServer offers SecurityPolicy None, and the following policies with `Sign` and `SignAndEncrypt`:
+
+| SecurityPolicy | uaNet1 | uaNet2 | opcjs |
+|----------------|:------:|:------:|:-----:|
+| Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss | ✅ | ✅ | ✅ |
+| RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm | — | ✅ | ✅ |
+| ECC_curve25519_AesGcm | — | — | ✅ |
+
+Version 1.5 of UA-.NETStandard does not know the policies of the second row, and version 2.0 declares
+ECC_curve25519_AesGcm, but does not support it on any platform. That policy is therefore only tested with opcjs on both ends.
 
 ## Common address space
 
@@ -108,9 +120,9 @@ no manual server setup is required.
 | Suite | Helper(s) | Covers |
 |---|---|---|
 | drop connections | `verifyDropConnections` | `DropConnections` control command severs open connections |
-| Basic256Sha256 (with `Sign` and `SignAndEncrypt`) | `verifySecuredRead`, `verifySecuredChunks`, `verifyTokenRenewal`, `verifySecuredReconnect`, `verifySecuredUserName` (needs credentials; not opcjs), `verifyAutomaticEndpointSelection`, `verifyUntrustedServerRejected` in `basic256Sha256.ts` | Secured channels: single and multi-chunk messages, new SecurityToken with an active subscription, reconnect, encrypted password, endpoint selection, untrusted server certificate |
-| client certificate (with `Sign` and `SignAndEncrypt`) | `verifyUntrustedClientRejected` in `clientTrust.ts` | Untrusted client rejected with `BadSecurityChecksFailed`, accepted once trusted. `uaNet1/RefServer` loses most of its Error messages, so there the client only has to be refused |
-| encrypted user token (with `None`, `Sign` and `SignAndEncrypt`) | `verifyLongPassword`, `verifyIssuedToken` in `encryptedSecrets.ts` | Password of more than 64 bytes and issued token as `RsaEncryptedSecret`, wrong ones rejected, reconnect (uaNet2 only: `opcjs-server` has no user authentication, and version 1.5 of UA-.NETStandard cannot decrypt the format) |
+| each [security policy](#security-policies) of the server (with `Sign` and `SignAndEncrypt`), secured channel | `verifySecuredRead`, `verifySecuredChunks`, `verifyTokenRenewal`, `verifySecuredReconnect`, `verifySecuredUserName` (needs credentials; not opcjs), `verifyAutomaticEndpointSelection`, `verifyUntrustedServerRejected` in `securedChannels.ts` | Secured channels: single and multi-chunk messages, new SecurityToken with an active subscription, reconnect, encrypted password, endpoint selection, untrusted server certificate |
+| client certificate (for each security policy, with `Sign` and `SignAndEncrypt`) | `verifyUntrustedClientRejected` in `clientTrust.ts` | Untrusted client rejected with `BadSecurityChecksFailed`, accepted once trusted. `uaNet1/RefServer` loses most of its Error messages, so there the client only has to be refused |
+| encrypted user token (with SecurityPolicy None, and for each security policy with `Sign` and `SignAndEncrypt`) | `verifyLongPassword`, `verifyIssuedToken` in `encryptedSecrets.ts` | Password of more than 64 bytes and issued token as `RsaEncryptedSecret` or, for the policies with `AesGcm`, `EccEncryptedSecret`, wrong ones rejected, reconnect (uaNet2 only: `opcjs-server` has no user authentication, and version 1.5 of UA-.NETStandard cannot decrypt the format) |
 | getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
 | impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`; not opcjs) |
 | session | `verifySessionLifecycle`, `verifyIndependentSessions`, `verifySecretAuthenticationTokens` | Create/activate/close a session, concurrent sessions, random authentication tokens |

@@ -1,7 +1,7 @@
 # SymmetricSignatureAlgorithm_AES128-GCM
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -21,4 +21,4 @@ The key size is 128 bits. The tag size is 16 bytes.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Messages with SecurityMode Sign get an authentication tag without being encrypted (`pkg/base/src/cryption/authenticatedChunkSecurity.ts`). The SecurityPolicies RSA_DH_AesGcm, ECC_nistP256_AesGcm and ECC_curve25519_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) use it, in client and server.

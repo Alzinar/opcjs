@@ -19,4 +19,4 @@ http://tools.ietf.org/html/rfc8032.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

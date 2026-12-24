@@ -25,4 +25,4 @@ The key is generated using the algorithm specified in 2.6 of RFC8439.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

@@ -20,4 +20,4 @@ SHA1 was broken in 2017 so this algorithm should not be used.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

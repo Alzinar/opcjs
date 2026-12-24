@@ -11,7 +11,7 @@
  * pkg/server/src/transport/webSocketListener.ts): its endpoint is
  * unencrypted `ws://`, not the `wss://` served by the other two RefServers.
  *
- * Offers the SecurityPolicies None and Basic256Sha256 (Sign and SignAndEncrypt).
+ * Offers every SecurityPolicy of opcjs, so it has a certificate for each kind of key.
  *
  * A second, "strict" server listens on port 62550. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
@@ -26,7 +26,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from 'nod
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager } from 'opcjs-server';
-import { createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, uaDouble, uaInt32 } from 'opcjs-base';
+import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, uaDouble, uaInt32 } from 'opcjs-base';
 import { buildAddressSpace } from './addressSpace.js';
 
 const port = 62547;
@@ -147,7 +147,7 @@ function startControlServer(refServer: RefServer, strictServer: StrictServer): H
   return httpServer;
 }
 
-/** Opens a certificate store under the shared, gitignored tmp/ folder; creates the server certificate on first use. */
+/** Opens a certificate store under the shared, gitignored tmp/ folder; creates the server certificates on first use. */
 async function openCertificateStore(
   directory: string,
   unknownCertificatePolicy: 'reject' | 'trust',
@@ -157,8 +157,10 @@ async function openCertificateStore(
     pkiBaseDir: path.join(repoRoot, 'tmp', 'ref', 'opcjs', 'RefServer', directory),
     unknownCertificatePolicy,
   });
-  if (!(await certificateStore.getOwn())) {
-    await certificateStore.generateOwn({ applicationUri, commonName: 'RefServer', dnsNames: ['localhost'] });
+  for (const keyType of CERTIFICATE_KEY_TYPES) {
+    if (!(await certificateStore.getOwn(keyType))) {
+      await certificateStore.generateOwn({ applicationUri, commonName: 'RefServer', dnsNames: ['localhost'] }, keyType);
+    }
   }
   return certificateStore;
 }

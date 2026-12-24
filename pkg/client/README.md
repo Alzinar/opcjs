@@ -353,28 +353,40 @@ config.securityConfiguration = {
 | `messageSecurityMode` | any | Required `MessageSecurityMode`. `Sign` and `SignAndEncrypt` also select a matching endpoint automatically |
 | `applicationInstanceCertificate` | — | DER-encoded site-specific ApplicationInstanceCertificate (Security Certificate Administration conformance unit). Sent proactively as `clientCertificate` on every `CreateSession`; also used as the OPC UA 1.0 fallback when a server rejects an uncertified session. |
 | `privateKey` | — | DER-encoded PKCS#8 private key matching `applicationInstanceCertificate`. Both are used for secured channels instead of the own certificate of the store |
+| `additionalCertificates` | — | Further `{ certificate, privateKey }` pairs, for security policies that require another kind of key, see [Secured channels](#secured-channels) |
 | `certificateStore` | lazily created default | An `ICertificateStore` managing this client's own certificate and trusted/rejected CA lists (Security Admin – Certificate Management conformance unit) |
 | `validateServerCertificate` | `store.validate(cert, uri)` | Overridable hook to validate the server certificate, before a secured channel is opened and from `CreateSessionResponse` |
 
-> **Security note:** `allowSecurityPolicyNone: true` (the default) allows cleartext communication. Set it to `false` whenever the server supports Basic256Sha256.
+> **Security note:** `allowSecurityPolicyNone: true` (the default) allows cleartext communication. Set it to `false` whenever the server offers a secured endpoint.
 
 ### Secured channels
 
-The client supports SecurityPolicy Basic256Sha256 with the modes `Sign` and `SignAndEncrypt`. Pass an endpoint to choose it explicitly:
+The client supports the following security policies with the modes `Sign` and `SignAndEncrypt`. Each requires a client certificate with a certain kind of key:
+
+| SecurityPolicy | Kind of key |
+|----------------|-------------|
+| Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm | `'rsa'` (2048 to 4096 bits) |
+| ECC_nistP256_AesGcm | `'nistP256'` |
+| ECC_nistP384_AesGcm | `'nistP384'` |
+| ECC_curve25519_AesGcm | `'curve25519'` |
+
+If the client selects the endpoint, it only considers those that it has a certificate for. Pass an endpoint to choose it explicitly:
 
 ```ts
 import { MessageSecurityModeEnum } from 'opcjs-base'
-import { SECURITY_POLICY_BASIC256SHA256_URI } from 'opcjs-client'
+import { SECURITY_POLICY_ECC_NISTP256_AESGCM_URI } from 'opcjs-client'
 
 const endpoint = (await client.getEndpoints()).find(e =>
-  e.securityPolicyUri === SECURITY_POLICY_BASIC256SHA256_URI &&
+  e.securityPolicyUri === SECURITY_POLICY_ECC_NISTP256_AESGCM_URI &&
   e.securityMode === MessageSecurityModeEnum.SignAndEncrypt)
 await client.connect(endpoint)
 ```
 
+The key exchange of RSA_DH_AesGcm is calculated with BigInt, because Web Crypto does not offer it. Its duration is not independent of the ephemeral private key, so prefer one of the ECC policies where an attacker could measure it.
+
 Both applications have to trust each other's certificate: add the server certificate with `certificateStore.addTrusted()`, otherwise `connect()` throws `ServerCertificateRejectedError` before a channel is opened, and make the client certificate known to the server. Passwords and issued tokens are encrypted as demanded by the server, also on channels without security. If they cannot be protected as demanded, `connect()` throws instead of sending them.
 
-Issued tokens and passwords of more than 64 bytes are sent as `RsaEncryptedSecret` (OPC UA Part 4, §7.40.2.4), which not every server can decrypt: UA-.NETStandard supports it since version 2.0. That stack deviates from the specification by expecting no `encryptionAlgorithm` for such passwords. If a server answers `BadIdentityTokenInvalid`, the client therefore repeats the login once without the algorithm. The password remains encrypted.
+With the policies whose name ends with `AesGcm`, passwords and issued tokens are sent as `EccEncryptedSecret` (OPC UA Part 4, §7.40.2.5). With the others, issued tokens and passwords of more than 64 bytes are sent as `RsaEncryptedSecret` (OPC UA Part 4, §7.40.2.4), which not every server can decrypt: UA-.NETStandard supports it since version 2.0. That stack deviates from the specification by expecting no `encryptionAlgorithm` for such passwords. If a server answers `BadIdentityTokenInvalid`, the client therefore repeats the login once without the algorithm. The password remains encrypted.
 
 ## Certificate Management
 
@@ -389,4 +401,4 @@ await store.generateOwn({ applicationUri: config.applicationUri, commonName: 'My
 await store.addTrusted(caCertDer)
 ```
 
-When `securityConfiguration.certificateStore` is not set, `Client` lazily creates and reuses a default store on first connect. If that default store has no own certificate yet, `connect()` automatically generates a self-signed `ApplicationInstanceCertificate` (subject taken from `ConfigurationClient.applicationUri` / `applicationName`) so every deployed instance has a valid default identity without any manual installation step (Security Default ApplicationInstance Certificate conformance unit). A caller-supplied `certificateStore` is assumed to already be provisioned and is left untouched. `securityConfiguration.validateServerCertificate` lets you override how the server's certificate (received in `CreateSessionResponse`) is validated — e.g. for pinning or extra OCSP checks — without reimplementing the store; it defaults to delegating to `ICertificateStore.validate()`. On rejection, `connect()` throws `ServerCertificateRejectedError`.
+When `securityConfiguration.certificateStore` is not set, `Client` lazily creates and reuses a default store on first connect. If that default store has no own certificate yet, `connect()` automatically generates a self-signed `ApplicationInstanceCertificate` (subject taken from `ConfigurationClient.applicationUri` / `applicationName`) so every deployed instance has a valid default identity without any manual installation step (Security Default ApplicationInstance Certificate conformance unit). It contains an RSA key. A certificate with another kind of key is generated when an endpoint that requires it is passed to `connect()`. A certificate in the store that cannot be read is logged and only prevents the use of the policies that need it; it is never replaced automatically. A caller-supplied `certificateStore` is assumed to already be provisioned and is left untouched. `securityConfiguration.validateServerCertificate` lets you override how the server's certificate (received in `CreateSessionResponse`) is validated — e.g. for pinning or extra OCSP checks — without reimplementing the store; it defaults to delegating to `ICertificateStore.validate()`. On rejection, `connect()` throws `ServerCertificateRejectedError`.

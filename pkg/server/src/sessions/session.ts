@@ -20,6 +20,8 @@ export type Session = {
    * Generated independently of `sessionId` — clients must keep it secret.
    */
   readonly authenticationToken: NodeId
+  /** Nonce of the client's CreateSession request; empty without security. */
+  readonly clientNonce: Uint8Array
   /** Random nonce last sent to the client in a CreateSession or ActivateSession response. */
   serverNonce: Uint8Array
   /** Policy, mode and certificates of the secure channel that created this session. */

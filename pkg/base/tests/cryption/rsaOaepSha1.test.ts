@@ -19,17 +19,19 @@ import {
   exportPrivateKeyPkcs8,
   generateSelfSignedCertificate,
 } from '../../src/certificates/certificateCrypto'
-import {
-  decryptRsaOaepSha1,
-  encryptRsaOaepSha1,
-  getRsaOaepSha1CipherTextBlockSize,
-  getRsaOaepSha1PlainTextBlockSize,
-  importRsaOaepSha1PrivateKey,
-  importRsaOaepSha1PublicKey,
-  RSA_OAEP_SHA1_URI,
-} from '../../src/cryption/rsaOaepSha1'
+import { rsaOaepSha1 } from '../../src/cryption/rsaOaep'
 import { SecurityChecksFailedError } from '../../src/cryption/securityChecksFailedError'
 import { StatusCode } from '../../src/types/statusCode'
+
+const {
+  uri: RSA_OAEP_SHA1_URI,
+  decrypt: decryptRsaOaepSha1,
+  encrypt: encryptRsaOaepSha1,
+  getCipherTextBlockSize: getRsaOaepSha1CipherTextBlockSize,
+  getPlainTextBlockSize: getRsaOaepSha1PlainTextBlockSize,
+  importPrivateKey: importRsaOaepSha1PrivateKey,
+  importPublicKey: importRsaOaepSha1PublicKey,
+} = rsaOaepSha1
 
 const CIPHER_BLOCK_SIZE = 256
 const PLAIN_BLOCK_SIZE = 214

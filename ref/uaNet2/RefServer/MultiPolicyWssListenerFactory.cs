@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Opc.Ua;
 using Opc.Ua.Bindings;
 
@@ -35,6 +36,7 @@ internal sealed class MultiPolicyWssListenerFactory : OpcWssTransportListenerFac
             clientCertificateValidator,
             ct);
 
+        ILogger logger = serverBase.MessageContext.Telemetry.CreateLogger<MultiPolicyWssListenerFactory>();
         // The listener keeps a reference to this list, so it accepts the added endpoints as well.
         foreach (EndpointDescription offered in endpoints
             .Where(endpoint => endpoint.TransportProfileUri == Profiles.UaWssTransport)
@@ -51,6 +53,13 @@ internal sealed class MultiPolicyWssListenerFactory : OpcWssTransportListenerFac
                 var endpoint = (EndpointDescription)offered.Clone();
                 endpoint.SecurityMode = policy.SecurityMode;
                 endpoint.SecurityPolicyUri = policy.SecurityPolicyUri;
+                endpoint.SecurityLevel = ServerSecurityPolicy.CalculateSecurityLevel(
+                    policy.SecurityMode,
+                    policy.SecurityPolicyUri,
+                    logger);
+                endpoint.UserIdentityTokens = serverBase.GetUserTokenPolicies(configuration, endpoint);
+                // Every kind of key has its own certificate.
+                ServerBase.SetServerCertificateInEndpointDescription(endpoint, serverCertificates);
                 endpoints.Add(endpoint);
             }
         }

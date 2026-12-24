@@ -22,4 +22,4 @@ The ECDHE shared secret is calculated according to http://tools.ietf.org/html/rf
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

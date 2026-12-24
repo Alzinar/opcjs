@@ -37,12 +37,12 @@ cd ref/uaNet1/RefServer
 dotnet run
 ```
 
-The server accepts anonymous sessions with security policy `None` or
-`Basic256Sha256` (Sign / SignAndEncrypt), on both endpoints.
+The server accepts anonymous sessions with security policy `None`,
+`Basic256Sha256`, `Aes128_Sha256_RsaOaep` or `Aes256_Sha256_RsaPss` (Sign / SignAndEncrypt), on both endpoints.
 
 For opt-in username/password impersonation tests, set both `OPCUA_REF_USERNAME` and
 `OPCUA_REF_PASSWORD` before starting the server or running the `tst/node` tests. The server then
-advertises a `UserName` token policy using `SecurityPolicy#None` and retains anonymous access.
+advertises `UserName` token policies and retains anonymous access.
 This is test-only configuration; do not expose these endpoints on an untrusted network.
 
 ## RefClient
@@ -63,6 +63,7 @@ announcement, get rejected while its certificate is not trusted — against [`re
   TLS-terminating TCP proxy with a throw-away self-signed certificate. That certificate is
   added to the current user's trusted root store for the duration of the run (the transport
   offers no certificate-validation hook) and removed afterwards.
+- `SecuredChannels.cs` — the security policies that the tests are run with.
 - `OpcjsRefServerTests.cs` — discovery, secured channels, user tokens, writing, subscribing and shutdown detection.
 - `OpcjsAddressSpaceTests.cs` — browsing, and reading the common address space.
 - `OpcjsSessionTests.cs` — several sessions, their limits, token renewal, reconnecting, keep-alive messages and

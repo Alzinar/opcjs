@@ -25,8 +25,8 @@ import { WebSocketListener } from './transport/webSocketListener.js'
  * {@link ConfigurationServer.fromOptions}.
  *
  * Uses WebSocket transport with anonymous authentication. Offers SecurityPolicy
- * None and, when a certificate store is configured, Basic256Sha256.  Start with
- * {@link start} and stop cleanly with {@link stop}.
+ * None and, when a certificate store is configured, those that its certificates
+ * allow.  Start with {@link start} and stop cleanly with {@link stop}.
  *
  * The address space can be replaced before calling {@link start} by assigning
  * to the {@link addressSpace} property.  Defaults to {@link AddressSpace}

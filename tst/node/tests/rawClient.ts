@@ -395,8 +395,8 @@ export class RawClient {
         // Server-side teardown won't respond after close; ignore
       }
     }
-    this.sc?.close()
-    this.ws?.close()
+    // An open channel closes the socket itself, after it has told the server.
+    if (!this.sc?.close()) this.ws?.close()
     this.sc = undefined
     this.ws = undefined
     this.authToken = undefined

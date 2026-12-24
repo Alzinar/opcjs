@@ -22,4 +22,4 @@ The URI is http://www.w3.org/2001/04/xmlenc#aes256-cbc.
 
 ## Implementation
 
-Implemented on WebCrypto in `pkg/base/src/cryption/aes256Cbc.ts`. SecurityPolicy Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) uses it, in client and server.
+Implemented on WebCrypto in `pkg/base/src/cryption/aesCbc.ts`. The SecurityPolicies Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) and Aes256_Sha256_RsaPss (`pkg/base/src/security/securityPolicyAes256Sha256RsaPss.ts`) use it, in client and server.

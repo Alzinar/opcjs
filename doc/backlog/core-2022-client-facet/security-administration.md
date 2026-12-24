@@ -16,7 +16,7 @@ The Security Administration conformance unit requires that a client provides adm
 
 ### Security Policies (OPC 10000-7)
 
-The following security policies are defined by the specification. A client claiming this CU must at minimum support `None` (for initial connectivity) and should support at least one secure policy:
+The following security policies, among others, are defined by the specification, and supported by the client. A client claiming this CU must at minimum support `None` (for initial connectivity) and should support at least one secure policy:
 
 | Security Policy | URI |
 |----------------|-----|
@@ -24,6 +24,10 @@ The following security policies are defined by the specification. A client claim
 | Basic256Sha256 | `http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256` |
 | Aes128_Sha256_RsaOaep | `http://opcfoundation.org/UA/SecurityPolicy#Aes128_Sha256_RsaOaep` |
 | Aes256_Sha256_RsaPss | `http://opcfoundation.org/UA/SecurityPolicy#Aes256_Sha256_RsaPss` |
+| RSA_DH_AesGcm | `http://opcfoundation.org/UA/SecurityPolicy#RSA_DH_AesGcm` |
+| ECC_nistP256_AesGcm | `http://opcfoundation.org/UA/SecurityPolicy#ECC_nistP256_AesGcm` |
+| ECC_nistP384_AesGcm | `http://opcfoundation.org/UA/SecurityPolicy#ECC_nistP384_AesGcm` |
+| ECC_curve25519_AesGcm | `http://opcfoundation.org/UA/SecurityPolicy#ECC_curve25519_AesGcm` |
 
 ### MessageSecurityMode
 
@@ -61,7 +65,7 @@ Online: https://reference.opcfoundation.org/Core/Part6/v105/docs/6.1
   - `applicationInstanceCertificate?: ApplicationInstanceCertificate`
   - `certificateStore?: ICertificateStore` / `validateServerCertificate?: (...)` — see [Security Admin – Certificate Management](./security-admin-certificate-management.md)
 - `src/client.ts` — enforces `allowSecurityPolicyNone` and `messageSecurityMode` at connection time.
-- `src/endpointSecurity.ts` — selects a secured endpoint (Basic256Sha256) when the configuration demands one, and validates the server certificate before the channel is opened.
+- `src/endpointSecurity.ts` — selects the most secure endpoint that suits the certificates of the client when the configuration demands security, and validates the server certificate before the channel is opened.
 - `src/sessions/sessionHandler.ts` — enforces `allowedUserTokenTypes` during `ActivateSession`.
 
 ## Open Items

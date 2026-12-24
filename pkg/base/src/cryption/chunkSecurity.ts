@@ -1,9 +1,8 @@
 import { areBytesEqual, concatBytes } from '../utils/bytes.js'
 
+import { setMessageSize } from './chunkProtection.js'
+import type { ChunkProtection } from './chunkProtection.js'
 import { SecurityChecksFailedError } from './securityChecksFailedError.js'
-
-/** Offset of the MessageSize field in the message header (OPC 10000-6 §6.7.2.2). */
-const MESSAGE_SIZE_OFFSET = 4
 
 /** Largest PaddingSize that fits into the single PaddingSize byte. */
 const MAX_SINGLE_BYTE_PADDING = 0xff
@@ -33,13 +32,14 @@ export type IncomingChunkSecurity = {
 }
 
 /**
- * Applies security to MessageChunks and removes it again (OPC 10000-6 §6.7.2.1, Figure 11).
+ * Security with separate algorithms for signatures and encryption (OPC 10000-6 §6.7.2.1,
+ * Figure 11).
  *
  * A chunk consists of clear-text headers, followed by the payload (sequence header and body),
  * the padding and the signature. The signature covers everything before it; everything after
  * the headers is encrypted. Without algorithms, chunks pass unchanged (SecurityMode None).
  */
-export class ChunkSecurity {
+export class ChunkSecurity implements ChunkProtection {
   /** Security of a channel with SecurityMode None. */
   static readonly none = new ChunkSecurity()
 
@@ -77,11 +77,7 @@ export class ChunkSecurity {
 
     const signedData = concatBytes(headers, payload, footer)
     // The size must be final before signing, because the signature covers the headers.
-    new DataView(signedData.buffer).setUint32(
-      MESSAGE_SIZE_OFFSET,
-      headers.length + encryptedLength,
-      true,
-    )
+    setMessageSize(signedData, headers.length + encryptedLength)
     if (!this.outgoing) {
       return signedData
     }

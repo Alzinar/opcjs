@@ -99,13 +99,43 @@ export type { ChannelCertificates } from './security/channelSecurity.js';
 export { createApplicationIdentity, loadApplicationIdentity } from './security/applicationIdentity.js';
 export type { ApplicationIdentity } from './security/applicationIdentity.js';
 export { CertificatePolicyError } from './security/certificatePolicyError.js';
-export { findSecurityPolicy } from './security/securityPolicies.js';
-export type { SecurityPolicy, SymmetricAlgorithms } from './security/securityPolicy.js';
+export { findSecurityPolicy, SECURITY_POLICIES } from './security/securityPolicies.js';
+export type { SecureChannelEnhancements, SecurityPolicy, SymmetricAlgorithms } from './security/securityPolicy.js';
+export type { ChannelRole, KeyAgreement, TokenKeyExchange } from './security/keyAgreement.js';
 export { SECURITY_POLICY_NONE_URI } from './security/securityPolicyNone.js';
 export { SECURITY_POLICY_BASIC256SHA256_URI } from './security/securityPolicyBasic256Sha256.js';
-export { createSessionNonce, isSessionNonceValid, signSessionData, verifySessionSignature } from './security/sessionSignature.js';
+export { SECURITY_POLICY_AES128_SHA256_RSAOAEP_URI } from './security/securityPolicyAes128Sha256RsaOaep.js';
+export { SECURITY_POLICY_AES256_SHA256_RSAPSS_URI } from './security/securityPolicyAes256Sha256RsaPss.js';
+export {
+  SECURITY_POLICY_ECC_CURVE25519_AESGCM_URI,
+  SECURITY_POLICY_ECC_NISTP256_AESGCM_URI,
+  SECURITY_POLICY_ECC_NISTP384_AESGCM_URI,
+  SECURITY_POLICY_RSA_DH_AESGCM_URI,
+} from './security/securityPoliciesAesGcm.js';
+export {
+  createClientSignature,
+  createServerSignature,
+  createSessionNonce,
+  isSessionNonceValid,
+  signSessionData,
+  verifyClientSignature,
+  verifyServerSignature,
+  verifySessionSignature,
+} from './security/sessionSignature.js';
+export type { SessionNonces } from './security/sessionSignature.js';
+export {
+  createEphemeralKeyError,
+  createEphemeralKeyRequest,
+  createEphemeralKeyResponse,
+  getRequestedKeyPolicyUri,
+  readEphemeralKey,
+} from './security/sessionEphemeralKey.js';
+export { encryptEccSecret } from './security/eccEncryptedSecret.js';
 export { encryptRsaSecret } from './security/rsaEncryptedSecret.js';
 export { encryptTokenSecret, MAX_LEGACY_SECRET_LENGTH } from './security/tokenSecret.js';
+export { InvalidPublicKeyError } from './cryption/keyExchange.js';
+export type { EphemeralKeyPair, KeyExchangeAlgorithm } from './cryption/keyExchange.js';
+export type { ChunkPosition, ChunkProtection } from './cryption/chunkProtection.js';
 export { SecurityChecksFailedError } from './cryption/securityChecksFailedError.js';
 export { ServiceError } from './secureChannel/serviceError.js';
 export { SecureChannelError } from './secureChannel/secureChannelError.js';
@@ -114,6 +144,9 @@ export { areBytesEqual } from './utils/bytes.js';
 
 // Certificate Management (Security Admin – Certificate Management conformance unit)
 export type { ICertificateStore, OwnCertificate, CertificateSubject, CertificateValidationResult } from './certificates/iCertificateStore.js';
+export { CERTIFICATE_KEY_TYPES } from './certificates/certificateKeyType.js';
+export type { CertificateKeyType } from './certificates/certificateKeyType.js';
+export { importOwnCertificate } from './certificates/ownCertificate.js';
 export { createDefaultCertificateStore } from './certificates/createDefaultCertificateStore.js';
 export type { CreateDefaultCertificateStoreOptions } from './certificates/createDefaultCertificateStore.js';
 export { IndexedDbCertificateStore } from './certificates/indexedDbCertificateStore.js';

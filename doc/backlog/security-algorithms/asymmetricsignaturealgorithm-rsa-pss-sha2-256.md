@@ -1,7 +1,7 @@
 # AsymmetricSignatureAlgorithm_RSA-PSS-SHA2-256
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -20,4 +20,4 @@ The URI is http://opcfoundation.org/UA/security/rsa-pss-sha2-256.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Implemented on WebCrypto in `pkg/base/src/cryption/signatureAlgorithms.ts`, with a salt of 32 bytes. SecurityPolicy Aes256_Sha256_RsaPss (`pkg/base/src/security/securityPolicyAes256Sha256RsaPss.ts`) uses it, in client and server.

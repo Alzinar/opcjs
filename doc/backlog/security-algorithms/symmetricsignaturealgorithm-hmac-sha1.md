@@ -19,4 +19,4 @@ No known exploits exist when using SHA1 with a keyed hash, however, SHA1 was bro
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

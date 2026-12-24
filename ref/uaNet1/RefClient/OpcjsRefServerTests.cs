@@ -47,14 +47,13 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
     }
 
     [Theory]
-    [InlineData(MessageSecurityMode.Sign)]
-    [InlineData(MessageSecurityMode.SignAndEncrypt)]
-    public async Task ExchangesDataWithTheOpcjsRefServerUsingBasic256Sha256(MessageSecurityMode mode)
+    [MemberData(nameof(SecuredChannels.All), MemberType = typeof(SecuredChannels))]
+    public async Task ExchangesDataWithTheOpcjsRefServerOnASecureChannel(string securityPolicy, MessageSecurityMode mode)
     {
-        using ISession session = await server.ConnectAsync(mode);
+        using ISession session = await server.ConnectAsync(mode, securityPolicy);
         try
         {
-            Assert.Equal(SecurityPolicies.Basic256Sha256, session.Endpoint.SecurityPolicyUri);
+            Assert.Equal(securityPolicy, session.Endpoint.SecurityPolicyUri);
             Assert.Equal(mode, session.Endpoint.SecurityMode);
 
             DataValue integer = await session.ReadValueAsync(IntegerNodeId(session));
@@ -83,20 +82,20 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
     /// Bad_SecurityChecksFailed (OPC 10000-4 §6.1.3, OPC 10000-6 §6.7.3).
     /// </summary>
     [Theory]
-    [InlineData(MessageSecurityMode.Sign)]
-    [InlineData(MessageSecurityMode.SignAndEncrypt)]
-    public async Task IsRejectedByTheOpcjsRefServerUntilItTrustsTheClientCertificate(MessageSecurityMode mode)
+    [MemberData(nameof(SecuredChannels.All), MemberType = typeof(SecuredChannels))]
+    public async Task IsRejectedByTheOpcjsRefServerUntilItTrustsTheClientCertificate(
+        string securityPolicy, MessageSecurityMode mode)
     {
         // A directory of its own gives this run a certificate that the server has never seen.
         ApplicationConfiguration configuration = await server.CreateConfiguration($"untrusted-pki-{Guid.NewGuid():N}");
 
         var rejection = await Assert.ThrowsAsync<ServiceResultException>(
-            () => server.ConnectAsync(configuration, server.StrictEndpointUrl, mode));
+            () => server.ConnectAsync(configuration, server.StrictEndpointUrl, mode, securityPolicy));
         Assert.Equal(StatusCodes.BadSecurityChecksFailed, rejection.StatusCode);
 
         await server.TrustClient(configuration);
 
-        using ISession session = await server.ConnectAsync(configuration, server.StrictEndpointUrl, mode);
+        using ISession session = await server.ConnectAsync(configuration, server.StrictEndpointUrl, mode, securityPolicy);
         try
         {
             Assert.Equal(mode, session.Endpoint.SecurityMode);

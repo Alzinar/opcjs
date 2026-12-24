@@ -4,6 +4,7 @@ import {
   DiagnosticInfo,
   ExtensionObject,
   getLogger,
+  InvalidPublicKeyError,
   MessageSecurityModeEnum,
   MsgAsymmetric,
   MsgSecurityHeaderSymmetric,
@@ -25,7 +26,7 @@ import {
   StatusCode,
   MsgTypeOpenChunk,
 } from 'opcjs-base'
-import type { ChannelSecurity, IOpcType } from 'opcjs-base'
+import type { ChannelSecurity, ChunkProtection, IOpcType, KeyAgreement } from 'opcjs-base'
 
 /** Callback type for handling incoming service requests after a session is established. */
 export type ServerServiceHandler = (
@@ -33,6 +34,9 @@ export type ServerServiceHandler = (
   channelId: number,
   security: ChannelSecurity,
 ) => Promise<IOpcType>
+
+/** Result of the key negotiation for one security token. */
+type TokenKeys = { serverNonce: Uint8Array; security: ChunkProtection }
 
 /** Longest and default lifetime of a security token in milliseconds. */
 const MAX_TOKEN_LIFETIME_MS = 3_600_000
@@ -59,6 +63,8 @@ export class SecureChannelServer {
   private readonly reader: ReadableStreamDefaultReader<ScMsgBase>
   /** Client nonce of the current token; a renewal must not repeat it. */
   private lastClientNonce?: Uint8Array
+  /** Negotiates the keys of all tokens; created with the first one. */
+  private keyAgreement?: KeyAgreement
 
   /** Process incoming decoded message frames until the stream closes. */
   private async processRequests(): Promise<void> {
@@ -101,20 +107,27 @@ export class SecureChannelServer {
 
     const error = this.checkOpenRequest(request)
     if (error !== undefined) {
-      const fault = new ServiceFault()
-      fault.responseHeader = makeResponseHeader(request, error)
-      await this.sendOpenResponse(msg, fault)
+      await this.sendOpenFault(msg, request, error)
       return
     }
 
     const isIssue = request.requestType === SecurityTokenRequestTypeEnum.Issue
+    const clientNonce = request.clientNonce ?? new Uint8Array(0)
+    let keys: TokenKeys
+    try {
+      keys = await this.negotiateKeys(request.securityMode, clientNonce)
+    } catch (error) {
+      if (!(error instanceof InvalidPublicKeyError)) {
+        throw error
+      }
+      this.logger.warn(`OpenSecureChannel rejected: ${error.message}`)
+      await this.sendOpenFault(msg, request, error.statusCode)
+      return
+    }
     if (isIssue) {
       this.context.channelId = nextChannelId++
       this.context.security = this.context.security.withMode(request.securityMode)
     }
-    const { policy, mode } = this.context.security
-    const clientNonce = request.clientNonce ?? new Uint8Array(0)
-    const serverNonce = policy.createNonce()
     this.lastClientNonce = clientNonce
 
     const securityToken = new ChannelSecurityToken()
@@ -130,7 +143,7 @@ export class SecureChannelServer {
     // Added before the response is sent, as the client may use the token right away.
     this.context.tokens.add({
       tokenId: securityToken.tokenId,
-      security: await policy.createSymmetricSecurity(mode, serverNonce, clientNonce),
+      security: keys.security,
       lifetimeMs: securityToken.revisedLifetime,
     })
 
@@ -138,12 +151,23 @@ export class SecureChannelServer {
     response.responseHeader = makeResponseHeader(request, StatusCode.Good)
     response.serverProtocolVersion = 0
     response.securityToken = securityToken
-    response.serverNonce = serverNonce.length > 0 ? serverNonce : null
+    response.serverNonce = keys.serverNonce.length > 0 ? keys.serverNonce : null
     await this.sendOpenResponse(msg, response)
 
     this.logger.debug(
       `OpenSecureChannel response sent (channelId=${securityToken.channelId}, tokenId=${securityToken.tokenId})`,
     )
+  }
+
+  /** Creates the nonce of the server and derives the keys of a new token. */
+  private async negotiateKeys(
+    mode: MessageSecurityModeEnum,
+    clientNonce: Uint8Array,
+  ): Promise<TokenKeys> {
+    this.keyAgreement ??= this.context.security.policy.createKeyAgreement('server')
+    const exchange = await this.keyAgreement.startExchange()
+    const security = await exchange.deriveSecurity(mode, clientNonce)
+    return { serverNonce: exchange.nonce, security }
   }
 
   /**
@@ -175,6 +199,16 @@ export class SecureChannelServer {
     return !security.policy.isNonceValid(nonce) || isRepeated
       ? StatusCode.BadNonceInvalid
       : undefined
+  }
+
+  private async sendOpenFault(
+    msg: ScMsgBase,
+    request: OpenSecureChannelRequest,
+    statusCode: StatusCode,
+  ): Promise<void> {
+    const fault = new ServiceFault()
+    fault.responseHeader = makeResponseHeader(request, statusCode)
+    await this.sendOpenResponse(msg, fault)
   }
 
   private async sendOpenResponse(request: ScMsgBase, response: IOpcType): Promise<void> {

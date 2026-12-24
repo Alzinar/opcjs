@@ -77,8 +77,8 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
 
     /// <summary>
     /// Builds a client configuration whose certificates are kept in <paramref name="pkiDirectory"/>
-    /// below the client's folder in the repo-root <c>tmp/</c>. The first use of a directory creates a
-    /// new client certificate.
+    /// below the client's folder in the repo-root <c>tmp/</c>. The first use of a directory creates
+    /// new client certificates.
     /// </summary>
     public async Task<ApplicationConfiguration> CreateConfiguration(string pkiDirectory)
     {
@@ -89,18 +89,27 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
             ApplicationName = applicationName,
             ApplicationType = ApplicationType.Client,
         };
-        var applicationCertificate = new CertificateIdentifier
-        {
-            StoreType = CertificateStoreType.Directory,
-            StorePath = Path.Combine(pkiRoot, "own"),
-            SubjectName = $"CN={applicationName}, O=opcjs, DC=localhost",
-            CertificateType = ObjectTypeIds.RsaSha256ApplicationCertificateType,
-        };
+        // Every kind of key that a security policy requires needs its own certificate.
+        CertificateIdentifier[] applicationCertificates =
+        [
+            .. new[]
+            {
+                ObjectTypeIds.RsaSha256ApplicationCertificateType,
+                ObjectTypeIds.EccNistP256ApplicationCertificateType,
+                ObjectTypeIds.EccNistP384ApplicationCertificateType,
+            }.Select(certificateType => new CertificateIdentifier
+            {
+                StoreType = CertificateStoreType.Directory,
+                StorePath = Path.Combine(pkiRoot, "own"),
+                SubjectName = $"CN={applicationName}, O=opcjs, DC=localhost",
+                CertificateType = certificateType,
+            }),
+        ];
 
         ApplicationConfiguration result = await application
             .Build($"urn:localhost:opcjs:{applicationName}", $"uri:opcjs.dev:{applicationName}")
             .AsClient()
-            .AddSecurityConfiguration([applicationCertificate], pkiRoot)
+            .AddSecurityConfiguration(applicationCertificates, pkiRoot)
             // For tests only; also applies to the TLS certificates of the proxies.
             .SetAutoAcceptUntrustedCertificates(true)
             .CreateAsync();
@@ -114,10 +123,11 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
 
     /// <summary>
     /// Opens an anonymous session to the server. Every mode except <see cref="MessageSecurityMode.None"/>
-    /// uses Basic256Sha256, the only secured policy of the server.
+    /// uses <paramref name="securityPolicy"/>.
     /// </summary>
-    public Task<ISession> Connect(MessageSecurityMode mode = MessageSecurityMode.None) =>
-        Connect(Configuration, EndpointUrl, mode);
+    public Task<ISession> Connect(
+        MessageSecurityMode mode = MessageSecurityMode.None, string securityPolicy = SecurityPolicies.Basic256Sha256) =>
+        Connect(Configuration, EndpointUrl, mode, securityPolicy);
 
     /// <summary>
     /// Opens an anonymous session, on a channel of its own, to the server behind one of the proxies. The
@@ -128,13 +138,15 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         ApplicationConfiguration client,
         string endpointUrl,
         MessageSecurityMode mode,
+        string securityPolicy = SecurityPolicies.Basic256Sha256,
         int? tokenLifetimeMs = null,
         Action<TransportChannelDiagnostic>? onToken = null)
     {
         // Sessions of the same manager would share a channel.
         ClientChannelManager channels = CreateChannelManager(client);
         EndpointDescription description = (await GetEndpoints(channels, endpointUrl)).ToArray()!
-            .First(endpoint => endpoint.SecurityMode == mode);
+            .First(endpoint => endpoint.SecurityMode == mode &&
+                (mode == MessageSecurityMode.None || endpoint.SecurityPolicyUri == securityPolicy));
         // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
 
@@ -154,12 +166,14 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
             preferredLocales: default);
     }
 
-    /// <summary>Adds the client certificate of a configuration to the trust list of the strict server.</summary>
+    /// <summary>Adds the client certificates of a configuration to the trust list of the strict server.</summary>
     public async Task TrustClient(ApplicationConfiguration client)
     {
         string directory = client.SecurityConfiguration.ApplicationCertificates[0].StorePath!;
-        string file = Directory.GetFiles(Path.Combine(directory, "certs")).Single();
-        await SendCommand($"TrustClient {Convert.ToBase64String(await File.ReadAllBytesAsync(file))}");
+        foreach (string file in Directory.GetFiles(Path.Combine(directory, "certs")))
+        {
+            await SendCommand($"TrustClient {Convert.ToBase64String(await File.ReadAllBytesAsync(file))}");
+        }
     }
 
     /// <summary>Returns the number of sessions that are open on the server.</summary>

@@ -67,6 +67,21 @@ internal sealed class RefServerHost : StandardServer
         };
     }
 
+    /// <summary>
+    /// Leaves one policy for user names: the password is encrypted with the security policy of the endpoint,
+    /// or with Basic256Sha256 if it has none. It would be readable otherwise.
+    /// </summary>
+    public override UserTokenPolicyCollection GetUserTokenPolicies(
+        ApplicationConfiguration configuration,
+        EndpointDescription description)
+    {
+        string securityPolicy = description.SecurityMode == MessageSecurityMode.None
+            ? SecurityPolicies.Basic256Sha256
+            : description.SecurityPolicyUri;
+        return [.. base.GetUserTokenPolicies(configuration, description).Where(policy =>
+            policy.TokenType == UserTokenType.Anonymous || policy.SecurityPolicyUri == securityPolicy)];
+    }
+
     protected override MasterNodeManager CreateMasterNodeManager(
         IServerInternal server,
         ApplicationConfiguration configuration)

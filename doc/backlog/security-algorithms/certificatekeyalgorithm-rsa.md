@@ -21,4 +21,4 @@ The RSA algorithm described in http://www.faqs.org/rfcs/rfc3447.html.
 
 ## Implementation
 
-RSA-2048 keys are generated for application instance certificates (`pkg/base/src/certificates/certificateCrypto.ts`). SecurityPolicy Basic256Sha256 (`pkg/base/src/security/securityPolicyBasic256Sha256.ts`) accepts keys of 2048 to 4096 bits.
+RSA-2048 keys are generated for application instance certificates (`pkg/base/src/certificates/certificateCrypto.ts`). All SecurityPolicies with RSA keys accept keys of 2048 to 4096 bits (`pkg/base/src/security/certificateRequirements.ts`).

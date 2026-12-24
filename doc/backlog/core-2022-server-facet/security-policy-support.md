@@ -14,7 +14,8 @@ The server must support at least one Security Policy. Support of `SecurityPolicy
   - `SecurityPolicy#Basic256Sha256` — RSA with SHA-256 (recommended)
   - `SecurityPolicy#Aes128_Sha256_RsaOaep` — RSA-OAEP with AES-128 and SHA-256
   - `SecurityPolicy#Aes256_Sha256_RsaPss` — RSA-PSS with AES-256 and SHA-256
-  - ECC-based policies (see ECC-nistP256, ECC-nistP384, etc.)
+  - `SecurityPolicy#RSA_DH_AesGcm` — RSA certificates with Diffie-Hellman key exchange and AES-GCM
+  - ECC-based policies (`ECC_nistP256_AesGcm`, `ECC_nistP384_AesGcm`, `ECC_curve25519_AesGcm`, etc.)
 - Expose all supported policies in the endpoints returned by `GetEndpoints`.
 - For each secure policy, hold a valid `ApplicationInstanceCertificate` and use it during `OpenSecureChannel`.
 
@@ -35,4 +36,13 @@ The server must support at least one Security Policy. Support of `SecurityPolicy
 - `pkg/server/src/services/endpointDescriptions.ts` — advertises an endpoint for every supported policy and mode
 - `pkg/server/src/secureChannel/securityNegotiator.ts` — chooses the policy of a channel and validates the client certificate
 
-`SecurityPolicy#None` and `SecurityPolicy#Basic256Sha256` (`Sign` and `SignAndEncrypt`) are supported. The latter is offered when `ConfigurationServer.certificateStore` contains an own certificate. `allowSecurityPolicyNone: false` disables Sessions without security. A client whose certificate is not trusted only learns `BadSecurityChecksFailed` before the connection is closed; this is tested with `opcjs-client` and the UA-.NETStandard client. The Aes and ECC policies are not implemented yet.
+`SecurityPolicy#None` is supported, and with `Sign` and `SignAndEncrypt` those that the own certificates in `ConfigurationServer.certificateStore` allow:
+
+| Key of the certificate | Policies |
+|------------------------|----------|
+| RSA | `Basic256Sha256`, `Aes128_Sha256_RsaOaep`, `Aes256_Sha256_RsaPss`, `RSA_DH_AesGcm` |
+| P-256 | `ECC_nistP256_AesGcm` |
+| P-384 | `ECC_nistP384_AesGcm` |
+| Ed25519 | `ECC_curve25519_AesGcm` |
+
+`allowSecurityPolicyNone: false` disables Sessions without security. A client whose certificate is not trusted only learns `BadSecurityChecksFailed` before the connection is closed; this is tested with `opcjs-client` and the UA-.NETStandard client.

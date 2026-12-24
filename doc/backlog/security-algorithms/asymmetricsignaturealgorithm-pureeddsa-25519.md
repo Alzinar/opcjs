@@ -1,7 +1,7 @@
 # AsymmetricSignatureAlgorithm_PureEdDSA-25519
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -19,4 +19,4 @@ http://tools.ietf.org/html/rfc8032
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Implemented on WebCrypto in `pkg/base/src/cryption/signatureAlgorithms.ts`. SecurityPolicy ECC_curve25519_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) uses it, in client and server.

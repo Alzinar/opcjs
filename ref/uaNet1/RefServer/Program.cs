@@ -60,13 +60,17 @@ var serverConfigurationBuilder = application
     .AddUserTokenPolicy(UserTokenType.Anonymous);
 if (userName is not null)
 {
-    serverConfigurationBuilder = serverConfigurationBuilder.AddUserTokenPolicy(new UserTokenPolicy
+    // RefServerHost selects the one for each endpoint.
+    foreach (string securityPolicy in (string[])
+        [SecurityPolicies.Basic256Sha256, SecurityPolicies.Aes128_Sha256_RsaOaep, SecurityPolicies.Aes256_Sha256_RsaPss])
     {
-        PolicyId = "username",
-        TokenType = UserTokenType.UserName,
-        // Without encryption the password would be readable on endpoints that only sign.
-        SecurityPolicyUri = SecurityPolicies.Basic256Sha256,
-    });
+        serverConfigurationBuilder = serverConfigurationBuilder.AddUserTokenPolicy(new UserTokenPolicy
+        {
+            PolicyId = "username",
+            TokenType = UserTokenType.UserName,
+            SecurityPolicyUri = securityPolicy,
+        });
+    }
 }
 
 await serverConfigurationBuilder

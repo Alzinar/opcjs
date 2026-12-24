@@ -8,12 +8,12 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { securedModes, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifyTokenRenewal, verifyUntrustedServerRejected } from './basic256Sha256.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { isBusyCommand } from './busyCommands.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
@@ -57,6 +57,8 @@ async function setServerState(state: ServerState, estimatedReturnTime?: number):
 beforeAll(() => startBusyEndpoint(busyPort, endpointUrl.replace(/^wss:/, 'ws:')));
 afterAll(() => sendBusyCommand(busyPort, 'Stop'));
 
+const channels = securedChannels(allPolicies);
+
 // Runs first: DropConnections also severs connections lingering from earlier tests of this file,
 // which would surface as unhandled rejections inside their (already finished) clients.
 describe('drop connections', () => {
@@ -65,25 +67,25 @@ describe('drop connections', () => {
     });
 });
 
-describe.each(securedModes)('Basic256Sha256 with %s', (_name, mode) => {
+describe.each(channels)('%s', (_name, settings) => {
     it('reads a value', async () => {
-        await verifySecuredRead(endpointUrl, mode);
+        await verifySecuredRead(endpointUrl, settings);
     });
 
     it('writes and reads a value that spans several chunks', async () => {
-        await verifySecuredChunks(endpointUrl, mode);
+        await verifySecuredChunks(endpointUrl, settings);
     }, 20_000);
 
     it('keeps working when the security token is renewed', async () => {
-        await verifyTokenRenewal(endpointUrl, mode);
+        await verifyTokenRenewal(endpointUrl, settings);
     }, 40_000);
 
     it('reconnects after the connection was dropped', async () => {
-        await verifySecuredReconnect(endpointUrl, mode, control);
+        await verifySecuredReconnect(endpointUrl, settings, control);
     }, 20_000);
 });
 
-describe('Basic256Sha256', () => {
+describe('secured channel', () => {
     it('is selected when the client does not allow SecurityPolicy None', async () => {
         await verifyAutomaticEndpointSelection(endpointUrl);
     });
@@ -93,9 +95,9 @@ describe('Basic256Sha256', () => {
     });
 });
 
-describe.each(securedModes)('client certificate with %s', (_name, mode) => {
+describe.each(channels)('client certificate for %s', (_name, settings) => {
     it('is rejected until the server trusts it', async () => {
-        await verifyUntrustedClientRejected(strictEndpointUrl, mode, control);
+        await verifyUntrustedClientRejected(strictEndpointUrl, settings, control);
     }, 20_000);
 });
 

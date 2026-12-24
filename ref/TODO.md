@@ -38,12 +38,16 @@ Findings while building the prerequisites (to fix or work around in the tests be
 - [ ] SecureChannel renewal: short `requestedLifetime`, keep session busy past the renewal point, reads keep working
 - [ ] `HEL`/`ACK` limits negotiated against each server (buffer sizes, max message size)
 
-### SecurityPolicy Basic256Sha256 (client and server)
-- [x] Read, multi-chunk read/write, token renewal, reconnect, endpoint selection and untrusted server in Node.js and Chromium (`tst/node/tests/basic256Sha256.ts`); .NET client in `OpcjsRefServerTests.cs`
+### SecurityPolicies (client and server)
+
+Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm; see [Security policies](README.md#security-policies) for the servers that support them.
+
+- [x] Read, multi-chunk read/write, token renewal, reconnect, endpoint selection and untrusted server in Node.js and Chromium (`tst/node/tests/securedChannels.ts`); .NET clients in `OpcjsRefServerTests.cs` and `OpcjsSessionTests.cs`
 - [x] Server rejects an untrusted client certificate and accepts it once trusted: opcjs-client against all servers (`tst/node/tests/clientTrust.ts`), .NET client against opcjs (`OpcjsRefServerTests.cs`)
+- [ ] ECC_curve25519_AesGcm with another stack: UA-.NETStandard 2.0.4 declares the policy, but does not support it on any platform
 
 ### Encrypted user tokens
-- [x] Issued token and password of more than 64 bytes (`RsaEncryptedSecret`) on channels with None, Sign and SignAndEncrypt, incl. rejection and reconnect (`tst/node/tests/encryptedSecrets.ts`, only against `uaNet2/RefServer`)
+- [x] Issued token and password of more than 64 bytes (`RsaEncryptedSecret`, `EccEncryptedSecret`) on channels with None, Sign and SignAndEncrypt, for every SecurityPolicy, incl. rejection and reconnect (`tst/node/tests/encryptedSecrets.ts`, only against `uaNet2/RefServer`)
 
 ### SecurityPolicy None / User Token Anonymous Client
 - [x] Connect + CreateSession + ActivateSession (anonymous), read `Integer` (`verifyReadInteger`)
@@ -113,7 +117,7 @@ Each test should exist in both `tst/node/tests/opcjs.test.ts` and `OpcjsRefServe
 - [ ] View Basic 2: browse with direction / reference type / `includeSubtypes` / `nodeClassMask` / `resultMask`; `BrowseNext` + release; `maxReferencesPerNode`
 - [ ] View RegisterNodes: `RegisterNodes` → read via registered ids → `UnregisterNodes`
 - [ ] View TranslateBrowsePath: `Objects/Server/ServerStatus/State`, unknown path (`BadNoMatch`), namespace-qualified path
-- [ ] SecurityPolicy Support / Documentation Core Capacities: no ref test (policy None only; documentation CU)
+- [ ] SecurityPolicy Support / Documentation Core Capacities: no ref test (see SecurityPolicies above; documentation CU)
 
 ### Core 2022 Server Facet – optional (implemented)
 - [x] Attribute Write Values: `Int64Array` write + read back
@@ -147,4 +151,4 @@ Each test should exist in both `tst/node/tests/opcjs.test.ts` and `OpcjsRefServe
 
 ## Not testable in the ref suite (unit tests only)
 
-Time Sync (OS-based), Documentation CUs, Security Admin / Certificate Administration server side (ConfigurationServer cert store), SecurityPolicy ECC / user-name-password server / diagnostics / role authorization (not implemented).
+Time Sync (OS-based), Documentation CUs, Security Admin / Certificate Administration server side (ConfigurationServer cert store), user-name-password server / diagnostics / role authorization (not implemented).

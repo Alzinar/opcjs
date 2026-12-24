@@ -38,6 +38,7 @@ import {
   selectSecuredEndpoint,
   verifyDiscoveredEndpoints,
 } from '../src/endpointSecurity.js'
+import { OwnIdentities } from '../src/ownIdentities.js'
 import { SessionService } from '../src/services/sessionService.js'
 import { ServerCertificateRejectedError } from '../src/sessions/serverCertificateRejectedError.js'
 import { Session } from '../src/sessions/session.js'
@@ -51,6 +52,7 @@ const BASIC256 = 'http://opcfoundation.org/UA/SecurityPolicy#Basic256'
 
 const directories: string[] = []
 let clientStore: ICertificateStore
+let clientIdentities: OwnIdentities
 let client: ApplicationIdentity
 let server: ApplicationIdentity
 
@@ -83,6 +85,7 @@ function makeEndpoint(
 beforeAll(async () => {
   clientStore = await createStore('urn:test:client')
   client = (await loadApplicationIdentity(clientStore))!
+  clientIdentities = await OwnIdentities.load(undefined, clientStore)
   server = (await loadApplicationIdentity(await createStore('urn:test:server')))!
   await clientStore.addTrusted(server.certificate)
 }, 60_000)
@@ -102,20 +105,20 @@ describe('selectSecuredEndpoint', () => {
       best,
     ]
 
-    expect(selectSecuredEndpoint(endpoints, URL, undefined)).toBe(best)
-    expect(selectSecuredEndpoint(endpoints, URL, Sign)).toBe(endpoints[3])
+    expect(selectSecuredEndpoint(endpoints, URL, undefined, clientIdentities)).toBe(best)
+    expect(selectSecuredEndpoint(endpoints, URL, Sign, clientIdentities)).toBe(endpoints[3])
   })
 
   it('fails when only unsecured or unsupported endpoints exist', () => {
     const endpoints = [makeEndpoint(None, SECURITY_POLICY_NONE_URI), makeEndpoint(Sign, BASIC256)]
 
-    expect(() => selectSecuredEndpoint(endpoints, URL, undefined)).toThrow('no endpoint')
+    expect(() => selectSecuredEndpoint(endpoints, URL, undefined, clientIdentities)).toThrow('no endpoint')
   })
 })
 
 describe('createChannelSecurity', () => {
   it('uses the certificates of both applications', async () => {
-    const security = await createChannelSecurity(makeEndpoint(Sign), URL, undefined, clientStore)
+    const security = await createChannelSecurity(makeEndpoint(Sign), URL, undefined, clientStore, clientIdentities)
 
     expect(security.mode).toBe(Sign)
     expect(security.certificates?.local.certificate).toEqual(client.certificate)
@@ -126,10 +129,10 @@ describe('createChannelSecurity', () => {
     ConfigurationClient.getSimple('test', 'test') // Configures the console logger.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
-      await createChannelSecurity(makeEndpoint(Sign), URL, undefined, clientStore)
+      await createChannelSecurity(makeEndpoint(Sign), URL, undefined, clientStore, clientIdentities)
       expect(warn).not.toHaveBeenCalled()
 
-      await createChannelSecurity(makeEndpoint(Sign), 'wss://other/opcua', undefined, clientStore)
+      await createChannelSecurity(makeEndpoint(Sign), 'wss://other/opcua', undefined, clientStore, clientIdentities)
       expect(warn.mock.calls.flat().join(' ')).toContain("host name 'other'")
     } finally {
       warn.mockRestore()
@@ -140,7 +143,7 @@ describe('createChannelSecurity', () => {
     const store = await createStore('urn:test:client')
 
     await expect(
-      createChannelSecurity(makeEndpoint(Sign), URL, undefined, store),
+      createChannelSecurity(makeEndpoint(Sign), URL, undefined, store, clientIdentities),
     ).rejects.toBeInstanceOf(ServerCertificateRejectedError)
   })
 
@@ -148,7 +151,7 @@ describe('createChannelSecurity', () => {
     const withoutCertificate = makeEndpoint(Sign)
     withoutCertificate.serverCertificate = null
     const create = (endpoint: EndpointDescription) =>
-      createChannelSecurity(endpoint, URL, undefined, clientStore)
+      createChannelSecurity(endpoint, URL, undefined, clientStore, clientIdentities)
 
     await expect(create(makeEndpoint(Sign, BASIC256))).rejects.toThrow('not supported')
     await expect(create(makeEndpoint(None))).rejects.toThrow('invalid MessageSecurityMode')
@@ -159,9 +162,11 @@ describe('createChannelSecurity', () => {
     const store = await createStore()
     await store.addTrusted(server.certificate)
 
-    await expect(createChannelSecurity(makeEndpoint(Sign), URL, undefined, store)).rejects.toThrow(
-      'requires a client certificate',
-    )
+    const identities = await OwnIdentities.load(undefined, store)
+
+    await expect(
+      createChannelSecurity(makeEndpoint(Sign), URL, undefined, store, identities),
+    ).rejects.toThrow('requires a client certificate')
   })
 })
 
@@ -228,7 +233,7 @@ describe('SessionHandler.createNewSession', () => {
         authToken: NodeId.newNumeric(0, 2),
         endpoint: makeEndpoint(Sign),
         serverEndpoints: [makeEndpoint(Sign), makeEndpoint(SignAndEncrypt)],
-        serverNonce: null,
+        activationData: {},
       }),
       recreate: () => service,
       activateSession: vi.fn(),
@@ -287,7 +292,7 @@ describe('SessionService.createSession on a secured channel', () => {
   }
 
   it('returns the nonce to sign when the server proved its identity', async () => {
-    expect((await createSession()).serverNonce).toHaveLength(32)
+    expect((await createSession()).activationData.serverNonce).toHaveLength(32)
   })
 
   it.each<[string, (response: CreateSessionResponse) => void, string]>([
@@ -314,15 +319,16 @@ describe('Session.activateSession with a password', () => {
         if (result) {
           throw result
         }
-        return createSessionNonce()
+        return { serverNonce: createSessionNonce() }
       },
+      getLocalIdentity: () => client,
     }
     const session = new Session(
       1,
       NodeId.newNumeric(0, 2),
       endpoint,
       service as unknown as SessionService,
-      createSessionNonce(),
+      { serverNonce: createSessionNonce() },
     )
     const outcome = await session
       .activateSession(UserIdentity.newWithUserName('user', password))

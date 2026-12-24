@@ -1,8 +1,9 @@
 import { EndpointDescription, IssuedIdentityToken, NodeId, UserIdentityToken, UserTokenTypeEnum } from "opcjs-base";
+import type { ActivationData } from "./activationData";
 import { IssuerConfiguration } from "../configuration/issuerConfiguration";
 import { SessionService } from "../services/sessionService";
 import { UserIdentity } from "../userIdentity";
-import { omitAlgorithmOfLongPassword, protectUserToken } from "./userTokenProtection";
+import { omitAlgorithmOfLongPassword, protectUserToken, selectTokenPolicy } from "./userTokenProtection";
 
 export class Session {
     async activateSession(identity: UserIdentity): Promise<void> {
@@ -10,7 +11,7 @@ export class Session {
         const identityToken = identity.getUserIdentityToken();
         const token = Object.assign(Object.create(Object.getPrototypeOf(identityToken)), identityToken) as UserIdentityToken;
         const tokenType = identity.getTokenType();
-        const tokenPolicy = this.endpoint.userIdentityTokens?.find(t => t.tokenType === tokenType);
+        const tokenPolicy = selectTokenPolicy(this.endpoint, tokenType);
         if (!tokenPolicy) {
             throw new Error(`UserIdentityToken of type ${tokenType} not supported by server`);
         }
@@ -30,15 +31,31 @@ export class Session {
             issuerToken.tokenData = new TextEncoder().encode(tokenData.json);
         }
 
-        const secretFormat = await protectUserToken(token, tokenPolicy, this.endpoint, this.serverNonce);
+        const { serverNonce, serverEphemeralKey } = this.activationData;
+        const secretFormat = await protectUserToken(
+            token, tokenPolicy, this.endpoint, serverNonce, this.sessionServices.getLocalIdentity(), serverEphemeralKey,
+        );
         try {
-            this.serverNonce = await this.sessionServices.activateSession(token, this.serverNonce);
+            await this.activate(token);
         } catch (error) {
             if (!omitAlgorithmOfLongPassword(token, secretFormat, error)) {
                 throw error;
             }
-            this.serverNonce = await this.sessionServices.activateSession(token, this.serverNonce);
+            await this.activate(token);
         }
+        if (secretFormat === 'eccEncryptedSecret' && this.activationData.serverEphemeralKey === serverEphemeralKey) {
+            // The server accepts a key only once, and did not return a new one.
+            this.activationData = { ...this.activationData, serverEphemeralKey: undefined };
+        }
+    }
+
+    private async activate(token: UserIdentityToken): Promise<void> {
+        const received = await this.sessionServices.activateSession(token, this.activationData);
+        this.activationData = {
+            ...this.activationData,
+            serverNonce: received.serverNonce,
+            serverEphemeralKey: received.serverEphemeralKey ?? this.activationData.serverEphemeralKey,
+        };
     }
 
     getAuthToken(): NodeId {
@@ -53,9 +70,9 @@ export class Session {
         return this.endpoint;
     }
 
-    /** Last nonce received from the server; needed to activate the session again. */
-    getServerNonce(): Uint8Array | null {
-        return this.serverNonce;
+    /** What is needed to activate the session again, e.g. on another channel. */
+    getActivationData(): ActivationData {
+        return this.activationData;
     }
 
     /**
@@ -89,5 +106,5 @@ export class Session {
         private authToken: NodeId,
         private endpoint: EndpointDescription,
         private sessionServices: SessionService,
-        private serverNonce: Uint8Array | null = null) { }
+        private activationData: ActivationData = {}) { }
 }

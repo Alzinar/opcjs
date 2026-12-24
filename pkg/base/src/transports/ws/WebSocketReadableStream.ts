@@ -78,7 +78,7 @@ export class WebSocketReadableStream extends ReadableStream<Uint8Array> {
   }
 
   private sourceOnCancel(reason: unknown): void {
-    this.logger.warn("ReadableStream cancelled:", reason);
+    this.logger.debug("ReadableStream cancelled:", reason);
     // The controller must not be used any more. A pending pull would do so on the next event of the
     // socket, at the latest when it is closed, and throw out of the event handler. On a server,
     // that would end the process.

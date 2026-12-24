@@ -1,18 +1,12 @@
 import { getThumbprint } from '../certificates/certificateCrypto.js'
 import { BinaryWriter } from '../codecs/binary/binaryWriter.js'
-import { NodeId } from '../types/nodeId.js'
 import { concatBytes } from '../utils/bytes.js'
 
+import { encodeSecretHeader, encodeSecretPayload } from './encryptedSecret.js'
 import type { SecurityPolicy, SymmetricAlgorithms } from './securityPolicy.js'
 
-/** NodeId of the RsaEncryptedSecret DataType (OPC 10000-6 A.3). */
-const RSA_ENCRYPTED_SECRET_TYPE_ID = NodeId.newNumeric(0, 17545)
-
-/** EncodingMask of an ExtensionObject with a ByteString body. */
-const BINARY_BODY = 1
-
-const LENGTH_FIELD_SIZE = 4
-const PADDING_SIZE_FIELD_SIZE = 2
+/** Identifier of the RsaEncryptedSecret DataType in namespace 0 (OPC 10000-6 A.3). */
+const RSA_ENCRYPTED_SECRET_TYPE_ID = 17545
 
 type SecretKeys = { signingKey: Uint8Array; encryptingKey: Uint8Array; iv: Uint8Array }
 
@@ -30,19 +24,6 @@ function encodeKeyData(keys: SecretKeys): Uint8Array {
   writer.writeByteString(keys.signingKey)
   writer.writeByteString(keys.encryptingKey)
   writer.writeByteString(keys.iv)
-  return writer.getData()
-}
-
-/** Encodes nonce and secret, padded to a multiple of `blockSize` (Table 183). */
-function encodePayload(nonce: Uint8Array, secret: Uint8Array, blockSize: number): Uint8Array {
-  const length =
-    LENGTH_FIELD_SIZE + nonce.length + LENGTH_FIELD_SIZE + secret.length + PADDING_SIZE_FIELD_SIZE
-  const paddingSize = (blockSize - (length % blockSize)) % blockSize
-  const writer = new BinaryWriter(length + paddingSize)
-  writer.writeByteString(nonce)
-  writer.writeByteString(secret)
-  writer.writeBytes(new Uint8Array(paddingSize).fill(paddingSize))
-  writer.writeUInt16(paddingSize)
   return writer.getData()
 }
 
@@ -75,24 +56,18 @@ export async function encryptRsaSecret(
     algorithms.encrypt(
       keys.encryptingKey,
       keys.iv,
-      encodePayload(serverNonce, secret, algorithms.blockSize),
+      encodeSecretPayload(serverNonce, secret, algorithms.blockSize),
     ),
   ])
 
-  const body = new BinaryWriter()
-  body.writeString(policy.uri)
-  body.writeByteString(thumbprint)
-  body.writeDateTime(new Date())
-  body.writeUInt16(encryptedKeyData.length)
-  body.writeBytes(encryptedKeyData)
-
-  const bodyLength = body.getLength() + encryptedPayload.length + algorithms.signatureLength
-  const header = new BinaryWriter()
-  header.writeNodeId(RSA_ENCRYPTED_SECRET_TYPE_ID)
-  header.writeByte(BINARY_BODY)
-  header.writeInt32(bodyLength)
-
+  const header = encodeSecretHeader({
+    typeId: RSA_ENCRYPTED_SECRET_TYPE_ID,
+    securityPolicyUri: policy.uri,
+    certificate: thumbprint,
+    keyData: encryptedKeyData,
+    remainingLength: encryptedPayload.length + algorithms.signatureLength,
+  })
   // The signature covers everything before it, including the header.
-  const signedData = concatBytes(header.getData(), body.getData(), encryptedPayload)
+  const signedData = concatBytes(header, encryptedPayload)
   return concatBytes(signedData, await algorithms.sign(keys.signingKey, signedData))
 }

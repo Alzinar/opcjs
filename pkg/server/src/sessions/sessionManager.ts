@@ -6,9 +6,9 @@ import {
   MessageSecurityModeEnum,
   NodeId,
   StatusCode,
-  verifySessionSignature,
+  verifyClientSignature,
 } from 'opcjs-base'
-import type { ExtensionObject, ILogger, SignatureData } from 'opcjs-base'
+import type { ExtensionObject, ILogger, SessionNonces, SignatureData } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
@@ -74,8 +74,7 @@ export class SessionManager {
   /**
    * Creates a new (not yet activated) session.
    *
-   * Generates a unique `sessionId`, `authenticationToken`, and 32-byte
-   * `serverNonce`.  Clamps `requestedTimeoutMs` to the configured
+   * Generates a unique `sessionId` and `authenticationToken`.  Clamps `requestedTimeoutMs` to the configured
    * `[minSessionTimeoutMs, maxSessionTimeoutMs]` range.
    *
    * Throws {@link SessionError} with `StatusCode.BadTooManySessions` when the
@@ -84,11 +83,13 @@ export class SessionManager {
    * @param channelId - channelId of the secure channel from which the request arrived
    * @param requestedTimeoutMs - client-requested session timeout in milliseconds
    * @param security - security of that channel
+   * @param nonces - nonces of the CreateSession request and response
    */
   createSession(
     channelId: number,
     requestedTimeoutMs: number,
     security = ChannelSecurity.none,
+    nonces: SessionNonces = { clientNonce: new Uint8Array(0), serverNonce: createSessionNonce() },
   ): Session {
     if (this.sessions.size >= this.config.maxSessions) {
       throw new SessionError(
@@ -109,7 +110,7 @@ export class SessionManager {
     const session: Session = {
       sessionId,
       authenticationToken,
-      serverNonce: createSessionNonce(),
+      ...nonces,
       security,
       revisedTimeoutMs,
       boundChannelId: channelId,
@@ -144,7 +145,7 @@ export class SessionManager {
   ): Promise<void> {
     const session = this.findSession(authToken)
     const ownCertificate = security.certificates?.local.certificate ?? new Uint8Array(0)
-    if (!(await verifySessionSignature(security, signature, ownCertificate, session.serverNonce))) {
+    if (!(await verifyClientSignature(security, signature, ownCertificate, session))) {
       throw new SessionError(
         'The client signature is missing or invalid',
         StatusCode.BadApplicationSignatureInvalid,

@@ -16,14 +16,10 @@ import {
   exportPrivateKeyPkcs8,
   generateSelfSignedCertificate,
 } from '../../src/certificates/certificateCrypto'
-import { decryptAes256Cbc, encryptAes256Cbc, importAes256CbcKey } from '../../src/cryption/aes256Cbc'
+import { decryptAesCbc, encryptAesCbc, importAesCbcKey } from '../../src/cryption/aesCbc'
 import { importHmacSha256Key, signHmacSha256, verifyHmacSha256 } from '../../src/cryption/hmacSha256'
 import { derivePSha256 } from '../../src/cryption/pSha256'
-import {
-  importRsaPkcs15Sha256PublicKey,
-  signRsaPkcs15Sha256,
-  verifyRsaPkcs15Sha256,
-} from '../../src/cryption/rsaPkcs15Sha256'
+import { rsaPkcs15Sha256 } from '../../src/cryption/signatureAlgorithms'
 import { SecurityChecksFailedError } from '../../src/cryption/securityChecksFailedError'
 
 function bytes(length: number): Uint8Array {
@@ -35,14 +31,14 @@ describe('AES256-CBC', () => {
     const rawKey = bytes(32)
     const iv = bytes(16)
     const plainText = bytes(length)
-    const key = await importAes256CbcKey(rawKey)
+    const key = await importAesCbcKey(rawKey, 32)
     const cipher = createCipheriv('aes-256-cbc', rawKey, iv).setAutoPadding(false)
     const expected = new Uint8Array(Buffer.concat([cipher.update(plainText), cipher.final()]))
 
-    const cipherText = await encryptAes256Cbc(key, iv, plainText)
+    const cipherText = await encryptAesCbc(key, iv, plainText)
 
     expect(cipherText).toEqual(expected)
-    expect(await decryptAes256Cbc(key, iv, cipherText)).toEqual(plainText)
+    expect(await decryptAesCbc(key, iv, cipherText)).toEqual(plainText)
     const decipher = createDecipheriv('aes-256-cbc', rawKey, iv).setAutoPadding(false)
     expect(new Uint8Array(Buffer.concat([decipher.update(cipherText), decipher.final()]))).toEqual(
       plainText,
@@ -50,19 +46,19 @@ describe('AES256-CBC', () => {
   })
 
   it.each([0, 15, 17])('rejects ciphertext of %i bytes', async (length) => {
-    const key = await importAes256CbcKey(bytes(32))
-    await expect(decryptAes256Cbc(key, bytes(16), bytes(length))).rejects.toThrow(
+    const key = await importAesCbcKey(bytes(32), 32)
+    await expect(decryptAesCbc(key, bytes(16), bytes(length))).rejects.toThrow(
       SecurityChecksFailedError,
     )
   })
 
   it('refuses to encrypt data that is not a multiple of the block size', async () => {
-    const key = await importAes256CbcKey(bytes(32))
-    await expect(encryptAes256Cbc(key, bytes(16), bytes(17))).rejects.toThrow(RangeError)
+    const key = await importAesCbcKey(bytes(32), 32)
+    await expect(encryptAesCbc(key, bytes(16), bytes(17))).rejects.toThrow(RangeError)
   })
 
   it('rejects keys that are not 256 bits long', async () => {
-    await expect(importAes256CbcKey(bytes(16))).rejects.toThrow(RangeError)
+    await expect(importAesCbcKey(bytes(16), 32)).rejects.toThrow(RangeError)
   })
 })
 
@@ -109,14 +105,14 @@ describe('RSA-PKCS15-SHA2-256', () => {
     const pkcs8 = Buffer.from(await exportPrivateKeyPkcs8(keyPair.privateKey))
     const nodePrivateKey = createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' })
     const nodePublicKey = new X509Certificate(certificateDer).publicKey
-    const publicKey = await importRsaPkcs15Sha256PublicKey(certificateDer)
+    const publicKey = await rsaPkcs15Sha256.importPublicKey(certificateDer)
     const data = bytes(300)
 
-    const signature = await signRsaPkcs15Sha256(keyPair.privateKey, data)
+    const signature = await rsaPkcs15Sha256.sign(keyPair.privateKey, data)
 
     expect(nodeVerify('sha256', data, nodePublicKey, signature)).toBe(true)
     const nodeSignature = new Uint8Array(nodeSign('sha256', data, nodePrivateKey))
-    expect(await verifyRsaPkcs15Sha256(publicKey, data, nodeSignature)).toBe(true)
-    expect(await verifyRsaPkcs15Sha256(publicKey, bytes(300), nodeSignature)).toBe(false)
+    expect(await rsaPkcs15Sha256.verify(publicKey, data, nodeSignature)).toBe(true)
+    expect(await rsaPkcs15Sha256.verify(publicKey, bytes(300), nodeSignature)).toBe(false)
   })
 })

@@ -1,4 +1,4 @@
-import type { ChunkSecurity } from '../cryption/chunkSecurity.js'
+import type { ChunkProtection } from '../cryption/chunkProtection.js'
 import { StatusCode } from '../types/statusCode.js'
 
 import { SecureChannelError } from './secureChannelError.js'
@@ -6,7 +6,7 @@ import { SecureChannelError } from './secureChannelError.js'
 /** A SecurityToken with the security of the messages sent under it. */
 export type SecurityToken = {
   tokenId: number
-  security: ChunkSecurity
+  security: ChunkProtection
   /** Lifetime in milliseconds, starting when the token is added. */
   lifetimeMs: number
 }

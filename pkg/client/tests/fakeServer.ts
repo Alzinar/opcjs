@@ -79,9 +79,10 @@ export class FakeChannel implements ISecureChannel {
     readonly requestTimeoutMs: number,
   ) {}
 
-  close = (): void => {
+  close = (): boolean => {
     this.isClosed = true
     for (const reject of this.pending) reject(new RequestAbandonedError())
+    return false
   }
 
   /** The connection ends without the client having closed it. */

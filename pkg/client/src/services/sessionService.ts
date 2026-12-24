@@ -1,15 +1,17 @@
 import {
-    areBytesEqual, createSessionNonce, isSessionNonceValid, signSessionData, splitCertificateChain, verifySessionSignature,
-    ActivateSessionRequest, ActivateSessionResponse, ApplicationDescription, ApplicationTypeEnum,
+    areBytesEqual, createClientSignature, createEphemeralKeyRequest, createSessionNonce, isSessionNonceValid, readEphemeralKey,
+    splitCertificateChain, verifyServerSignature,
+    ActivateSessionRequest, ActivateSessionResponse, type ApplicationIdentity, ApplicationDescription, ApplicationTypeEnum,
     CancelRequest, CancelResponse, ChannelSecurity,
     CloseSessionRequest, CloseSessionResponse,
     Configuration, CreateSessionRequest, CreateSessionResponse, EndpointDescription, ExtensionObject,
     getLogger,
-    ISecureChannel, LocalizedText, NodeId, ServiceError, SignatureData, SignedSoftwareCertificate, StatusCode,
+    ISecureChannel, LocalizedText, NodeId, type RequestHeader, type ResponseHeader, ServiceError, SignatureData, SignedSoftwareCertificate, StatusCode,
     StatusCodeToString, UserIdentityToken,
 } from "opcjs-base";
 import { ServiceBase } from "./serviceBase";
 import { waitAtMost } from "../waitAtMost.js";
+import type { ActivationData } from "../sessions/activationData.js";
 import { CERTIFICATE_REQUIRED_STATUS_CODES, CertificateRequiredError } from "../sessions/certificateRequiredError.js";
 
 /** How long to wait for the server to close a Session that could not be used, in milliseconds. */
@@ -23,8 +25,8 @@ export type CreatedSession = {
     endpoint: EndpointDescription
     /** All endpoints of the server. */
     serverEndpoints: EndpointDescription[]
-    /** Nonce to sign when activating the session. */
-    serverNonce: Uint8Array | null
+    /** What is needed to activate the session. */
+    activationData: ActivationData
 }
 
 export class SessionService extends ServiceBase {
@@ -39,7 +41,7 @@ export class SessionService extends ServiceBase {
      *   code, the caller should retry with a `Uint8Array` certificate (OPC UA 1.0
      *   fallback — see `CertificateRequiredError`).
      *   On a secured channel it must be the certificate of the channel.
-     * @returns The session ID, authentication token, endpoints and server nonce.
+     * @returns The session ID, authentication token, endpoints and what is needed to activate the session.
      * @throws {CertificateRequiredError} when the server demands a client certificate.
      */
     async createSession(clientCertificate: Uint8Array | null = null): Promise<CreatedSession> {
@@ -55,7 +57,7 @@ export class SessionService extends ServiceBase {
         clientDescription.discoveryUrls = new Array<string>();
 
         const request = new CreateSessionRequest();
-        request.requestHeader = this.createRequestHeader();
+        request.requestHeader = this.createSessionRequestHeader();
         request.clientDescription = clientDescription;
         request.serverUri = '';
         request.endpointUrl = this.secureChannel.getEndpointUrl();
@@ -89,7 +91,14 @@ export class SessionService extends ServiceBase {
             if (security.certificates && clientNonce) {
                 await this.verifyServerIdentity(castedResponse, security, clientCertificate, clientNonce);
             }
-            return this.readCreatedSession(castedResponse);
+            return {
+                ...this.readCreatedSession(castedResponse),
+                activationData: {
+                    clientNonce: clientNonce ?? undefined,
+                    serverNonce: castedResponse.serverNonce ?? undefined,
+                    serverEphemeralKey: await this.readServerKey(castedResponse.responseHeader),
+                },
+            };
         } catch (error) {
             await this.recreate(castedResponse.authenticationToken).closeUnusedSession();
             throw error;
@@ -97,7 +106,7 @@ export class SessionService extends ServiceBase {
     }
 
     /** Selects the endpoint of the created Session that the client is connected to. */
-    private readCreatedSession(response: CreateSessionResponse): CreatedSession {
+    private readCreatedSession(response: CreateSessionResponse): Omit<CreatedSession, 'activationData'> {
         // The URL the client actually used to connect.
         const clientConnectionUrl = new URL(this.secureChannel.getEndpointUrl())
         const securityMode = this.secureChannel.getSecurityMode()
@@ -148,7 +157,6 @@ export class SessionService extends ServiceBase {
             authToken: response.authenticationToken,
             endpoint: serverEndpoint,
             serverEndpoints: response.serverEndpoints ?? [],
-            serverNonce: response.serverNonce ?? null,
         };
     }
 
@@ -167,11 +175,13 @@ export class SessionService extends ServiceBase {
         if (!areBytesEqual(serverCertificate, channelCertificate)) {
             throw new Error("The server certificate of the Session differs from the one of the SecureChannel");
         }
-        if (!isSessionNonceValid(response.serverNonce)) {
+        const { serverNonce } = response;
+        if (!isSessionNonceValid(serverNonce)) {
             throw new Error("The server nonce in CreateSessionResponse has an invalid length");
         }
         const sentCertificate = clientCertificate ?? new Uint8Array(0);
-        if (!await verifySessionSignature(security, response.serverSignature, sentCertificate, clientNonce)) {
+        const nonces = { clientNonce, serverNonce };
+        if (!await verifyServerSignature(security, response.serverSignature, sentCertificate, nonces)) {
             throw new Error("The server signature in CreateSessionResponse is invalid");
         }
     }
@@ -179,11 +189,14 @@ export class SessionService extends ServiceBase {
     /**
      * Activates an existing session using the supplied identity token (OPC UA Part 4, Section 5.7.3).
      * @param identityToken - User identity token (anonymous, username/password, certificate, or issued token).
-     * @param serverNonce - Last nonce received from the server. Signing it proves that this client
-     *   owns its certificate; not needed for SecurityPolicy None.
-     * @returns The nonce for the next activation.
+     * @param activationData - Nonces of the session. Signing them proves that this client owns its
+     *   certificate; not needed for SecurityPolicy None.
+     * @returns What the server provided for the next activation.
      */
-    async activateSession(identityToken: UserIdentityToken, serverNonce: Uint8Array | null = null): Promise<Uint8Array | null> {
+    async activateSession(
+        identityToken: UserIdentityToken,
+        { clientNonce, serverNonce }: ActivationData = {},
+    ): Promise<Pick<ActivationData, 'serverNonce' | 'serverEphemeralKey'>> {
         const security = this.secureChannel.getSecurity();
 
         // Only tokens with an own key are signed, and none of the supported types has one.
@@ -192,8 +205,11 @@ export class SessionService extends ServiceBase {
         userTokenSignature.signature = null;
 
         const request = new ActivateSessionRequest();
-        request.requestHeader = this.createRequestHeader();
-        request.clientSignature = await signSessionData(security, serverNonce ?? new Uint8Array(0));
+        request.requestHeader = this.createSessionRequestHeader();
+        request.clientSignature = await createClientSignature(security, {
+            clientNonce: clientNonce ?? new Uint8Array(0),
+            serverNonce: serverNonce ?? new Uint8Array(0),
+        });
         request.clientSoftwareCertificates = new Array<SignedSoftwareCertificate>();
         request.localeIds = ['en-US'];
         request.userIdentityToken = ExtensionObject.newBinary(identityToken);
@@ -207,13 +223,51 @@ export class SessionService extends ServiceBase {
             throw new ServiceError(`ActivateSessionRequest failed: ${StatusCodeToString(activateResult)}`, activateResult);
         }
 
-        const newServerNonce = activateResponse?.serverNonce ?? null;
+        const newServerNonce = activateResponse?.serverNonce ?? undefined;
         if (security.certificates && !isSessionNonceValid(newServerNonce)) {
             throw new Error("The server nonce in ActivateSessionResponse has an invalid length");
         }
 
         this.logger.debug("Session activated.");
-        return newServerNonce;
+        return {
+            serverNonce: newServerNonce,
+            serverEphemeralKey: await this.readServerKey(activateResponse?.responseHeader),
+        };
+    }
+
+    /** Certificate and keys of this client that secure the channel; undefined without security. */
+    getLocalIdentity(): ApplicationIdentity | undefined {
+        return this.secureChannel.getSecurity().certificates?.local;
+    }
+
+    /**
+     * Creates the header of a CreateSession or ActivateSession request. With SecureChannelEnhancements,
+     * it asks for the ephemeral key needed to encrypt the secret of a user token. Such a token uses the
+     * SecurityPolicy of the channel, as every other one needs another kind of key, or no such key
+     * (OPC UA Part 4, Section 7.41 and Part 6, Section 6.8.2).
+     */
+    private createSessionRequestHeader(): RequestHeader {
+        const header = this.createRequestHeader();
+        const { policy } = this.secureChannel.getSecurity();
+        if (policy.enhancements) {
+            header.additionalHeader = createEphemeralKeyRequest(policy);
+        }
+        return header;
+    }
+
+    /**
+     * Reads the ephemeral key of the server from a response. A missing or invalid key is no failure
+     * yet, since only tokens with a secret need it. Without a key, these are not sent.
+     */
+    private async readServerKey(header: ResponseHeader | undefined): Promise<Uint8Array | undefined> {
+        const { policy, certificates } = this.secureChannel.getSecurity();
+        if (!policy.enhancements || !certificates) return undefined;
+        try {
+            return await readEphemeralKey(header?.additionalHeader, policy, certificates.remoteCertificate);
+        } catch (error) {
+            this.logger.warn("No ephemeral key to encrypt user tokens with:", error);
+            return undefined;
+        }
     }
 
     /**

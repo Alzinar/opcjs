@@ -18,4 +18,4 @@ The RSAES-PKCS1-v1_5 scheme has known weaknesses and is not recommended.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

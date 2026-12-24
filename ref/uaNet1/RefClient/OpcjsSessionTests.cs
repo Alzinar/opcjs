@@ -93,13 +93,12 @@ public sealed class OpcjsSessionTests(OpcjsServerFixture server)
     /// (OPC 10000-4 §5.6.2).
     /// </summary>
     [Theory]
-    [InlineData(MessageSecurityMode.None)]
-    [InlineData(MessageSecurityMode.Sign)]
-    [InlineData(MessageSecurityMode.SignAndEncrypt)]
-    public async Task KeepsWorkingWhenTheSecurityTokenIsRenewed(MessageSecurityMode mode)
+    [InlineData(SecurityPolicies.None, MessageSecurityMode.None)]
+    [MemberData(nameof(SecuredChannels.All), MemberType = typeof(SecuredChannels))]
+    public async Task KeepsWorkingWhenTheSecurityTokenIsRenewed(string securityPolicy, MessageSecurityMode mode)
     {
         const int tokenLifetimeMs = 2_000;
-        using ISession session = await server.ConnectAsync(mode, tokenLifetimeMs);
+        using ISession session = await server.ConnectAsync(mode, securityPolicy, tokenLifetimeMs);
         try
         {
             var channel = (ISecureChannel)session.TransportChannel;
@@ -130,11 +129,11 @@ public sealed class OpcjsSessionTests(OpcjsServerFixture server)
     /// on (OPC 10000-4 §5.7.3 and §6.7).
     /// </summary>
     [Theory]
-    [InlineData(MessageSecurityMode.None)]
-    [InlineData(MessageSecurityMode.SignAndEncrypt)]
-    public async Task ResumesItsSessionAfterAConnectionLoss(MessageSecurityMode mode)
+    [InlineData(SecurityPolicies.None, MessageSecurityMode.None)]
+    [MemberData(nameof(SecuredChannels.Encrypted), MemberType = typeof(SecuredChannels))]
+    public async Task ResumesItsSessionAfterAConnectionLoss(string securityPolicy, MessageSecurityMode mode)
     {
-        using ISession session = await server.ConnectAsync(mode);
+        using ISession session = await server.ConnectAsync(mode, securityPolicy);
         try
         {
             NodeId sessionId = session.SessionId;

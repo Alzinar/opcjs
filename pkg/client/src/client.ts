@@ -16,10 +16,12 @@ import {
   ServerStateEnum,
   type ServerStatusDataType,
   type EndpointDescription,
+  type CertificateKeyType,
   type ICertificateStore,
   ChannelSecurity,
   createDefaultCertificateStore,
   type ExtensionObject,
+  findSecurityPolicy,
   MAX_TIMER_DELAY_MS,
   StatusCode,
 } from 'opcjs-base'
@@ -58,6 +60,7 @@ import {
   isUnsecured,
   selectSecuredEndpoint,
 } from './endpointSecurity.js'
+import { hasConfiguredCertificates, OwnIdentities } from './ownIdentities.js'
 import { SECURITY_POLICY_NONE_URI } from './securityConfiguration.js'
 import { AttributeService } from './services/attributeService.js'
 import { ReadValueResult } from './readValueResult.js'
@@ -884,7 +887,7 @@ export class Client {
         previous.getSessionId(),
         previous.getEndpoint(),
         this.identity,
-        previous.getServerNonce(),
+        previous.getActivationData(),
       )
       if (reactivated) {
         this.logger.info('Existing session successfully reactivated on new channel.')
@@ -924,18 +927,33 @@ export class Client {
    * default certificate store always holds a valid own `ApplicationInstanceCertificate`,
    * generating a self-signed one on first use when none exists yet — so every deployed
    * instance has a unique certificate identity without requiring manual installation steps.
+   * Every kind of key needs its own certificate (OPC 10000-6 §6.8.1).
    *
    * Only applied to the client's own default store (Node `FileSystemCertificateStore` /
    * browser `IndexedDbCertificateStore`); a caller-supplied `securityConfiguration.certificateStore`
    * is assumed to already be provisioned by its owner.
    */
-  private async ensureDefaultOwnCertificate(store: ICertificateStore): Promise<void> {
-    if (await store.getOwn()) return
-    this.logger.info('No ApplicationInstanceCertificate found in the default certificate store; generating one.')
-    await store.generateOwn({
-      applicationUri: this.configuration.applicationUri,
-      commonName: this.configuration.applicationName,
-    })
+  private async ensureDefaultOwnCertificate(
+    store: ICertificateStore,
+    keyType: CertificateKeyType = 'rsa',
+  ): Promise<void> {
+    try {
+      if (await store.getOwn(keyType)) return
+    } catch (error) {
+      // Not replaced, as servers may already trust it. Policies that need it report the failure.
+      this.logger.warn(`The own certificate of the type ${keyType} cannot be read:`, error)
+      return
+    }
+    this.logger.info(
+      `No ApplicationInstanceCertificate with a key of the type ${keyType} found in the default certificate store; generating one.`,
+    )
+    await store.generateOwn(
+      {
+        applicationUri: this.configuration.applicationUri,
+        commonName: this.configuration.applicationName,
+      },
+      keyType,
+    )
   }
 
   /** Opens a channel with the security demanded by the selected endpoint and the configuration. */
@@ -954,25 +972,43 @@ export class Client {
   /** Determines policy, mode and certificates, discovering a suitable endpoint if necessary. */
   private async resolveChannelSecurity(attempts: ConnectionAttempts): Promise<ChannelSecurity> {
     const securityConfiguration = this.configuration.securityConfiguration
-    let endpoint = this.selectedEndpoint
-    if (!endpoint && isSecurityRequired(securityConfiguration)) {
-      endpoint = selectSecuredEndpoint(
+    const selected = this.selectedEndpoint
+    if (selected ? isUnsecured(selected) : !isSecurityRequired(securityConfiguration)) {
+      return ChannelSecurity.none
+    }
+    const store = await attempts.waitFor(this.resolveCertificateStore())
+    if (selected) {
+      await attempts.waitFor(this.ensureCertificateFor(selected, store))
+    }
+    const identities = await attempts.waitFor(OwnIdentities.load(securityConfiguration, store))
+    const endpoint =
+      selected ??
+      selectSecuredEndpoint(
         await this.discoverEndpoints(attempts),
         this.endpointUrl,
         securityConfiguration?.messageSecurityMode,
+        identities,
       )
-    }
-    if (!endpoint || isUnsecured(endpoint)) {
-      return ChannelSecurity.none
-    }
     return attempts.waitFor(
-      createChannelSecurity(
-        endpoint,
-        this.endpointUrl,
-        securityConfiguration,
-        await attempts.waitFor(this.resolveCertificateStore()),
-      ),
+      createChannelSecurity(endpoint, this.endpointUrl, securityConfiguration, store, identities),
     )
+  }
+
+  /**
+   * Generates the kind of certificate that the SecurityPolicy of `endpoint` requires, if the default
+   * certificate store is used and has none. The owner of any other store has to provide it.
+   */
+  private async ensureCertificateFor(
+    endpoint: EndpointDescription,
+    store: ICertificateStore,
+  ): Promise<void> {
+    const keyType = findSecurityPolicy(endpoint.securityPolicyUri)?.certificateKeyType
+    const { securityConfiguration } = this.configuration
+    const isDefaultUsed =
+      store === this.certificateStore && !hasConfiguredCertificates(securityConfiguration)
+    if (isDefaultUsed && keyType) {
+      await this.ensureDefaultOwnCertificate(store, keyType)
+    }
   }
 
   /**

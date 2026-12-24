@@ -1,7 +1,7 @@
 # SymmetricEncryptionAlgorithm_AES128-CBC
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -21,4 +21,4 @@ The URI is http://www.w3.org/2001/04/xmlenc#aes128-cbc.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Implemented on WebCrypto in `pkg/base/src/cryption/aesCbc.ts`. SecurityPolicy Aes128_Sha256_RsaOaep (`pkg/base/src/security/securityPolicyAes128Sha256RsaOaep.ts`) uses it, in client and server.

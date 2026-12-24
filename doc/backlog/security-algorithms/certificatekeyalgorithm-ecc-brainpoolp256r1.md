@@ -23,4 +23,4 @@ Other CAs may use P384r1.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

@@ -1,24 +1,49 @@
 import 'reflect-metadata'
 import * as x509 from '@peculiar/x509'
 
+import { CERTIFICATE_KEY_TYPES } from './certificateKeyType.js'
+import type { CertificateKeyType } from './certificateKeyType.js'
 import type { CertificateSubject, CertificateValidationResult, ICertificateStore } from './iCertificateStore.js'
 
 // `@peculiar/x509` works isomorphically on top of WebCrypto but needs a provider
 // wired in once; the global `crypto` is available in both browsers and Node >= 19.
 x509.cryptoProvider.set(crypto)
 
-/** WebCrypto key-generation parameters used for all OPC UA application instance certificates. */
-export const CERTIFICATE_KEY_GEN_ALGORITHM: RsaHashedKeyGenParams = {
-  name: 'RSASSA-PKCS1-v1_5',
-  modulusLength: 2048,
-  publicExponent: new Uint8Array([1, 0, 1]),
-  hash: 'SHA-256',
+type KeyParameters = {
+  keyGeneration: RsaHashedKeyGenParams | (EcKeyGenParams & EcdsaParams) | { name: 'Ed25519' }
+  keyUsages: x509.KeyUsageFlags
 }
 
-/** WebCrypto signing/import algorithm matching {@link CERTIFICATE_KEY_GEN_ALGORITHM}. */
-export const CERTIFICATE_SIGNING_ALGORITHM: RsaHashedImportParams = {
-  name: 'RSASSA-PKCS1-v1_5',
-  hash: 'SHA-256',
+/** Key usages that OPC 10000-6 §6.2.2, Table 50 demands for ECC keys. */
+const ECC_KEY_USAGES = x509.KeyUsageFlags.digitalSignature
+
+/**
+ * WebCrypto parameters of the generated keys and certificates. The hashes are the ones that the
+ * SecurityPolicies allow for certificates with these keys ("CertificateSignatureAlgorithm_…").
+ */
+const KEY_PARAMETERS: Record<CertificateKeyType, KeyParameters> = {
+  rsa: {
+    keyGeneration: {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    keyUsages:
+      x509.KeyUsageFlags.digitalSignature |
+      x509.KeyUsageFlags.nonRepudiation |
+      x509.KeyUsageFlags.keyEncipherment |
+      x509.KeyUsageFlags.dataEncipherment,
+  },
+  nistP256: {
+    keyGeneration: { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' },
+    keyUsages: ECC_KEY_USAGES,
+  },
+  nistP384: {
+    keyGeneration: { name: 'ECDSA', namedCurve: 'P-384', hash: 'SHA-384' },
+    keyUsages: ECC_KEY_USAGES,
+  },
+  curve25519: { keyGeneration: { name: 'Ed25519' }, keyUsages: ECC_KEY_USAGES },
 }
 
 /** Parses a DER-encoded X.509 certificate. Throws if the bytes are not a valid certificate. */
@@ -75,10 +100,18 @@ function readDerSequenceLength(data: Uint8Array): number {
   return headerLength + contentLength
 }
 
-/** Returns the SHA-1 thumbprint that identifies a certificate on the wire (OPC 10000-6 §6.7.2.3). */
-export async function getThumbprint(certificateDer: Uint8Array): Promise<Uint8Array> {
+/**
+ * Returns the thumbprint of a certificate, which is the hash of its DER encoding.
+ *
+ * @param hash - Default: SHA-1, which identifies certificates on the wire with every SecurityPolicy
+ *   (OPC 10000-6 §6.7.2.3, Table 58).
+ */
+export async function getThumbprint(
+  certificateDer: Uint8Array,
+  hash: 'SHA-1' | 'SHA-256' | 'SHA-384' = 'SHA-1',
+): Promise<Uint8Array> {
   return new Uint8Array(
-    await crypto.subtle.digest('SHA-1', certificateDer as Uint8Array<ArrayBuffer>),
+    await crypto.subtle.digest(hash, certificateDer as Uint8Array<ArrayBuffer>),
   )
 }
 
@@ -150,14 +183,18 @@ function randomSerialNumberHex(): string {
 }
 
 /**
- * Generates a self-signed OPC UA application instance certificate + RSA key pair
+ * Generates a self-signed OPC UA application instance certificate + key pair
  * (OPC 10000-6 §6.2). Used by both `FileSystemCertificateStore.generateOwn` and
  * `IndexedDbCertificateStore.generateOwn` so the generation logic exists once.
+ *
+ * @param keyType - Kind of the key. Default: RSA with 2048 bits.
  */
 export async function generateSelfSignedCertificate(
   subject: CertificateSubject,
+  keyType: CertificateKeyType = 'rsa',
 ): Promise<{ certificateDer: Uint8Array; keyPair: CryptoKeyPair }> {
-  const keyPair = (await crypto.subtle.generateKey(CERTIFICATE_KEY_GEN_ALGORITHM, true, [
+  const { keyGeneration, keyUsages } = KEY_PARAMETERS[keyType]
+  const keyPair = (await crypto.subtle.generateKey(keyGeneration, true, [
     'sign',
     'verify',
   ])) as CryptoKeyPair
@@ -180,17 +217,13 @@ export async function generateSelfSignedCertificate(
     name,
     notBefore,
     notAfter,
-    signingAlgorithm: CERTIFICATE_SIGNING_ALGORITHM,
+    // Ed25519 needs no further parameters, which the type of the library does not know.
+    signingAlgorithm: keyGeneration as EcdsaParams,
     keys: keyPair,
     extensions: [
       new x509.BasicConstraintsExtension(false, undefined, true),
-      new x509.KeyUsagesExtension(
-        x509.KeyUsageFlags.digitalSignature |
-          x509.KeyUsageFlags.nonRepudiation |
-          x509.KeyUsageFlags.keyEncipherment |
-          x509.KeyUsageFlags.dataEncipherment,
-        true,
-      ),
+      // Self-signed certificates also need keyCertSign (OPC 10000-6 §6.2.2, Table 50).
+      new x509.KeyUsagesExtension(keyUsages | x509.KeyUsageFlags.keyCertSign, true),
       new x509.ExtendedKeyUsageExtension(
         [x509.ExtendedKeyUsage.clientAuth, x509.ExtendedKeyUsage.serverAuth],
         false,
@@ -206,17 +239,6 @@ export async function generateSelfSignedCertificate(
 /** Exports a private key as PKCS#8 DER bytes (e.g. for writing to `pki/own/private`). */
 export async function exportPrivateKeyPkcs8(key: CryptoKey): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.exportKey('pkcs8', key))
-}
-
-/** Imports a PKCS#8 DER-encoded private key generated by {@link generateSelfSignedCertificate}. */
-export async function importPrivateKeyPkcs8(der: Uint8Array, extractable = false): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'pkcs8',
-    der as Uint8Array<ArrayBuffer>,
-    CERTIFICATE_SIGNING_ALGORITHM,
-    extractable,
-    ['sign'],
-  )
 }
 
 /**
@@ -315,17 +337,23 @@ export async function validateCertificateChain(input: CertificateValidationInput
 
 /**
  * Shared implementation of `ICertificateStore.renewOwn`: re-derives the subject
- * of the current own certificate and regenerates it, so this logic is written
+ * of every own certificate and regenerates it, so this logic is written
  * once instead of being duplicated in every store implementation.
  */
-export async function renewOwnCertificate(
+export async function renewOwnCertificates(
   store: Pick<ICertificateStore, 'getOwn' | 'generateOwn'>,
   validityDays?: number,
 ): Promise<void> {
-  const current = await store.getOwn()
-  if (!current) {
+  let isRenewed = false
+  for (const keyType of CERTIFICATE_KEY_TYPES) {
+    const current = await store.getOwn(keyType)
+    if (current) {
+      const subject = extractSubjectFromCertificate(parseCertificate(current.certificate))
+      await store.generateOwn({ ...subject, validityDays }, keyType)
+      isRenewed = true
+    }
+  }
+  if (!isRenewed) {
     throw new Error('Cannot renew: no own certificate has been generated yet. Call generateOwn() first.')
   }
-  const subject = extractSubjectFromCertificate(parseCertificate(current.certificate))
-  await store.generateOwn({ ...subject, validityDays })
 }

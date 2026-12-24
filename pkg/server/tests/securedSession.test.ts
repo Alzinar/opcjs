@@ -17,8 +17,11 @@ import {
   MessageSecurityModeEnum,
   NodeId,
   RequestHeader,
+  SECURITY_POLICY_AES128_SHA256_RSAOAEP_URI,
+  SECURITY_POLICY_AES256_SHA256_RSAPSS_URI,
   SECURITY_POLICY_BASIC256SHA256_URI,
   SECURITY_POLICY_NONE_URI,
+  SECURITY_POLICY_RSA_DH_AESGCM_URI,
   signSessionData,
   StatusCode,
   verifySessionSignature,
@@ -128,16 +131,51 @@ beforeEach(() => {
 })
 
 describe('endpoints', () => {
-  it('include Basic256Sha256 once the server has a certificate', async () => {
+  it('include all policies with RSA keys once the server has an RSA certificate', async () => {
     const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
 
-    expect(endpoints.map((e) => [e.securityPolicyUri, e.securityMode])).toEqual([
-      [SECURITY_POLICY_NONE_URI, MessageSecurityModeEnum.None],
-      [SECURITY_POLICY_BASIC256SHA256_URI, MessageSecurityModeEnum.Sign],
-      [SECURITY_POLICY_BASIC256SHA256_URI, MessageSecurityModeEnum.SignAndEncrypt],
+    const [unsecured, ...secured] = endpoints
+    expect([unsecured.securityPolicyUri, unsecured.securityMode]).toEqual([
+      SECURITY_POLICY_NONE_URI,
+      MessageSecurityModeEnum.None,
     ])
-    expect(endpoints[2].serverCertificate).toEqual(server.certificate)
-    expect(endpoints[2].securityLevel).toBeGreaterThan(endpoints[1].securityLevel)
+    expect(secured.map((e) => [e.securityPolicyUri, e.securityMode])).toEqual(
+      [
+        SECURITY_POLICY_BASIC256SHA256_URI,
+        SECURITY_POLICY_AES128_SHA256_RSAOAEP_URI,
+        SECURITY_POLICY_AES256_SHA256_RSAPSS_URI,
+        SECURITY_POLICY_RSA_DH_AESGCM_URI,
+      ].flatMap((uri) => [
+        [uri, MessageSecurityModeEnum.Sign],
+        [uri, MessageSecurityModeEnum.SignAndEncrypt],
+      ]),
+    )
+    for (const endpoint of secured) {
+      expect(endpoint.serverCertificate).toEqual(server.certificate)
+    }
+  })
+
+  it('leave out a certificate that cannot be read', async () => {
+    const getOwn: ICertificateStore['getOwn'] = (keyType) =>
+      keyType === 'nistP256' ? Promise.reject(new Error('damaged')) : serverStore.getOwn(keyType)
+    config.certificateStore = Object.assign(Object.create(serverStore) as ICertificateStore, {
+      getOwn,
+    })
+
+    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+
+    config.certificateStore = serverStore
+    expect(endpoints).toEqual(await makeEndpointDescriptions(config, ENDPOINT_URL))
+  })
+
+  it('rank encryption above any policy that only signs', async () => {
+    const secured = (await makeEndpointDescriptions(config, ENDPOINT_URL)).slice(1)
+    const levels = (mode: MessageSecurityModeEnum) =>
+      secured.filter((e) => e.securityMode === mode).map((e) => e.securityLevel)
+
+    expect(Math.min(...levels(MessageSecurityModeEnum.SignAndEncrypt))).toBeGreaterThan(
+      Math.max(...levels(MessageSecurityModeEnum.Sign)),
+    )
   })
 
   it('omit SecurityPolicy None when it is not allowed', async () => {
@@ -181,6 +219,19 @@ describe('SecurityNegotiator', () => {
     config.certificateStore = serverStore
     header.securityPolicyUri = 'http://opcfoundation.org/UA/SecurityPolicy#Basic256'
     await expect(createSecurityNegotiator(config)(header)).rejects.toMatchObject(rejection)
+  })
+})
+
+describe('CreateSession without security', () => {
+  it('works although the certificate cannot be read', async () => {
+    config.certificateStore = Object.assign(Object.create(serverStore) as ICertificateStore, {
+      getOwn: () => Promise.reject(new Error('damaged')),
+    })
+
+    const response = await service.createSession(makeCreateRequest(), CHANNEL_ID)
+
+    expect(response.responseHeader?.serviceResult).toBe(StatusCode.Good)
+    expect(response.serverCertificate).toBeNull()
   })
 })
 

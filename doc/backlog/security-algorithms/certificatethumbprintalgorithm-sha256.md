@@ -1,7 +1,7 @@
 # CertificateThumbprintAlgorithm - SHA256
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -22,4 +22,4 @@ A thumbprint for a X.509 certificate calculated by computing the SHA256 hash of 
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+The channel bound signatures of CreateSession and ActivateSession contain these thumbprints (`pkg/base/src/security/sessionSignature.ts`, OPC 10000-4 §6.1.8). The SecurityPolicies RSA_DH_AesGcm, ECC_nistP256_AesGcm and ECC_curve25519_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) use them, in client and server.

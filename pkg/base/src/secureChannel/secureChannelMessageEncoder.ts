@@ -2,6 +2,7 @@ import { MsgBase } from "./messages/msgBase";
 import { MsgAsymmetric } from "./messages/msgAsymmetric";
 import { MsgSecurityHeaderSymmetric } from "./messages/msgSecurityHeaderSymmetric";
 import { MsgSymmetric } from "./messages/msgSymmetric";
+import { MsgTypeCloseFinal } from "./messages/msgType";
 import { SecureChannelContext } from "./secureChannelContext";
 
 /**
@@ -33,6 +34,10 @@ export class SecureChannelMessageEncoder extends TransformStream<MsgBase, Uint8A
           const { tokenId, security } = context.tokens.getForSending();
           msg.securityHeader = new MsgSecurityHeaderSymmetric(tokenId);
           controller.enqueue(await msg.encode(security));
+          if (msg.header.msgType === MsgTypeCloseFinal) {
+            // Nothing follows this message, so the keys are not needed any more.
+            context.tokens.clear();
+          }
         }
       },
     });

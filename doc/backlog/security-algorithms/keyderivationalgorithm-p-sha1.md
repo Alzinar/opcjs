@@ -18,4 +18,4 @@ No known exploits exist when using SHA1 with P-SHA-1, however, SHA1 was broken i
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+No SecurityPolicy that uses this algorithm is implemented.

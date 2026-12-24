@@ -65,4 +65,14 @@ describe('Client.ensureDefaultOwnCertificate', () => {
 
     expect(store.generateOwn).not.toHaveBeenCalled()
   })
+
+  it('neither fails nor replaces a certificate that cannot be read', async () => {
+    const client = makeClient()
+    const store = makeFakeCertificateStore(null)
+    store.getOwn.mockRejectedValue(new Error('damaged'))
+
+    await callEnsureDefaultOwnCertificate(client, store)
+
+    expect(store.generateOwn).not.toHaveBeenCalled()
+  })
 })

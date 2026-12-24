@@ -1,7 +1,7 @@
 # CertificateKeyAlgorithm_ECC-nistP256
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -23,4 +23,4 @@ Other CAs may use P-384.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+The certificate stores generate P-256 keys on request (`pkg/base/src/certificates/certificateCrypto.ts`), next to certificates with other kinds of keys. SecurityPolicy ECC_nistP256_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) accepts only certificates with such a key.

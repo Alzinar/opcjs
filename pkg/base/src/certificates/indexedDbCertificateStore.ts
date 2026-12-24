@@ -3,23 +3,22 @@ import {
   generateSelfSignedCertificate,
   getThumbprintHex,
   parseCertificate,
-  renewOwnCertificate,
+  renewOwnCertificates,
   validateCertificateChain,
 } from './certificateCrypto.js'
-import { importRsaOaepSha1PrivateKey } from '../cryption/rsaOaepSha1.js'
+import type { CertificateKeyType } from './certificateKeyType.js'
 import type { CertificateSubject, CertificateValidationResult, ICertificateStore, OwnCertificate } from './iCertificateStore.js'
+import { completeOwnCertificate, importOwnCertificate } from './ownCertificate.js'
 
 const STORE_OWN = 'own'
 const STORE_TRUSTED = 'trusted'
 const STORE_REJECTED = 'rejected'
 const DB_VERSION = 1
-const OWN_RECORD_KEY = 'own'
 
-/** Imports an extractable signing key again for decryption, as WebCrypto keys have one algorithm. */
-async function toDecryptionKey(signingKey: CryptoKey): Promise<CryptoKey> {
-  return importRsaOaepSha1PrivateKey(await exportPrivateKeyPkcs8(signingKey))
+/** Key of the record with an own certificate. RSA has the key used when it was the only kind. */
+function getOwnRecordKey(keyType: CertificateKeyType): string {
+  return keyType === 'rsa' ? 'own' : `own-${keyType}`
 }
-
 
 /**
  * Browser `ICertificateStore` implementation backed by IndexedDB. Mirrors the
@@ -28,7 +27,7 @@ async function toDecryptionKey(signingKey: CryptoKey): Promise<CryptoKey> {
  * global `WebSocket`) — only usable in browsers. Use
  * `createDefaultCertificateStore()` to pick this implementation automatically.
  *
- * The own private key is stored as a `CryptoKey` via IndexedDB's structured
+ * The own private keys are stored as `CryptoKey`s via IndexedDB's structured
  * clone support instead of exported raw key bytes, keeping the key material
  * inside the WebCrypto boundary.
  */
@@ -98,29 +97,26 @@ export class IndexedDbCertificateStore implements ICertificateStore {
     return this.getAllEntries(STORE_REJECTED)
   }
 
-  async getOwn(): Promise<OwnCertificate | null> {
+  async getOwn(keyType: CertificateKeyType = 'rsa'): Promise<OwnCertificate | null> {
     const record = await this.withStore<OwnCertificate | undefined>(STORE_OWN, 'readonly', (store) =>
-      store.get(OWN_RECORD_KEY),
+      store.get(getOwnRecordKey(keyType)),
     )
-    if (record && !record.decryptionKey && record.privateKey.extractable) {
-      // Stored by a version that only supported SecurityPolicy None.
-      return { ...record, decryptionKey: await toDecryptionKey(record.privateKey) }
-    }
-    return record ?? null
+    // A record may have been stored by a version that supported fewer SecurityPolicies.
+    return record ? completeOwnCertificate(record) : null
   }
 
-  async generateOwn(subject: CertificateSubject): Promise<void> {
-    const { certificateDer, keyPair } = await generateSelfSignedCertificate(subject)
+  async generateOwn(subject: CertificateSubject, keyType: CertificateKeyType = 'rsa'): Promise<void> {
+    const { certificateDer, keyPair } = await generateSelfSignedCertificate(subject, keyType)
     const record: OwnCertificate = {
-      certificate: certificateDer,
+      ...(await importOwnCertificate(certificateDer, await exportPrivateKeyPkcs8(keyPair.privateKey))),
+      // Extractable, so that later versions can derive the keys for more algorithms from it.
       privateKey: keyPair.privateKey,
-      decryptionKey: await toDecryptionKey(keyPair.privateKey),
     }
-    await this.withStore(STORE_OWN, 'readwrite', (store) => store.put(record, OWN_RECORD_KEY))
+    await this.withStore(STORE_OWN, 'readwrite', (store) => store.put(record, getOwnRecordKey(keyType)))
   }
 
   async renewOwn(validityDays?: number): Promise<void> {
-    await renewOwnCertificate(this, validityDays)
+    await renewOwnCertificates(this, validityDays)
   }
 
   async validate(certificate: Uint8Array, expectedApplicationUri?: string): Promise<CertificateValidationResult> {

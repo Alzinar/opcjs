@@ -1,7 +1,7 @@
 # CertificateSignatureAlgorithm_ECDSA-SHA2-256
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -25,4 +25,4 @@ SHA-256 if bits 256 and <= 384
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Generated P-256 certificates are signed with this algorithm (`pkg/base/src/certificates/certificateCrypto.ts`). SecurityPolicy ECC_nistP256_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) accepts no other signatures (`pkg/base/src/security/certificateRequirements.ts`).

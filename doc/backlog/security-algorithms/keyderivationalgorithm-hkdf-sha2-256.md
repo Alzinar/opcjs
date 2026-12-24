@@ -1,7 +1,7 @@
 # KeyDerivationAlgorithm_HKDF-SHA2-256
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -30,4 +30,4 @@ The hash algorithm is SHA2 with 256 bits and is described in http://tools.ietf.o
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Implemented on WebCrypto in `pkg/base/src/cryption/hkdf.ts`. The SecurityPolicies RSA_DH_AesGcm, ECC_nistP256_AesGcm and ECC_curve25519_AesGcm (`pkg/base/src/security/securityPoliciesAesGcm.ts`) use it, in client and server.

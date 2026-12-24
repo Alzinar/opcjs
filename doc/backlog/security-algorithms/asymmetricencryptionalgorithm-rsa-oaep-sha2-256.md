@@ -1,7 +1,7 @@
 # AsymmetricEncryptionAlgorithm_RSA-OAEP-SHA2-256
 
 **Conformance group**: Security Algorithms  
-**Status**: ❌ Not yet implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -21,4 +21,6 @@ The URI is http://opcfoundation.org/UA/security/rsa-oaep-sha2-256.
 
 ## Implementation
 
-Only SecurityPolicy None is implemented for SecureChannels.
+Implemented on WebCrypto in `pkg/base/src/cryption/rsaOaep.ts`. SecurityPolicy Aes256_Sha256_RsaPss (`pkg/base/src/security/securityPolicyAes256Sha256RsaPss.ts`) uses it, in client and server.
+
+The profile of RSA_DH_AesGcm lists the algorithm, too, but OPC 10000-6 §6.9 has no message or secret that it encrypts: its OpenSecureChannel messages are only signed, and its secrets use ephemeral keys. So opcjs does not use it there.

@@ -1,5 +1,7 @@
 import { getThumbprint, splitCertificateChain } from '../certificates/certificateCrypto.js'
+import type { ChunkProtection } from '../cryption/chunkProtection.js'
 import { ChunkSecurity } from '../cryption/chunkSecurity.js'
+import { HandshakeSecurity } from '../cryption/handshakeSecurity.js'
 import { MessageSecurityModeEnum } from '../schema/enums.js'
 import { MsgSecurityHeaderAsymmetric } from '../secureChannel/messages/msgSecurityHeaderAsymmetric.js'
 import { SecureChannelError } from '../secureChannel/secureChannelError.js'
@@ -19,16 +21,17 @@ export type ChannelCertificates = {
 
 /**
  * Everything the two ends of a SecureChannel agreed on: SecurityPolicy, SecurityMode and the
- * certificates. It stays the same for the lifetime of the channel.
+ * certificates. It stays the same for the lifetime of the channel. As it also remembers the
+ * ChannelThumbprint, every secured channel needs its own instance.
  */
 export class ChannelSecurity {
   /** Security of an unsecured channel. */
   static readonly none = new ChannelSecurity(securityPolicyNone, MessageSecurityModeEnum.None)
 
-  private asymmetricSecurity?: Promise<ChunkSecurity>
+  private asymmetricSecurity?: Promise<ChunkProtection>
 
   /** Security of the OpenSecureChannel messages. */
-  getAsymmetricSecurity(): Promise<ChunkSecurity> {
+  getAsymmetricSecurity(): Promise<ChunkProtection> {
     this.asymmetricSecurity ??= this.certificates
       ? this.policy.createAsymmetricSecurity(
           this.certificates.local,
@@ -36,6 +39,22 @@ export class ChannelSecurity {
         )
       : Promise.resolve(ChunkSecurity.none)
     return this.asymmetricSecurity
+  }
+
+  /**
+   * Returns the unique identifier of the channel, which results from its first OpenSecureChannel
+   * exchange (OPC 10000-6 §6.7.5).
+   *
+   * @throws If the policy has no SecureChannelEnhancements, or the channel is not open yet.
+   */
+  async getChannelThumbprint(): Promise<Uint8Array> {
+    const security = await this.getAsymmetricSecurity()
+    const thumbprint =
+      security instanceof HandshakeSecurity ? security.channelThumbprint : undefined
+    if (!thumbprint) {
+      throw new Error('The SecureChannel has no ChannelThumbprint.')
+    }
+    return thumbprint
   }
 
   /** Creates the security header of outgoing OpenSecureChannel messages (OPC 10000-6 §6.7.2.3). */

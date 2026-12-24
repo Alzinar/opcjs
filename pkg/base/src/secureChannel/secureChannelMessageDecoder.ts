@@ -18,11 +18,7 @@ import { MessageSecurityModeEnum } from "../schema/enums";
 import { StatusCode } from "../types/statusCode";
 import { SecureChannelContext } from "./secureChannelContext";
 import { SecureChannelError } from "./secureChannelError";
-
-/** Wrap-around threshold matching the outgoing counter in SecureChannelContext. */
-const SEQ_WRAP_THRESHOLD = 0xFFFFFFFF - 1024
-/** Valid range for the first sequence number after a wrap. */
-const SEQ_WRAP_MAX = 1024
+import { getSequenceNumberRules, legacySequenceNumbers } from "./sequenceNumbers";
 
 /**
  * Deframing transform for pipe use.
@@ -61,9 +57,7 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
       return true
     }
 
-    const isWrap = last >= SEQ_WRAP_THRESHOLD && sequenceNumber < SEQ_WRAP_MAX
-
-    if (isWrap) {
+    if (sequenceNumber < last && legacySequenceNumbers.isSuccessor(last, sequenceNumber)) {
       this.context.lastRemoteSequenceNumber = sequenceNumber
       this.logger.debug(`[${msgType}] Sequence number wrapped: ${last} → ${sequenceNumber}`)
       return true
@@ -93,19 +87,20 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
   }
 
   /**
-   * Verifies the sequence number of a message on a secured channel. It must be exactly one more
-   * than the previous one, otherwise a message was replayed, reordered or suppressed
+   * Verifies the sequence number of a message on a secured channel. It must follow directly on the
+   * previous one, otherwise a message was replayed, reordered or suppressed
    * (OPC 10000-6 §6.7.2.4 and §6.7.7).
    *
    * @throws {SecureChannelError} If the number is not the expected one.
    */
   private verifySecuredSequenceNumber(sequenceNumber: number): void {
     const last = this.context.lastRemoteSequenceNumber
-    // `>=` instead of `>`, because some implementations wrap one number too early.
-    const isWrap = last !== undefined && last >= SEQ_WRAP_THRESHOLD && sequenceNumber < SEQ_WRAP_MAX
-    if (last !== undefined && sequenceNumber !== last + 1 && !isWrap) {
+    const rules = getSequenceNumberRules(this.context.security.policy)
+    const isExpected =
+      last === undefined ? rules.isFirst(sequenceNumber) : rules.isSuccessor(last, sequenceNumber)
+    if (!isExpected) {
       // The reason is only logged; the peer just learns that the security checks failed.
-      this.logger.error(`BadSequenceNumberInvalid: expected ${last + 1}, got ${sequenceNumber}`)
+      this.logger.error(`BadSequenceNumberInvalid: got ${sequenceNumber} after ${last}`)
       throw new SecureChannelError("Invalid sequence number.", StatusCode.BadSecurityChecksFailed)
     }
     this.context.lastRemoteSequenceNumber = sequenceNumber
@@ -143,7 +138,13 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
     this.verifyChannelId(header.secureChannelId)
     const securityHeader = MsgSecurityHeaderSymmetric.decode(buffer)
     const token = this.context.tokens.getForReceiving(securityHeader.tokenId)
-    const msg = await MsgSymmetric.decode(buffer, header, securityHeader, token.security)
+    const msg = await MsgSymmetric.decode(
+      buffer,
+      header,
+      securityHeader,
+      token.security,
+      this.context.lastRemoteSequenceNumber,
+    )
     this.context.tokens.confirmUse(token.tokenId)
     return msg
   }
@@ -181,11 +182,12 @@ export class SecureChannelMessageDecoder extends TransformStream<Uint8Array, Msg
       }
 
       case MsgTypeCloseFinal: {
-        this.logger.warn("SecureChannel received CloseFinal message.");
-        // Keep the sequence counter in sync even though CLO handling is not fully
-        // implemented; without this, the next MSG would fail validation.
+        this.logger.debug("SecureChannel received CloseFinal message");
         const msg = await this.decodeSymmetric(buffer, header);
         this.acceptSequenceNumber(msg.sequenceHeader.sequenceNumber, "CLO");
+        // There is no response. Ends the stream in both directions, which closes the connection
+        // (OPC 10000-6 §7.1.4 and §7.1.5).
+        controller.terminate();
         break;
       }
 

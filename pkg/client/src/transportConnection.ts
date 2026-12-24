@@ -28,14 +28,18 @@ import { HelloRejectedError } from './helloRejectedError.js'
 /** Connection to a server and the channel that uses it. Both have to be closed. */
 export type TransportConnection = { ws: WebSocketFascade; sc: SecureChannelFacade }
 
-/** Closes both. After `attempts` were aborted, it does not wait for the peer to close the socket. */
+/**
+ * Closes both. After `attempts` were aborted, it drops the connection at once, without telling the
+ * server or waiting for it to close the socket.
+ */
 export function closeTransportConnection(
   { ws, sc }: TransportConnection,
   attempts: ConnectionAttempts,
 ): void {
-  sc.close()
+  // Closing the socket here as well would discard the request that tells the server.
+  const isSocketClosedByChannel = sc.close({ notifyServer: !attempts.isAborted })
   if (attempts.isAborted) ws.terminate()
-  else ws.close()
+  else if (!isSocketClosedByChannel) ws.close()
 }
 
 /**

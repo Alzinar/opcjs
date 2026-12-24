@@ -4,7 +4,7 @@ OPC UA 1.05 server library for Node.js.
 
 ## Features
 
-- WebSocket transport (via `ws`) with SecurityPolicy None and Basic256Sha256 (`Sign`, `SignAndEncrypt`)
+- WebSocket transport (via `ws`) with SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
 - Anonymous authentication. Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
 - Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus`, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`)
 - Service set support:
@@ -53,7 +53,7 @@ addressSpace.addVariable(
 
 ## Certificate Management
 
-`ConfigurationServer.certificateStore` accepts an `ICertificateStore` (from `opcjs-base`) with the application instance certificate of the server. It enables endpoints with SecurityPolicy Basic256Sha256 in addition to None:
+`ConfigurationServer.certificateStore` accepts an `ICertificateStore` (from `opcjs-base`) with the application instance certificates of the server. They enable endpoints with security in addition to those with SecurityPolicy None:
 
 ```ts
 import { ConfigurationServer } from 'opcjs-server'
@@ -75,6 +75,21 @@ const config = ConfigurationServer.fromOptions({
   allowSecurityPolicyNone: false, // optional: require a secured channel for Sessions
 })
 ```
+
+Each kind of key enables other security policies. `generateOwn()` creates an RSA certificate by default, and takes the kind of key as its second argument:
+
+| Kind of key | SecurityPolicies |
+|-------------|------------------|
+| `'rsa'` (2048 to 4096 bits) | Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm |
+| `'nistP256'` | ECC_nistP256_AesGcm |
+| `'nistP384'` | ECC_nistP384_AesGcm |
+| `'curve25519'` | ECC_curve25519_AesGcm |
+
+```ts
+await certificateStore.generateOwn({ applicationUri: 'urn:example:MyServer', commonName: 'MyServer' }, 'nistP256')
+```
+
+The key exchange of RSA_DH_AesGcm is calculated with BigInt, because Web Crypto does not offer it. Its duration is not independent of the ephemeral private key, so prefer one of the ECC policies where an attacker could measure it.
 
 Without an own certificate, only SecurityPolicy None is offered and `serverCertificate` is `null`. Client certificates are validated with `ICertificateStore.validate()` when a secured channel is opened; the reason for a rejection is only logged. User authentication and roles are not implemented yet — see the Security Administration and Security Role Server Authorization conformance units.
 

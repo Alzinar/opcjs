@@ -1,6 +1,7 @@
 import { ChannelSecurity } from "../security/channelSecurity";
 import { MsgSecurityHeaderAsymmetric } from "./messages/msgSecurityHeaderAsymmetric";
 import { SecurityTokens } from "./securityTokens";
+import { getSequenceNumberRules } from "./sequenceNumbers";
 
 /**
  * Chooses the security of a new channel from the security header of the first received
@@ -9,25 +10,13 @@ import { SecurityTokens } from "./securityTokens";
 export type SecurityNegotiator = (header: MsgSecurityHeaderAsymmetric) => Promise<ChannelSecurity>
 
 /**
- * Sequence numbers wrap when they reach this threshold (non-ECC legacy profiles).
- * Per OPC UA Part 6, Section 6.7.2.4: numbers must not wrap until they exceed UInt32.MaxValue-1024.
- */
-const SEQ_WRAP_THRESHOLD = 0xFFFFFFFF - 1024
-/** After wrap-around, sequence numbers restart at 1 (non-ECC legacy profiles). */
-const SEQ_WRAP_START = 1
-
-/**
  * Shared mutable state for the OPC UA Secure Conversation layer.
  * Passed to both the chunk reader/writer and the secure channel facade so
  * they all operate on the same channel identity and sequence counters.
  */
 export class SecureChannelContext {
-  /**
-   * Next outgoing sequence number. Starts at 1 for non-ECC legacy profiles
-   * per OPC UA Part 6, Section 6.7.2.4.  The value 0 is used only as the
-   * LastSequenceNumber sentinel in the OPN request ("no prior sequence").
-   */
-  sequenceNumber = 1
+  /** Next outgoing sequence number. The first one depends on the SecurityPolicy. */
+  sequenceNumber: number
   /** Next outgoing request ID. The value 0 is reserved and must be skipped. */
   requestId = 1
   /** Identifier assigned by the server; 0 until the channel is open. */
@@ -61,6 +50,7 @@ export class SecureChannelContext {
   async acceptSecurityHeader(header: MsgSecurityHeaderAsymmetric): Promise<void> {
     if (this.negotiateSecurity && !this.isNegotiated) {
       this.security = await this.negotiateSecurity(header)
+      this.sequenceNumber = getSequenceNumberRules(this.security.policy).first
       this.isNegotiated = true
       return
     }
@@ -74,11 +64,7 @@ export class SecureChannelContext {
    */
   nextSequenceNumber(): number {
     const seq = this.sequenceNumber
-    if (this.sequenceNumber > SEQ_WRAP_THRESHOLD) {
-      this.sequenceNumber = SEQ_WRAP_START
-    } else {
-      this.sequenceNumber++
-    }
+    this.sequenceNumber = getSequenceNumberRules(this.security.policy).getNext(seq)
     return seq
   }
 
@@ -101,6 +87,7 @@ export class SecureChannelContext {
     public security: ChannelSecurity = ChannelSecurity.none,
     private readonly negotiateSecurity?: SecurityNegotiator,
   ) {
+    this.sequenceNumber = getSequenceNumberRules(security.policy).first
     this.tokens = new SecurityTokens(negotiateSecurity ? 'server' : 'client')
   }
 }
