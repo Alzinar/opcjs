@@ -5,8 +5,11 @@ import type { ILogger } from 'opcjs-base'
 import type { IAddressSpace } from './addressSpace/iAddressSpace.js'
 import { AddressSpace } from './addressSpace/addressSpace.js'
 import { ConfigurationServer, type ServerOptions } from './configuration/configurationServer.js'
+import type { EventDescription } from './events/eventDescription.js'
+import { EventDispatcher } from './events/eventDispatcher.js'
 import { AttributeService } from './services/attributeService.js'
 import { DiscoveryService } from './services/discoveryService.js'
+import { MethodService } from './services/methodService.js'
 import { MonitoredItemService } from './services/monitoredItemService.js'
 import { ServiceDispatcher } from './services/serviceDispatcher.js'
 import { SessionService } from './services/sessionService.js'
@@ -40,6 +43,7 @@ export class OpcUaServer {
   private listener?: WebSocketListener
   private sessionManager?: SessionManager
   private subscriptionManager?: SubscriptionManager
+  private eventDispatcher?: EventDispatcher
 
   /** Address space used by the Attribute service. Replace before {@link start}. */
   public addressSpace: IAddressSpace = new AddressSpace()
@@ -89,6 +93,23 @@ export class OpcUaServer {
     this.listener?.dropAllConnections()
   }
 
+  /**
+   * Raises an Event, which is sent to all clients that subscribed to its source and whose filter it
+   * passes. The Server object reports the Events of all sources.
+   *
+   * If the Event belongs to a Condition that is retained, the server remembers it until the Condition
+   * reports another state or the server stops, and sends it again on ConditionRefresh.
+   *
+   * @returns The `EventId`
+   * @throws If the server is not running, or the Event does not match its type
+   */
+  raiseEvent(event: EventDescription): Uint8Array {
+    if (this.eventDispatcher === undefined) {
+      throw new Error('Events can only be raised while the server is running')
+    }
+    return this.eventDispatcher.raise(event)
+  }
+
   /** Starts the server. Resolves when the listener is bound and ready. */
   async start(): Promise<void> {
     if (this.running) {
@@ -116,7 +137,11 @@ export class OpcUaServer {
     const attributeSvc = new AttributeService(this.addressSpace, subscriptionManager)
     const discoverySvc = new DiscoveryService(this.config, this.config.endpointPath)
     const viewSvc = new ViewService(this.addressSpace)
+    const methodSvc = new MethodService(this.addressSpace)
+    const eventDispatcher = new EventDispatcher(this.addressSpace, subscriptionManager)
+    this.eventDispatcher = eventDispatcher
     if (this.addressSpace instanceof AddressSpace) {
+      this.addressSpace.wireConditionRefresh(eventDispatcher.refreshConditions)
       this.addressSpace.wireSubscriptionDiagnostics(() => subscriptionManager.getSamplingIntervalDiagnostics())
     }
     const dispatcher = new ServiceDispatcher(
@@ -127,6 +152,7 @@ export class OpcUaServer {
       subscriptionSvc,
       monitoredItemSvc,
       viewSvc,
+      methodSvc,
     )
 
     this.listener = new WebSocketListener(this.config.port, this.config.endpointPath, (ws, clientAddress) => {
@@ -157,6 +183,7 @@ export class OpcUaServer {
 
     this.subscriptionManager?.disposeAll()
     this.subscriptionManager = undefined
+    this.eventDispatcher = undefined
     this.sessionManager?.closeAllSessions()
     this.sessionManager = undefined
 

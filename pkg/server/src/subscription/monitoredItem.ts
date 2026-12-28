@@ -131,11 +131,9 @@ export class MonitoredItem {
     return true
   }
 
-  /** Drains and returns all queued notifications. */
-  drainNotifications(): MonitoredItemNotification[] {
-    const out = this.queue.slice()
-    this.queue.length = 0
-    return out
+  /** Removes up to `maxCount` of the oldest notifications from the queue and returns them; all by default. */
+  drainNotifications(maxCount: number = Infinity): MonitoredItemNotification[] {
+    return this.queue.splice(0, Math.min(maxCount, this.queue.length))
   }
 
   /** True if at least one notification is queued for reporting. */

@@ -4,6 +4,7 @@ import {
   DeleteMonitoredItemsRequest,
   DeleteMonitoredItemsResponse,
   DiagnosticInfo,
+  EventFilter,
   ExtensionObject,
   type ILogger,
   type MonitoredItemCreateRequest,
@@ -22,6 +23,10 @@ import {
   getLogger,
 } from 'opcjs-base'
 
+import { AttributeId, EventNotifierFlags } from '../addressSpace/node.js'
+import { EventFilterEvaluator } from '../events/eventFilterEvaluator.js'
+import { EventMonitoredItem } from '../subscription/eventMonitoredItem.js'
+import type { Subscription } from '../subscription/subscription.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE } from '../subscription/monitoredItem.js'
 import { makeResponseHeader } from './responseHeader.js'
@@ -65,36 +70,26 @@ export class MonitoredItemService {
 
     const itemsToCreate: MonitoredItemCreateRequest[] = request.itemsToCreate ?? []
     const results: MonitoredItemCreateResult[] = itemsToCreate.map(itc => {
-      const result = new MonitoredItemCreateResult()
-
       const itemToMonitor = itc.itemToMonitor
       if (itemToMonitor?.nodeId === undefined || itemToMonitor.nodeId === null) {
-        result.statusCode = StatusCode.BadNodeIdInvalid
-        result.monitoredItemId = 0
-        result.revisedSamplingInterval = 0
-        result.revisedQueueSize = 0
-        result.filterResult = ExtensionObject.newEmpty()
-        return result
+        return makeFailedResult(StatusCode.BadNodeIdInvalid)
       }
 
       const indexRange = itemToMonitor.indexRange || undefined
       if (indexRange !== undefined && NumericRange.parse(indexRange) === undefined) {
-        result.statusCode = StatusCode.BadIndexRangeInvalid
-        result.monitoredItemId = 0
-        result.revisedSamplingInterval = 0
-        result.revisedQueueSize = 0
-        result.filterResult = ExtensionObject.newEmpty()
-        return result
+        return makeFailedResult(StatusCode.BadIndexRangeInvalid)
       }
 
       const params = itc.requestedParameters
       if (hasUnknownFilter(params)) {
-        result.statusCode = StatusCode.BadMonitoredItemFilterUnsupported
-        result.monitoredItemId = 0
-        result.revisedSamplingInterval = 0
-        result.revisedQueueSize = 0
-        result.filterResult = ExtensionObject.newEmpty()
-        return result
+        return makeFailedResult(StatusCode.BadMonitoredItemFilterUnsupported)
+      }
+
+      if (itemToMonitor.attributeId === AttributeId.EventNotifier) {
+        return this.createEventMonitoredItem(sub, itc)
+      }
+      if (params?.filter?.data instanceof EventFilter) {
+        return makeFailedResult(StatusCode.BadFilterNotAllowed)
       }
 
       const monitoringMode = itc.monitoringMode ?? MonitoringModeEnum.Reporting
@@ -109,6 +104,7 @@ export class MonitoredItemService {
         indexRange,
       })
 
+      const result = new MonitoredItemCreateResult()
       result.statusCode = StatusCode.Good
       result.monitoredItemId = mi.monitoredItemId
       result.revisedSamplingInterval = mi.revisedSamplingInterval
@@ -156,6 +152,9 @@ export class MonitoredItemService {
 
     const itemsToModify: MonitoredItemModifyRequest[] = request.itemsToModify ?? []
     const results = itemsToModify.map(itm => {
+      if (sub.getMonitoredItem(itm.monitoredItemId) instanceof EventMonitoredItem) {
+        return this.modifyEventMonitoredItem(sub, itm)
+      }
       const result = new MonitoredItemModifyResult()
       const queueSize = Math.min(
         MAX_MONITORED_ITEMS_QUEUE_SIZE,
@@ -180,6 +179,80 @@ export class MonitoredItemService {
     response.results = results
     response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
     return response
+  }
+
+  // ── Events ─────────────────────────────────────────────────────────────
+
+  /** Creates a monitored item that reports the Events of an Object or a View. */
+  private createEventMonitoredItem(
+    sub: Subscription,
+    { itemToMonitor, monitoringMode, requestedParameters }: MonitoredItemCreateRequest,
+  ): MonitoredItemCreateResult {
+    const notifier = this.subscriptionManager.addressSpace.read(itemToMonitor.nodeId, AttributeId.EventNotifier)
+    if (notifier.value === undefined) {
+      return makeFailedResult(notifier.statusCode ?? StatusCode.BadAttributeIdInvalid)
+    }
+    if ((Number(notifier.value.value) & EventNotifierFlags.SubscribeToEvents) === 0) {
+      return makeFailedResult(StatusCode.BadNotSupported)
+    }
+    const { filterResult, evaluator, statusCode } = this.evaluateFilter(requestedParameters)
+    if (evaluator === undefined) {
+      return makeFailedResult(statusCode, filterResult)
+    }
+
+    const item = sub.addEventMonitoredItem({
+      nodeId: itemToMonitor.nodeId,
+      clientHandle: requestedParameters.clientHandle,
+      monitoringMode: monitoringMode ?? MonitoringModeEnum.Reporting,
+      evaluator,
+      discardOldest: requestedParameters.discardOldest ?? true,
+    })
+    const result = new MonitoredItemCreateResult()
+    result.statusCode = StatusCode.Good
+    result.monitoredItemId = item.monitoredItemId
+    result.revisedSamplingInterval = item.revisedSamplingInterval
+    result.revisedQueueSize = item.revisedQueueSize
+    result.filterResult = filterResult
+    return result
+  }
+
+  private modifyEventMonitoredItem(
+    sub: Subscription,
+    { monitoredItemId, requestedParameters }: MonitoredItemModifyRequest,
+  ): MonitoredItemModifyResult {
+    const { filterResult, evaluator, statusCode } = this.evaluateFilter(requestedParameters)
+    const result = new MonitoredItemModifyResult()
+    result.statusCode =
+      evaluator === undefined
+        ? statusCode
+        : sub.modifyEventMonitoredItem(monitoredItemId, evaluator, requestedParameters.discardOldest ?? true)
+    const item = sub.getMonitoredItem(monitoredItemId)
+    result.revisedSamplingInterval = item?.revisedSamplingInterval ?? 0
+    result.revisedQueueSize = item?.revisedQueueSize ?? 0
+    result.filterResult = filterResult
+    return result
+  }
+
+  /** Checks the EventFilter, which every monitored item for Events needs because it selects the fields. */
+  private evaluateFilter(parameters: MonitoringParameters | undefined): {
+    filterResult: ExtensionObject
+    evaluator?: EventFilterEvaluator
+    /** Only meaningful without an evaluator. */
+    statusCode: StatusCode
+  } {
+    const filter = parameters?.filter?.data
+    if (!(filter instanceof EventFilter)) {
+      return {
+        filterResult: ExtensionObject.newEmpty(),
+        statusCode: filter === undefined ? StatusCode.BadMonitoredItemFilterInvalid : StatusCode.BadFilterNotAllowed,
+      }
+    }
+    const { result, evaluator } = EventFilterEvaluator.create(this.subscriptionManager.addressSpace, filter)
+    return {
+      filterResult: ExtensionObject.newBinary(result),
+      evaluator,
+      statusCode: StatusCode.BadMonitoredItemFilterInvalid,
+    }
   }
 
   // ── SetMonitoringMode ──────────────────────────────────────────────────
@@ -240,6 +313,19 @@ export class MonitoredItemService {
     response.diagnosticInfos = []
     return response
   }
+}
+
+function makeFailedResult(
+  statusCode: StatusCode,
+  filterResult: ExtensionObject = ExtensionObject.newEmpty(),
+): MonitoredItemCreateResult {
+  const result = new MonitoredItemCreateResult()
+  result.statusCode = statusCode
+  result.monitoredItemId = 0
+  result.revisedSamplingInterval = 0
+  result.revisedQueueSize = 0
+  result.filterResult = filterResult
+  return result
 }
 
 /**

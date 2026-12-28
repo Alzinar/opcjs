@@ -13,7 +13,8 @@ OPC UA 1.05 server library for Node.js.
   - **Attribute**: `Read` (with `TimestampsToReturn`, `IndexRange`, `maxAge`), `Write` (with `IndexRange`, `AccessLevelEx.WriteFullArrayOnly` enforcement, and conditional StatusCode/Timestamp write-through). A value that contains a DiagnosticInfo is not allowed in a Variant (OPC UA Part 6 §5.1.9): `Read` and subscriptions report `Bad_EncodingError` for it, `Write` refuses it with `Bad_TypeMismatch`
   - **View**: `Browse`, `BrowseNext` (with continuation points), `TranslateBrowsePathsToNodeIds`, `RegisterNodes`, `UnregisterNodes`
   - **Subscription**: `CreateSubscription`, `ModifySubscription`, `DeleteSubscriptions`, `SetPublishingMode`, `Publish`, `Republish`
-  - **MonitoredItem**: `CreateMonitoredItems`, `DeleteMonitoredItems`
+  - **MonitoredItem**: `CreateMonitoredItems`, `ModifyMonitoredItems`, `DeleteMonitoredItems`, `SetMonitoringMode`, for values and for [events](#events)
+  - **Method**: `Call` (see [Methods](#methods))
 
 ## Quick start
 
@@ -50,6 +51,87 @@ addressSpace.addVariable(
   Variant.newFrom(uaInt32(0)),
 )
 ```
+
+## Methods
+
+Clients call a Method on an Object that has a HasComponent Reference to it, or on an instance of an ObjectType that has one:
+
+```ts
+import { AddressSpace, MethodError, ObjectIds, ReferenceTypeIds } from 'opcjs-server'
+import { NodeId, StatusCode, Variant, uaDouble } from 'opcjs-base'
+
+const double = NodeId.newNumeric(0, 11)
+const divideId = NodeId.newString(1, 'Divide')
+
+addressSpace.addMethod(divideId, 'Divide')
+addressSpace.addReference(
+  NodeId.newNumeric(0, ObjectIds.ObjectsFolder),
+  NodeId.newNumeric(0, ReferenceTypeIds.HasComponent),
+  divideId,
+)
+addressSpace.implementMethod(divideId, {
+  inputArguments: [{ name: 'a', dataType: double }, { name: 'b', dataType: double }],
+  outputArguments: [{ name: 'quotient', dataType: double }],
+  execute: async ([a, b], { session }) => {
+    if (b.value === 0) {
+      throw new MethodError('division by zero', StatusCode.BadInvalidArgument, {
+        inputArgumentResults: [StatusCode.Good, StatusCode.BadOutOfRange],
+      })
+    }
+    return [Variant.newFrom(uaDouble(Number(a.value) / Number(b.value)))]
+  },
+})
+```
+
+- The server checks the number and the types of the arguments before it calls `execute`, and adds the Properties `InputArguments` and `OutputArguments`. Set `valueRank: 1` for an array.
+- `session.userName` tells who calls the Method; it is undefined for anonymous users. Every user may call every Method, unless `execute` throws a `MethodError` with `BadUserAccessDenied`.
+- Throw a `MethodError` to answer with a certain StatusCode. Any other error is logged, and the client gets `BadInternalError`, as it does if the output arguments do not match their definition.
+- The Methods of one request are executed one after the other. The `Cancel` service is not supported, so a Method always runs to its end.
+
+## Events
+
+Raise events while the server is running. Clients that subscribe to the `Server` object get all of them:
+
+```ts
+server.raiseEvent({ message: 'Batch finished', severity: 100 })
+```
+
+**Own types.** Fields that BaseEventType does not have need a type:
+
+```ts
+const batchEventType = NodeId.newString(1, 'BatchFinishedEventType')
+addressSpace.addEventType(batchEventType, 'BatchFinishedEventType', NodeId.newNumeric(0, ObjectTypeIds.BaseEventType), {
+  BatchId: { dataType: NodeId.newNumeric(0, 12) }, // String
+})
+
+server.raiseEvent({
+  eventType: batchEventType,
+  message: 'Batch finished',
+  severity: 100,
+  fields: { '1:BatchId': Variant.newFrom('B-17') }, // 1 is the namespace of the type
+})
+```
+
+`raiseEvent()` throws if the event does not match its type.
+
+**Sources.** `sourceNode` is the Server object by default. Clients can also subscribe to another Object if it was added with `EventNotifierFlags.SubscribeToEvents` as the `eventNotifier` of `addObject()`. It reports its own events, and those of the Nodes below it that are connected with `HasNotifier` or `HasEventSource` References.
+
+**Filters.** Clients select fields and filter events with all operators that OPC UA allows for events, except `Cast`.
+
+**Queue.** Every event monitored item holds up to 1000 events, whatever the client requests. If it is full, the client gets an `EventQueueOverflowEventType` event.
+
+**Conditions.** Events of type ConditionType, or a subtype of it, need the state of their Condition. The server remembers the last event of each Condition while `isRetained` is true, until it stops, and sends it again when a client calls `ConditionRefresh` or `ConditionRefresh2`:
+
+```ts
+server.raiseEvent({
+  eventType: NodeId.newNumeric(0, ObjectTypeIds.ConditionType),
+  message: 'Temperature is too high',
+  severity: 700,
+  condition: { conditionId: NodeId.newString(1, 'HighTemperature'), conditionName: 'HighTemperature', isRetained: true },
+})
+```
+
+There is no further support for Alarms & Conditions: Conditions are not Nodes in the address space, clients cannot enable, disable, comment, acknowledge or confirm them, and the alarm types of OPC UA Part 9 are not predefined.
 
 ## Certificate Management
 
@@ -150,7 +232,9 @@ Documented values for the Core 2022 Server Facet's "Documentation – Core Capac
 | Concurrent Publish requests | Unbounded (no configured cap yet) |
 | MonitoredItems per Subscription | Unbounded (no configured cap yet) |
 | Retransmission queue size | Unbounded (no configured cap yet) |
-| Sampled MonitoredItem queue size | Unbounded (no configured cap yet) |
+| Sampled MonitoredItem queue size | 100 (`ServerCapabilities.MaxMonitoredItemsQueueSize`) |
+| Event queue size per MonitoredItem | 1000 |
+| Methods per Call request | 1000 (`OperationLimits.MaxNodesPerMethodCall`) |
 
 ## Conformance status
 

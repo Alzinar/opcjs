@@ -13,7 +13,7 @@ import { isBusyCommand } from './busyCommands.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
 import { unsecuredChannel, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
-import { countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyLoginLockout } from './loginLockout.js';
@@ -234,13 +234,14 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
             await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
         }, 20_000);
 
-        // opcjs/RefServer has no methods, so uaNet1.test.ts verifies the same for callMethod().
-        it('does not repeat write() if the server may have executed it', async () => {
-            await verifyInterruptedRequestNotRepeated(endpointUrl, proxyPort, control, countedWrite);
+        const countedRequests = [['write()', countedWrite], ['callMethod()', countedCall]] as const;
+
+        it.each(countedRequests)('does not repeat %s if the server may have executed it', async (_name, request) => {
+            await verifyInterruptedRequestNotRepeated(endpointUrl, proxyPort, control, request);
         }, 20_000);
 
-        it('makes write() wait for the new connection if it was not sent yet', async () => {
-            await verifyRequestSentAfterReconnect(endpointUrl, proxyPort, control, countedWrite);
+        it.each(countedRequests)('makes %s wait for the new connection if it was not sent yet', async (_name, request) => {
+            await verifyRequestSentAfterReconnect(endpointUrl, proxyPort, control, request);
         }, 20_000);
     });
 
@@ -377,8 +378,7 @@ describe('common address space', () => {
     it('exposes the common address space on the opcjs RefServer', async () => {
         const client = await createClient();
 
-        // opcjs-server has no Call service yet, so the Methods object is absent.
-        await verifyCommonAddressSpaceOf(client, { hasMethods: false, diagnosticInfo: 'refused' });
+        await verifyCommonAddressSpaceOf(client, { diagnosticInfo: 'refused' });
     }, 30_000);
 });
 
@@ -406,9 +406,7 @@ describe('browse', () => {
     }, 30_000);
 });
 
-// opcjs-server has no Call service yet, so the method suite is skipped.
-
-describe.skip('callMethod', () => {
+describe('callMethod', () => {
     it('Add returns the sum of two Int32 arguments', async () => {
         await verifyCallAdd(await createClient());
     });
@@ -446,9 +444,7 @@ describe.skip('callMethod', () => {
     });
 });
 
-// opcjs-server has no event support (no event subscriptions / ConditionRefresh), so this test is skipped.
-
-describe.skip('subscribeEvent', () => {
+describe('subscribeEvent', () => {
     it('receives ordered condition refresh events with default fields', async () => {
         await verifyConditionRefreshEvents(await createClient());
     }, 15_000);

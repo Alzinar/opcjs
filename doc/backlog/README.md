@@ -231,6 +231,21 @@ the method call returns.
 
 Value and event subscriptions share the session's Publish pipeline.
 
+### Server
+
+`opcjs-server` reports events, and offers the
+[Call](https://reference.opcfoundation.org/specs/OPC-10000-4/5.12.2.md) service; see
+[Methods](../../pkg/server/README.md#methods) and [Events](../../pkg/server/README.md#events).
+There are no folders for the server facets of methods and events yet, because their conformance units
+were not compared with the implementation. Known gaps:
+
+| Area | Missing |
+|------|---------|
+| Methods | `Cancel` service, permissions per Method |
+| Event filters | Operator `Cast` |
+| Events | History, audit events, model change events |
+| Alarms & Conditions | Everything except `ConditionRefresh` and `ConditionRefresh2` for the events that the application raises |
+
 ## Specification References
 
 | Part | Title | URL |

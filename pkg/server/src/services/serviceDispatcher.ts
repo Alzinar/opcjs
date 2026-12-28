@@ -2,6 +2,7 @@ import {
   ActivateSessionRequest,
   BrowseNextRequest,
   BrowseRequest,
+  CallRequest,
   ChannelSecurity,
   CloseSessionRequest,
   CreateMonitoredItemsRequest,
@@ -32,6 +33,7 @@ import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { AttributeService } from './attributeService.js'
 import type { DiscoveryService } from './discoveryService.js'
+import type { MethodService } from './methodService.js'
 import type { MonitoredItemService } from './monitoredItemService.js'
 import { makeServiceFault } from './responseHeader.js'
 import type { SessionService } from './sessionService.js'
@@ -62,6 +64,8 @@ export class ServiceDispatcher {
     private readonly subscriptionSvc: SubscriptionService,
     private readonly monitoredItemSvc: MonitoredItemService,
     private readonly viewSvc: ViewService,
+    /** Optional: without it, the Call service is not supported. */
+    private readonly methodSvc?: MethodService,
   ) {
     this.logger = getLogger('services.ServiceDispatcher')
   }
@@ -160,6 +164,10 @@ export class ServiceDispatcher {
     if (request instanceof UnregisterNodesRequest) {
       const session = this.sessionManager.validateSession(authToken)
       return this.viewSvc.unregisterNodes(request, session)
+    }
+    if (request instanceof CallRequest && this.methodSvc !== undefined) {
+      const session = this.sessionManager.validateSession(authToken)
+      return await this.methodSvc.call(request, session)
     }
     if (request instanceof CreateSubscriptionRequest) {
       const session = this.sessionManager.validateSession(authToken)

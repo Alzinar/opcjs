@@ -8,6 +8,7 @@ import {
 } from 'opcjs-base'
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import type { ServerEvent } from '../events/serverEvent.js'
 import { PublishRequestQueue } from './publishRequestQueue.js'
 import { Subscription, reviseSubscriptionParameters } from './subscription.js'
 
@@ -28,7 +29,7 @@ export class SubscriptionManager {
   /** Monotonically increasing subscriptionId counter. */
   private nextSubscriptionId = 1
 
-  constructor(private readonly addressSpace: IAddressSpace) {
+  constructor(public readonly addressSpace: IAddressSpace) {
     this.logger = getLogger('subscription.SubscriptionManager')
   }
 
@@ -174,6 +175,13 @@ export class SubscriptionManager {
   notifySemanticChange(nodeId: NodeId): void {
     for (const sub of this.subscriptions.values()) {
       sub.notifySemanticChange(nodeId)
+    }
+  }
+
+  /** Offers an Event to the monitored items of all Subscriptions. */
+  dispatchEvent(event: ServerEvent): void {
+    for (const sub of this.subscriptions.values()) {
+      sub.dispatchEvent(event)
     }
   }
 

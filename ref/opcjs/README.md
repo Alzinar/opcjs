@@ -25,8 +25,7 @@ npm run dev
 ## RefServer
 
 A minimal server built with `opcjs-server`, exposing the
-[common address space](../README.md#common-address-space) (minus the `Methods` object, as `opcjs-server`
-has no Call service yet) under the `Objects` folder, in a dedicated custom namespace
+[common address space](../README.md#common-address-space) under the `Objects` folder, in a dedicated custom namespace
 (`http://opcjs.dev/UA/RefServer/`, landing at ns=2), matching the uaNet RefServers. The server also changes `Integer` and `Triangle` on its own every 200 ms, so
 subscribing clients observe changing values without needing to issue a Write themselves. Test-only
 control commands (see [Control channel](../README.md#control-channel), HTTP port 62548) are served by

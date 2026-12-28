@@ -1,10 +1,13 @@
 import {
   DataChangeNotification,
   DiagnosticInfo,
+  type EventFieldList,
+  EventNotificationList,
   ExtensionObject,
   type ILogger,
   type NodeId,
   MonitoringModeEnum,
+  type MonitoredItemNotification,
   NotificationMessage,
   PublishResponse,
   ResponseHeader,
@@ -16,7 +19,10 @@ import {
 
 import { AttributeId } from '../addressSpace/node.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import type { EventFilterEvaluator } from '../events/eventFilterEvaluator.js'
+import type { ServerEvent } from '../events/serverEvent.js'
 import { makeResponseHeader } from '../services/responseHeader.js'
+import { EventMonitoredItem, type EventMonitoredItemArgs } from './eventMonitoredItem.js'
 import { MonitoredItem } from './monitoredItem.js'
 import type { PublishRequestQueue } from './publishRequestQueue.js'
 
@@ -66,7 +72,7 @@ export type PublishCallback = (response: PublishResponse) => void
  */
 export class Subscription {
   private readonly logger: ILogger
-  private readonly monitoredItems = new Map<number, MonitoredItem>()
+  private readonly monitoredItems = new Map<number, MonitoredItem | EventMonitoredItem>()
   /** Retained notification messages for potential Republish requests. */
   private readonly retained: NotificationMessage[] = []
   /** Tick counter since the last NotificationMessage or keep-alive was sent. */
@@ -183,6 +189,25 @@ export class Subscription {
     return mi
   }
 
+  /** Adds a monitored item that reports Events, and returns it with the assigned monitoredItemId. */
+  addEventMonitoredItem(args: EventMonitoredItemArgs): EventMonitoredItem {
+    const item = new EventMonitoredItem(this.nextMonitoredItemId++, args, this.addressSpace)
+    this.monitoredItems.set(item.monitoredItemId, item)
+    return item
+  }
+
+  /** All monitored items that report Events. */
+  getEventMonitoredItems(): EventMonitoredItem[] {
+    return [...this.monitoredItems.values()].filter(item => item instanceof EventMonitoredItem)
+  }
+
+  /** Offers an Event to all monitored items that report Events. It is sent with the next publishing tick. */
+  dispatchEvent(event: ServerEvent): void {
+    for (const item of this.getEventMonitoredItems()) {
+      item.offer(event)
+    }
+  }
+
   /** Removes monitored items by id. Returns a StatusCode per requested id. */
   deleteMonitoredItems(ids: number[]): StatusCode[] {
     return ids.map(id => {
@@ -194,15 +219,27 @@ export class Subscription {
   }
 
   /** Returns the monitored item with the given id, if it belongs to this subscription. */
-  getMonitoredItem(monitoredItemId: number): MonitoredItem | undefined {
+  getMonitoredItem(monitoredItemId: number): MonitoredItem | EventMonitoredItem | undefined {
     return this.monitoredItems.get(monitoredItemId)
   }
 
   /** Revises the queue size of an existing monitored item (`ModifyMonitoredItems`, Part 4 §5.13.3). */
   modifyMonitoredItem(monitoredItemId: number, queueSize: number): StatusCode {
     const mi = this.monitoredItems.get(monitoredItemId)
-    if (mi === undefined) return StatusCode.BadMonitoredItemIdInvalid
+    if (!(mi instanceof MonitoredItem)) return StatusCode.BadMonitoredItemIdInvalid
     mi.modify(queueSize)
+    return StatusCode.Good
+  }
+
+  /** Same as {@link modifyMonitoredItem}, for a monitored item that reports Events. */
+  modifyEventMonitoredItem(
+    monitoredItemId: number,
+    evaluator: EventFilterEvaluator,
+    discardOldest: boolean,
+  ): StatusCode {
+    const mi = this.monitoredItems.get(monitoredItemId)
+    if (!(mi instanceof EventMonitoredItem)) return StatusCode.BadMonitoredItemIdInvalid
+    mi.modify(evaluator, discardOldest)
     return StatusCode.Good
   }
 
@@ -223,16 +260,18 @@ export class Subscription {
    */
   notifySemanticChange(nodeId: NodeId): void {
     for (const mi of this.monitoredItems.values()) {
-      if (mi.attributeId === AttributeId.Value && mi.nodeId.toString() === nodeId.toString()) {
+      if (mi instanceof MonitoredItem && mi.attributeId === AttributeId.Value && mi.nodeId.toString() === nodeId.toString()) {
         mi.markSemanticsChanged()
       }
     }
   }
 
-  /** Yields `{ samplingInterval, monitoringMode }` for every monitored item, for `SamplingIntervalDiagnosticsArray` aggregation. */
+  /** Yields `{ samplingInterval, monitoringMode }` for every monitored item that is sampled, for `SamplingIntervalDiagnosticsArray` aggregation. */
   *monitoredItemDiagnostics(): IterableIterator<{ samplingInterval: number; monitoringMode: MonitoringModeEnum }> {
     for (const mi of this.monitoredItems.values()) {
-      yield { samplingInterval: mi.revisedSamplingInterval, monitoringMode: mi.monitoringMode }
+      if (mi instanceof MonitoredItem) {
+        yield { samplingInterval: mi.revisedSamplingInterval, monitoringMode: mi.monitoringMode }
+      }
     }
   }
 
@@ -306,11 +345,11 @@ export class Subscription {
     if (this.disposed) return
 
     if (this.publishingEnabled) {
-      let anyChanged = false
       for (const mi of this.monitoredItems.values()) {
-        if (mi.sample(this.addressSpace)) anyChanged = true
+        if (mi instanceof MonitoredItem) mi.sample(this.addressSpace)
       }
-      if (anyChanged && !this.publishQueue.isEmpty) {
+      // Also true for Events, and for what did not fit into the last NotificationMessage.
+      if (this.hasPendingNotifications() && !this.publishQueue.isEmpty) {
         const cb = this.publishQueue.dequeue()!
         this.sendNotificationMessage(cb)
         return
@@ -351,23 +390,26 @@ export class Subscription {
   }
 
   private sendNotificationMessage(publishCallback: PublishCallback): void {
-    const dcn = new DataChangeNotification()
-    dcn.monitoredItems = []
-    dcn.diagnosticInfos = []
-    let count = 0
-    outer: for (const mi of this.monitoredItems.values()) {
-      const notifications = mi.drainNotifications()
-      for (const n of notifications) {
-        dcn.monitoredItems.push(n)
-        count += 1
-        if (count >= this.maxNotificationsPerPublish) break outer
+    const changes: MonitoredItemNotification[] = []
+    const events: EventFieldList[] = []
+    let remaining = this.maxNotificationsPerPublish
+    for (const mi of this.monitoredItems.values()) {
+      // What does not fit stays queued for the next NotificationMessage.
+      if (mi instanceof EventMonitoredItem) {
+        const taken = mi.takeNotifications(remaining)
+        events.push(...taken)
+        remaining -= taken.length
+      } else {
+        const taken = mi.drainNotifications(remaining)
+        changes.push(...taken)
+        remaining -= taken.length
       }
     }
 
     const msg = new NotificationMessage()
     msg.sequenceNumber = this.nextSequenceNumber++
     msg.publishTime = new Date()
-    msg.notificationData = [ExtensionObject.newBinary(dcn)]
+    msg.notificationData = makeNotificationData(changes, events)
 
     this.retainNotification(msg)
     this.keepAliveCounter = 0
@@ -375,7 +417,7 @@ export class Subscription {
 
     publishCallback(this.buildPublishResponse(msg))
     this.logger.debug(
-      `Sent NotificationMessage seq=${msg.sequenceNumber} items=${count}`,
+      `Sent NotificationMessage seq=${msg.sequenceNumber} items=${changes.length + events.length}`,
     )
   }
 
@@ -435,6 +477,23 @@ export class Subscription {
       this.retained.shift()
     }
   }
+}
+
+/** Wraps notifications in a structure per kind, and leaves out a kind that has none. */
+function makeNotificationData(changes: MonitoredItemNotification[], events: EventFieldList[]): ExtensionObject[] {
+  const notificationData: ExtensionObject[] = []
+  if (changes.length > 0) {
+    const dataChangeNotification = new DataChangeNotification()
+    dataChangeNotification.monitoredItems = changes
+    dataChangeNotification.diagnosticInfos = []
+    notificationData.push(ExtensionObject.newBinary(dataChangeNotification))
+  }
+  if (events.length > 0) {
+    const eventNotificationList = new EventNotificationList()
+    eventNotificationList.events = events
+    notificationData.push(ExtensionObject.newBinary(eventNotificationList))
+  }
+  return notificationData
 }
 
 /** Parameters used to construct a new {@link MonitoredItem} via {@link Subscription.addMonitoredItem}. */

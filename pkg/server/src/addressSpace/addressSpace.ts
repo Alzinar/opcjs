@@ -12,6 +12,7 @@ import {
   BuildInfo,
   ServerStateEnum,
   TimeZoneDataType,
+  Argument,
   EUInformation,
   CurrencyUnitType,
   uaByte,
@@ -19,7 +20,12 @@ import {
   uaUint32,
   uaInt32,
 } from 'opcjs-base'
+import { MAX_NODES_PER_METHOD_CALL } from '../services/constants.js'
+import type { ConditionRefresh } from '../events/eventDispatcher.js'
+import type { MethodArgument, MethodImplementation } from '../methods/methodImplementation.js'
+import { findBuiltInTypes, type ValueType } from './dataTypes.js'
 import type { IAddressSpace } from './iAddressSpace.js'
+import { addStandardEventTypes } from './standardEventTypes.js'
 import {
   ObjectNode,
   VariableNode,
@@ -33,8 +39,9 @@ import {
   AccessLevelFlags,
   AccessLevelExFlags,
   AttributeId,
+  EventNotifierFlags,
 } from './node.js'
-import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, CustomIds } from './wellKnownIds.js'
+import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, CustomIds, MethodIds } from './wellKnownIds.js'
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE } from '../subscription/monitoredItem.js'
 
 // Authoritative server identity strings used in standard address-space nodes.
@@ -77,6 +84,7 @@ export class AddressSpace implements IAddressSpace {
   private serverDiagnosticsEnabledFlag!: VariableNode
   /** `Server/ServerDiagnostics/SamplingIntervalDiagnosticsArray` \u2014 wired to live data by {@link wireSubscriptionDiagnostics}. */
   private samplingIntervalDiagnosticsArray!: VariableNode
+  private conditionRefresh?: ConditionRefresh
   /** `Server/NamespaceArray` (ns=0;i=2255) \u2014 appended to by {@link addNamespace}. */
   private namespaceArray!: VariableNode
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
@@ -103,6 +111,38 @@ export class AddressSpace implements IAddressSpace {
       const enabled = this.serverDiagnosticsEnabledFlag.read(AttributeId.Value).value?.value === true
       return samplingIntervalDiagnosticsVariant(enabled ? getDiagnostics() : [])
     })
+  }
+
+  /**
+   * Connects the Methods `ConditionRefresh` and `ConditionRefresh2` of ConditionType to the running
+   * server. Called from `OpcUaServer.start()`.
+   */
+  wireConditionRefresh(refresh: ConditionRefresh): void {
+    const isWired = this.conditionRefresh !== undefined
+    this.conditionRefresh = refresh
+    if (isWired) {
+      return
+    }
+    const integerId = NodeIdClass.newNumeric(0, DataTypeIds.IntegerId)
+    const subscriptionId = { name: 'SubscriptionId', dataType: integerId }
+    const monitoredItemId = { name: 'MonitoredItemId', dataType: integerId }
+    this.implementMethodWithIds(
+      NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh),
+      {
+        inputArguments: [subscriptionId],
+        execute: ([subscription], { session }) => this.conditionRefresh?.(session, Number(subscription.value)),
+      },
+      NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh_InputArguments),
+    )
+    this.implementMethodWithIds(
+      NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh2),
+      {
+        inputArguments: [subscriptionId, monitoredItemId],
+        execute: ([subscription, item], { session }) =>
+          this.conditionRefresh?.(session, Number(subscription.value), Number(item.value)),
+      },
+      NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh2_InputArguments),
+    )
   }
 
   /**
@@ -205,13 +245,21 @@ export class AddressSpace implements IAddressSpace {
 
   /**
    * Add an Object node to the address space.
+   * @param eventNotifier - {@link EventNotifierFlags}; clients can subscribe to the Events of the
+   * Object if `SubscribeToEvents` is set
    * @returns The created node
    */
-  addObject(nodeId: NodeId, browseName: string, displayName?: string, description?: string): ObjectNode {
+  addObject(
+    nodeId: NodeId,
+    browseName: string,
+    displayName?: string,
+    description?: string,
+    eventNotifier: number = 0,
+  ): ObjectNode {
     const qn = new QualifiedName(nodeId.namespace, browseName)
     const lt = new LocalizedText(undefined, displayName ?? browseName)
     const desc = description === undefined ? undefined : new LocalizedText(undefined, description)
-    const node = new ObjectNode(nodeId, qn, lt, desc)
+    const node = new ObjectNode(nodeId, qn, lt, desc, eventNotifier)
     this.nodes.set(nodeId.toString(), node)
     return node
   }
@@ -291,7 +339,107 @@ export class AddressSpace implements IAddressSpace {
     return node
   }
 
-  /** Add a Method node to the address space. */
+  /**
+   * Adds a type of Event (an ObjectType) with the fields that its Events have in addition to those of
+   * the supertype.
+   *
+   * @param nodeId - NodeId of the new type
+   * @param browseName - Name of the type, e.g. `BatchFinishedEventType`
+   * @param supertypeId - BaseEventType (`ns=0;i=2041`) or a subtype of it
+   * @param fields - DataType and ValueRank by name of the field. The names are in the namespace of `nodeId`.
+   * @see OPC UA Part 5 §6.4
+   */
+  addEventType(
+    nodeId: NodeId,
+    browseName: string,
+    supertypeId: NodeId,
+    fields: Readonly<Record<string, ValueType>> = {},
+  ): ObjectTypeNode {
+    if (!this.isSameOrSubtypeOf(supertypeId, NodeIdClass.newNumeric(0, ObjectTypeIds.BaseEventType))) {
+      throw new Error(`addEventType: ${supertypeId.toString()} is not a type of Event`)
+    }
+    for (const [name, { dataType }] of Object.entries(fields)) {
+      this.checkDataType(dataType, `field "${name}" of ${browseName}`)
+    }
+    const node = this.addObjectType(nodeId, browseName)
+    this.addReference(supertypeId, HAS_SUBTYPE, nodeId)
+    for (const [name, { dataType, valueRank }] of Object.entries(fields)) {
+      const field = this.addVariable(makeChildId(nodeId, name), name, dataType, Variant.newNull(), valueRank)
+      this.addReference(nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasProperty), field.nodeId)
+      this.addReference(field.nodeId, HAS_TYPE_DEFINITION, PROPERTY_TYPE)
+    }
+    return node
+  }
+
+  /**
+   * Defines what a Method does, and its arguments. Clients see them in the Properties `InputArguments`
+   * and `OutputArguments`, which this adds. Without an implementation, calls fail with `Bad_NotSupported`.
+   *
+   * Clients can only call a Method on an Object that has a HasComponent Reference to it, or on an
+   * instance of an ObjectType that has one.
+   *
+   * @param methodId - NodeId of a Method that was added with {@link addMethod}
+   * @param implementation - Arguments and the function that executes the Method
+   * @throws If the Method is unknown or already implemented, or if a DataType is unknown
+   */
+  implementMethod(methodId: NodeId, implementation: MethodImplementation): void {
+    this.implementMethodWithIds(methodId, implementation, makeChildId(methodId, 'InputArguments'))
+  }
+
+  /** Same as {@link implementMethod}, for the Methods of the specification, whose Properties have a well-known NodeId. */
+  private implementMethodWithIds(
+    methodId: NodeId,
+    implementation: MethodImplementation,
+    inputArgumentsId: NodeId,
+  ): void {
+    const method = this.getNode(methodId)
+    if (!(method instanceof MethodNode)) {
+      throw new Error(`implementMethod: ${methodId.toString()} is not a Method`)
+    }
+    if (method.implementation !== undefined) {
+      throw new Error(`implementMethod: ${methodId.toString()} is already implemented`)
+    }
+    const { inputArguments = [], outputArguments = [] } = implementation
+    for (const { name, dataType } of [...inputArguments, ...outputArguments]) {
+      this.checkDataType(dataType, `argument "${name}" of ${methodId.toString()}`)
+    }
+    this.addArgumentsProperty(method, inputArgumentsId, 'InputArguments', inputArguments)
+    this.addArgumentsProperty(method, makeChildId(methodId, 'OutputArguments'), 'OutputArguments', outputArguments)
+    method.implementation = implementation
+  }
+
+  private addArgumentsProperty(
+    method: MethodNode,
+    nodeId: NodeId,
+    browseName: string,
+    definitions: readonly MethodArgument[],
+  ): void {
+    if (definitions.length === 0) {
+      return
+    }
+    const value = Variant.newFrom(definitions.map(definition => ExtensionObject.newBinary(makeArgument(definition))))
+    const property = new VariableNode(
+      nodeId,
+      // The name is defined by the specification, whatever the namespace of the Method is.
+      new QualifiedName(0, browseName),
+      new LocalizedText(undefined, browseName),
+      NodeIdClass.newNumeric(0, DataTypeIds.Argument),
+      value,
+      1,
+    )
+    this.nodes.set(nodeId.toString(), property)
+    this.addReference(method.nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasProperty), nodeId)
+    this.addReference(nodeId, HAS_TYPE_DEFINITION, PROPERTY_TYPE)
+  }
+
+  /** Values of an unknown DataType could not be checked, so that every call or Event would fail later. */
+  private checkDataType(dataType: NodeId, user: string): void {
+    if (findBuiltInTypes(this, dataType) === undefined) {
+      throw new Error(`Unknown DataType ${dataType.toString()} of ${user}. Add it with addDataType() and a HasSubtype Reference first.`)
+    }
+  }
+
+  /** Add a Method node to the address space. Define what it does with {@link implementMethod}. */
   addMethod(nodeId: NodeId, browseName: string, executable = true, displayName?: string): MethodNode {
     const qn = new QualifiedName(nodeId.namespace, browseName)
     const lt = new LocalizedText(undefined, displayName ?? browseName)
@@ -432,26 +580,44 @@ export class AddressSpace implements IAddressSpace {
     )
 
     this.addDataType(NodeIdClass.newNumeric(0, DataTypeIds.BaseDataType), 'BaseDataType', true)
-    const dataTypeSubtype = NodeIdClass.newNumeric(0, ReferenceTypeIds.HasSubtype)
-    const leafDataTypes: Array<keyof typeof DataTypeIds> = [
+    const addDataTypes = (
+      supertype: keyof typeof DataTypeIds,
+      names: Array<keyof typeof DataTypeIds>,
+      isAbstract = false,
+    ) => {
+      for (const name of names) {
+        const id = NodeIdClass.newNumeric(0, DataTypeIds[name])
+        this.addDataType(id, name, isAbstract)
+        this.addReference(NodeIdClass.newNumeric(0, DataTypeIds[supertype]), HAS_SUBTYPE, id)
+      }
+    }
+    addDataTypes('BaseDataType', ['Number', 'Structure', 'Enumeration'], true)
+    addDataTypes('Number', ['Integer', 'UInteger'], true)
+    addDataTypes('Number', ['Float', 'Double'])
+    addDataTypes('Integer', ['SByte', 'Int16', 'Int32', 'Int64'])
+    addDataTypes('UInteger', ['Byte', 'UInt16', 'UInt32', 'UInt64'])
+    addDataTypes('BaseDataType', [
       'Boolean',
-      'Int32',
-      'UInt32',
-      'Double',
       'String',
       'DateTime',
       'Guid',
       'ByteString',
+      'XmlElement',
       'NodeId',
+      'ExpandedNodeId',
       'StatusCode',
       'QualifiedName',
       'LocalizedText',
-    ]
-    for (const key of leafDataTypes) {
-      const id = NodeIdClass.newNumeric(0, DataTypeIds[key])
-      this.addDataType(id, key, false)
-      this.addReference(NodeIdClass.newNumeric(0, DataTypeIds.BaseDataType), dataTypeSubtype, id)
-    }
+      'DataValue',
+      'DiagnosticInfo',
+    ])
+    addDataTypes('UInt32', ['IntegerId'])
+    addDataTypes('Double', ['Duration'])
+    addDataTypes('DateTime', ['UtcTime'])
+    addDataTypes('String', ['LocaleId'])
+    addDataTypes('Structure', ['Argument', 'TimeZoneDataType'])
+
+    addStandardEventTypes(this)
   }
 
   // ---------------------------------------------------------------------------
@@ -506,12 +672,19 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ReferenceTypeIds.References),
     )
 
+    const eventTypesFolder = this.addObject(NodeIdClass.newNumeric(0, ObjectIds.EventTypesFolder), 'EventTypes')
+    this.addReference(eventTypesFolder.nodeId, hasTypeDefinition, folderType)
+    this.addReference(types.nodeId, organizes, eventTypesFolder.nodeId)
+    this.addReference(eventTypesFolder.nodeId, organizes, NodeIdClass.newNumeric(0, ObjectTypeIds.BaseEventType))
+
     // A single representative View, demonstrating View NodeClass support (Address Space Base).
     const serverView = this.addView(NodeIdClass.newNumeric(1, 1), 'ServerView')
     this.addReference(views.nodeId, organizes, serverView.nodeId)
 
     // A single representative Method, demonstrating Method NodeClass support (Address Space Base).
+    // It has no arguments and does nothing.
     const ping = this.addMethod(NodeIdClass.newNumeric(1, 2), 'Ping', true)
+    this.implementMethod(ping.nodeId, { execute: () => [] })
     this.addReference(objects.nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasComponent), ping.nodeId)
 
     // A representative array Variable that only accepts full-array writes (Address
@@ -542,7 +715,13 @@ export class AddressSpace implements IAddressSpace {
     const organizes = NodeIdClass.newNumeric(0, ReferenceTypeIds.Organizes)
 
     // ns=0;i=2253   Server  (Object)
-    const server = this.addObject(NodeIdClass.newNumeric(0, ObjectIds.Server), 'Server', 'Server')
+    const server = this.addObject(
+      NodeIdClass.newNumeric(0, ObjectIds.Server),
+      'Server',
+      'Server',
+      undefined,
+      EventNotifierFlags.SubscribeToEvents,
+    )
     this.addReference(server.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, ObjectTypeIds.ServerType))
     this.addReference(NodeIdClass.newNumeric(0, ObjectIds.ObjectsFolder), organizes, server.nodeId)
 
@@ -799,6 +978,7 @@ export class AddressSpace implements IAddressSpace {
     }
     opLimit(ObjectIds.OperationLimits_MaxNodesPerRead, 'MaxNodesPerRead', 1000)
     opLimit(ObjectIds.OperationLimits_MaxNodesPerWrite, 'MaxNodesPerWrite', 1000)
+    opLimit(ObjectIds.OperationLimits_MaxNodesPerMethodCall, 'MaxNodesPerMethodCall', MAX_NODES_PER_METHOD_CALL)
     opLimit(ObjectIds.OperationLimits_MaxNodesPerBrowse, 'MaxNodesPerBrowse', 1000)
     opLimit(ObjectIds.OperationLimits_MaxNodesPerRegisterNodes, 'MaxNodesPerRegisterNodes', 1000)
     opLimit(
@@ -890,13 +1070,12 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverStatusId, hasComponent, estimatedReturnTime.nodeId)
 
     // Register the ExtensionObject-encoded DataTypes used below as proper
-    // DataType nodes (subtypes of BaseDataType, organized under DataTypes).
+    // DataType nodes (subtypes of Structure, organized under DataTypes).
     const registerStructureDataType = (id: number, name: string) => {
       this.addDataType(NodeIdClass.newNumeric(0, id), name, false)
-      this.addReference(NodeIdClass.newNumeric(0, DataTypeIds.BaseDataType), hasSubtype, NodeIdClass.newNumeric(0, id))
+      this.addReference(NodeIdClass.newNumeric(0, DataTypeIds.Structure), hasSubtype, NodeIdClass.newNumeric(0, id))
       this.addReference(NodeIdClass.newNumeric(0, ObjectIds.DataTypesFolder), organizes, NodeIdClass.newNumeric(0, id))
     }
-    registerStructureDataType(8912, 'TimeZoneDataType')
     registerStructureDataType(887, 'EUInformation')
     registerStructureDataType(23498, 'CurrencyUnitType')
 
@@ -1170,6 +1349,26 @@ export class AddressSpace implements IAddressSpace {
 
 /** Well-known `HasSubtype` NodeId, used by {@link AddressSpace.isSameOrSubtypeOf}. */
 const HAS_SUBTYPE = NodeIdClass.newNumeric(0, ReferenceTypeIds.HasSubtype)
+const HAS_TYPE_DEFINITION = NodeIdClass.newNumeric(0, ReferenceTypeIds.HasTypeDefinition)
+const PROPERTY_TYPE = NodeIdClass.newNumeric(0, VariableTypeIds.PropertyType)
+
+/** Derives the NodeId of a child from the one of its parent, e.g. `ns=2;s=Add.InputArguments`. */
+function makeChildId(parentId: NodeId, name: string): NodeId {
+  const { identifier } = parentId
+  const parent = typeof identifier === 'string' ? identifier : parentId.toString()
+  return NodeIdClass.newString(parentId.namespace, `${parent}.${name}`)
+}
+
+function makeArgument({ name, dataType, valueRank = -1, description }: MethodArgument): Argument {
+  const argument = new Argument()
+  argument.name = name
+  argument.dataType = dataType
+  argument.valueRank = valueRank
+  // 0: the length of the dimension is not limited.
+  argument.arrayDimensions = new Array<number>(Math.max(0, valueRank)).fill(0)
+  argument.description = new LocalizedText(undefined, description ?? '')
+  return argument
+}
 
 /** Builds the `ServerStatus` value: an ExtensionObject wrapping `ServerStatusDataType`. */
 function makeServerStatusExtensionObject(startTime: Date, buildInfo: BuildInfo, state: ServerStateEnum): ExtensionObject {

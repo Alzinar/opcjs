@@ -25,6 +25,7 @@ export const ReferenceTypeIds = {
   HasComponent: 47,
   HasNotifier: 48,
   HasOrderedComponent: 49,
+  AlwaysGeneratesEvent: 3065,
   HasInterface: 17603,
 } as const
 
@@ -39,6 +40,7 @@ export const ObjectIds = {
   DataTypesFolder: 90,
   ReferenceTypesFolder: 91,
   InterfaceTypesFolder: 17708,
+  EventTypesFolder: 3048,
   Server: 2253,
   Server_ServerArray: 2254,
   Server_NamespaceArray: 2255,
@@ -62,6 +64,7 @@ export const ObjectIds = {
   ServerCapabilities_OperationLimits: 11704,
   OperationLimits_MaxNodesPerRead: 11705,
   OperationLimits_MaxNodesPerWrite: 11710,
+  OperationLimits_MaxNodesPerMethodCall: 11709,
   OperationLimits_MaxNodesPerBrowse: 11714,
   OperationLimits_MaxNodesPerRegisterNodes: 11727,
   OperationLimits_MaxNodesPerTranslateBrowsePathsToNodeIds: 11731,
@@ -74,6 +77,21 @@ export const ObjectTypeIds = {
   ServerType: 2004,
   ServerCapabilitiesType: 2013,
   BaseInterfaceType: 17602,
+  BaseEventType: 2041,
+  SystemEventType: 2130,
+  ConditionType: 2782,
+  RefreshStartEventType: 2787,
+  RefreshEndEventType: 2788,
+  RefreshRequiredEventType: 2789,
+  EventQueueOverflowEventType: 3035,
+} as const
+
+/** Well-known Method NodeIds (ns=0), and those of their argument Properties. */
+export const MethodIds = {
+  ConditionType_ConditionRefresh: 3875,
+  ConditionType_ConditionRefresh_InputArguments: 3876,
+  ConditionType_ConditionRefresh2: 12912,
+  ConditionType_ConditionRefresh2_InputArguments: 12913,
 } as const
 
 /** Well-known VariableType NodeIds (ns=0). */
@@ -89,17 +107,39 @@ export const VariableTypeIds = {
 export const DataTypeIds = {
   BaseDataType: 24,
   Boolean: 1,
+  SByte: 2,
+  Byte: 3,
+  Int16: 4,
+  UInt16: 5,
   Int32: 6,
   UInt32: 7,
+  Int64: 8,
+  UInt64: 9,
+  Float: 10,
   Double: 11,
   String: 12,
   DateTime: 13,
   Guid: 14,
   ByteString: 15,
+  XmlElement: 16,
   NodeId: 17,
+  ExpandedNodeId: 18,
   StatusCode: 19,
   QualifiedName: 20,
   LocalizedText: 21,
+  Structure: 22,
+  DataValue: 23,
+  DiagnosticInfo: 25,
+  Number: 26,
+  Integer: 27,
+  UInteger: 28,
+  Enumeration: 29,
+  IntegerId: 288,
+  Duration: 290,
+  UtcTime: 294,
+  LocaleId: 295,
+  Argument: 296,
+  TimeZoneDataType: 8912,
 } as const
 
 /**

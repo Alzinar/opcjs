@@ -12,6 +12,8 @@ import {
   uaDouble,
 } from 'opcjs-base'
 
+import type { MethodImplementation } from '../methods/methodImplementation.js'
+
 /**
  * OPC UA Attribute IDs (OPC UA Part 6 §A, Part 4 §7.1).
  */
@@ -71,6 +73,13 @@ export const AccessLevelExFlags = {
   NoSubDataTypes: 0x800,
   NonVolatile: 0x1000,
   Constant: 0x2000,
+} as const
+
+/** EventNotifier bit masks (OPC UA Part 3 §8.59). */
+export const EventNotifierFlags = {
+  SubscribeToEvents: 0x01,
+  HistoryRead: 0x04,
+  HistoryWrite: 0x08,
 } as const
 
 /** A single Reference (forward or inverse) held by a {@link OpcUaNode}. */
@@ -298,6 +307,9 @@ export class DataTypeNode extends OpcUaNode {
 
 /** An OPC UA Method node (a callable operation). */
 export class MethodNode extends OpcUaNode {
+  /** What the Method does; undefined if the server cannot execute it. Set by {@link AddressSpace.implementMethod}. */
+  implementation?: MethodImplementation
+
   constructor(
     nodeId: NodeId,
     browseName: QualifiedName,

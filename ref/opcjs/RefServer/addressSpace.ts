@@ -4,12 +4,12 @@
  * Everything lives in the custom namespace `http://opcjs.dev/UA/RefServer/` (ns=2) with string
  * NodeIds, except where a numeric/GUID/opaque identifier is the point of the node. Expected
  * values are verified by tst/node/tests/commonAddressSpace.ts.
- *
- * The `Methods` object (Add/Slow) is intentionally absent: opcjs-server has no Call service yet.
  */
 
-import { AccessLevelFlags, AddressSpace, AttributeId, ObjectIds, ObjectTypeIds, ReferenceTypeIds } from 'opcjs-server';
-import type { VariableNode } from 'opcjs-server';
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { AccessLevelFlags, AddressSpace, AttributeId, MethodError, ObjectIds, ObjectTypeIds, ReferenceTypeIds } from 'opcjs-server';
+import type { MethodArgument, MethodHandler, VariableNode } from 'opcjs-server';
 import {
   CurrencyUnitType,
   DataValue,
@@ -51,6 +51,8 @@ export type RefAddressSpace = {
   integerVariable: VariableNode;
   /** Triangle wave (0..100, step 1), advanced by the server entry point. */
   triangleVariable: VariableNode;
+  /** How often a client has called the method `Add`. */
+  getCallCount: () => number;
 };
 
 type VariantInput = Parameters<typeof Variant.newFrom>[0];
@@ -244,7 +246,52 @@ export function buildAddressSpace(): RefAddressSpace {
   );
   addProperty(mode.nodeId, 'Mode', 'RestrictToList', 1, Variant.newFrom(true));
 
-  return { addressSpace, integerVariable, triangleVariable };
+  const getCallCount = addMethods(addressSpace, ns);
+
+  return { addressSpace, integerVariable, triangleVariable, getCallCount };
+}
+
+/** Adds the `Methods` object. Returns a function that tells how often `Add` was called. */
+function addMethods(addressSpace: AddressSpace, ns: number): () => number {
+  const ns0 = (identifier: number) => NodeId.newNumeric(0, identifier);
+  const methods = addressSpace.addObject(NodeId.newString(ns, 'Methods'), 'Methods');
+  addressSpace.addReference(ns0(ObjectIds.ObjectsFolder), ns0(ReferenceTypeIds.Organizes), methods.nodeId);
+  addressSpace.addReference(methods.nodeId, ns0(ReferenceTypeIds.HasTypeDefinition), ns0(ObjectTypeIds.BaseObjectType));
+
+  const argument = (name: string, dataTypeId: number, valueRank = -1): MethodArgument =>
+    ({ name, dataType: ns0(dataTypeId), valueRank });
+  const addMethod = (name: string, inputArguments: MethodArgument[], outputArguments: MethodArgument[], execute: MethodHandler) => {
+    const method = addressSpace.addMethod(NodeId.newString(ns, `Methods.${name}`), name);
+    addressSpace.addReference(methods.nodeId, ns0(ReferenceTypeIds.HasComponent), method.nodeId);
+    addressSpace.implementMethod(method.nodeId, { inputArguments, outputArguments, execute });
+  };
+
+  let callCount = 0;
+  addMethod('Add', [argument('a', 6), argument('b', 6)], [argument('sum', 6)], ([a, b]) => {
+    callCount++;
+    return [Variant.newFrom(uaInt32((Number(a.value) + Number(b.value)) | 0))];
+  });
+  addMethod('Slow', [argument('ms', 7)], [], async ([ms]) => {
+    await delay(Number(ms.value));
+  });
+  addMethod('HashStringToMd5', [argument('input', 12)], [argument('hash', 15)], ([input]) =>
+    [Variant.newFrom(new Uint8Array(createHash('md5').update(String(input.value ?? '')).digest()))]);
+  addMethod('Md5HashToHex', [argument('hash', 15)], [argument('hex', 12)], ([hash]) =>
+    [Variant.newFrom(Buffer.from((hash.value ?? new Uint8Array()) as Uint8Array).toString('hex'))]);
+  addMethod('HexToBytes', [argument('hex', 12)], [argument('bytes', 15)], ([hex]) => {
+    const text = String(hex.value ?? '');
+    if (!/^([0-9a-f]{2})*$/i.test(text)) {
+      throw new MethodError('not a hexadecimal number', StatusCode.BadInvalidArgument);
+    }
+    return [Variant.newFrom(new Uint8Array(Buffer.from(text, 'hex')))];
+  });
+  addMethod('EchoByteString', [argument('input', 15)], [argument('output', 15)], inputs => inputs);
+  addMethod('EchoLocalizedText', [argument('input', 21)], [argument('output', 21)], inputs => inputs);
+  addMethod('EchoLocalizedTextArray', [argument('input', 21, 1)], [argument('output', 21, 1)], inputs => inputs);
+  addMethod('SumDoubleArray', [argument('values', 11, 1)], [argument('sum', 11)], ([values]) =>
+    [Variant.newFrom(uaDouble(((values.value ?? []) as number[]).reduce((sum, value) => sum + value, 0)))]);
+
+  return () => callCount;
 }
 
 function makeRange(low: number, high: number): Range {

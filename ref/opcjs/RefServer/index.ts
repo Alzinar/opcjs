@@ -50,6 +50,8 @@ type RefServer = {
   addressSpace: AddressSpace;
   /** How often a client has written an attribute. */
   getWriteCount: () => number;
+  /** How often a client has called the method `Add`. */
+  getCallCount: () => number;
   /** Passwords by user name. Kept in clear text for tests only; store a hash in production. */
   users: Map<string, string>;
   /** Whether every login is refused. */
@@ -66,7 +68,7 @@ async function executeCommand(
   strictServer: StrictServer,
   line: string,
 ): Promise<string> {
-  const { server, configuration, addressSpace, getWriteCount } = refServer;
+  const { server, configuration, addressSpace, getWriteCount, getCallCount } = refServer;
   const [command, ...args] = line.trim().split(' ');
   switch (command) {
     case 'Shutdown': {
@@ -87,6 +89,8 @@ async function executeCommand(
       return String(server.sessionCount);
     case 'WriteCount':
       return String(getWriteCount());
+    case 'CallCount':
+      return String(getCallCount());
     case 'RefuseLogins':
       if (args[0] !== 'on' && args[0] !== 'off') throw new Error('RefuseLogins needs on or off');
       refServer.areLoginsRefused = args[0] === 'on';
@@ -204,7 +208,7 @@ export async function createServer(): Promise<RefServer> {
   configuration.minSessionTimeoutMs = minSessionTimeoutMs;
 
   const server = new OpcUaServer(configuration);
-  const { addressSpace, integerVariable, triangleVariable } = buildAddressSpace();
+  const { addressSpace, integerVariable, triangleVariable, getCallCount } = buildAddressSpace();
   server.addressSpace = addressSpace;
   const getWriteCount = countWrites(addressSpace);
 
@@ -223,7 +227,7 @@ export async function createServer(): Promise<RefServer> {
   }, 200);
   changeTimer.unref();
 
-  return { server, configuration, addressSpace, getWriteCount, users, areLoginsRefused: false };
+  return { server, configuration, addressSpace, getWriteCount, getCallCount, users, areLoginsRefused: false };
 }
 
 /** Counts the calls of `write()`, which the server makes once per written attribute. */

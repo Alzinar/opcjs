@@ -7,8 +7,8 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
   over both `opc.tcp://` and `opc.wss://`.
 - [`uaNet2/RefServer`](uaNet2/README.md) — the same server, built with version 2.0 of these packages.
   In addition, it can be told to only accept trusted clients, and decrypts long passwords and issued tokens.
-- [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space (minus the `Methods`
-  object), built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). A second endpoint only accepts trusted clients.
+- [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space,
+  built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). A second endpoint only accepts trusted clients.
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
   `opcjs-client`, running in Node.js, to try out by hand against RefServer.
 - [`tst/node`](../tst/node) — the test package: runs the specs against all RefServers in Node.js.
@@ -16,7 +16,7 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
   `tst/node`, but inside a headless Chromium (Vitest browser mode + Playwright).
 - [`uaNet1/RefClient`](uaNet1/README.md#refclient) and [`uaNet2/RefClient`](uaNet2/README.md#refclient) —
   UA-.NETStandard (xUnit) clients of version 1.5 and 2.0 against `opcjs/RefServer`: discovery, secured channels and token renewal,
-  sessions and their limits, logins with a password, reading, writing, browsing, subscriptions, reconnecting and shutdown detection.
+  sessions and their limits, logins with a password, reading, writing, browsing, methods, subscriptions, events, reconnecting and shutdown detection.
 
 ## Security policies
 
@@ -53,7 +53,7 @@ which every server is verified against (`common address space` test in each `*.t
 | `Temperature` + `EngineeringUnits` (`EUInformation`, °C) + `EURange` (0–100) | Properties of the variable (`s=Temperature.EngineeringUnits`, …). |
 | `Price` + `CurrencyUnit` (`CurrencyUnitType`, EUR) | |
 | `Mode` + `Selections`, `SelectionDescriptions`, `RestrictToList` | Selection list (Base Info Selection List). |
-| `Methods` object with `Add(a: Int32, b: Int32) → Int32`, `Slow(ms)`, `HashStringToMd5(String) → ByteString`, `Md5HashToHex(ByteString) → String` (lowercase), `HexToBytes(String) → ByteString`, `EchoByteString(ByteString) → ByteString`, `EchoLocalizedText(LocalizedText) → LocalizedText`, `EchoLocalizedTextArray(LocalizedText[]) → LocalizedText[]`, `SumDoubleArray(Double[]) → Double` | uaNet1 and uaNet2 only: `opcjs-server` has no Call service yet. Method NodeIds are `ns=2;s=Methods.<Name>`. `Slow` waits `ms` milliseconds, asynchronously, for Cancel tests. |
+| `Methods` object with `Add(a: Int32, b: Int32) → Int32`, `Slow(ms)`, `HashStringToMd5(String) → ByteString`, `Md5HashToHex(ByteString) → String` (lowercase), `HexToBytes(String) → ByteString`, `EchoByteString(ByteString) → ByteString`, `EchoLocalizedText(LocalizedText) → LocalizedText`, `EchoLocalizedTextArray(LocalizedText[]) → LocalizedText[]`, `SumDoubleArray(Double[]) → Double` | Method NodeIds are `ns=2;s=Methods.<Name>`. `Slow` waits `ms` milliseconds, asynchronously, for Cancel tests. |
 
 Server-facet–only nodes (`PiConstant`, `StatusFlags`, `TrafficLight`, `Locations`, `Namespaces`,
 interface types, AddIn reference, …) are built into `opcjs-server`'s own address space (ns=1) and are
@@ -72,7 +72,7 @@ tests manipulate the running server. The protocol is one command line per reques
 | `uaNet2/RefServer` | raw TCP | 62558 |
 
 `uaNet2/RefServer` knows all commands, `uaNet1/RefServer` all except `CreateUser` and `IssueToken`, and
-`opcjs/RefServer` all except `RequireTrustedClients`, `IssueToken` and `CallCount`. Only `opcjs/RefServer` knows
+`opcjs/RefServer` all except `RequireTrustedClients` and `IssueToken`. Only `opcjs/RefServer` knows
 `SetLoginLockout`.
 
 | Command | Effect | Reply payload |
@@ -133,7 +133,7 @@ no manual server setup is required.
 | rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections`, `verifyUnknownEndpointUrl` (`uaNet1/RefServer` accepts every URL, but then the client finds no matching endpoint) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers. The connections lead through `busyEndpoint.ts` (port 62553 for opcjs, 62551 for uaNet1, 62552 for uaNet2), a relay that can reject them or stop answering |
 | request timeout | `verifyRequestTimeout`, `verifyConnectTimeout`, `verifyDeadConnectionReplaced`, `verifySubscriptionOfDeadConnectionResumed` (all through the relay `busyEndpoint.ts`), `verifySubscriptionOutlivesRequestTimeout` in `unresponsiveServer.ts` | Requests and connecting time out, dead connections are replaced, waiting for notifications does not time out |
 | connection loss | `verifyConnectionReplaced`, `verifySubscriptionResumed`, `verifyRecoveryFromLossDuringLogin`, `verifyConnectWithoutNetwork` in `connectionLoss.ts` | The client reconnects on its own, with the same session, after a reset, a close, a network that is down for a second, and a second loss at any point of the login, with and without a subscription; `connect()` fails at once. The connections lead through `connectionProxy.ts` (port 62554 for opcjs, 62555 for uaNet1, 62559 for uaNet2) |
-| connection loss | `verifyInterruptedRequestNotRepeated`, `verifyRequestSentAfterReconnect` in `recovery.ts` | `write()` and `callMethod()` (not opcjs) are executed once if the connection is cut after the server has received the request, but before the client receives the answer, or if it was cut before; the server counts them |
+| connection loss | `verifyInterruptedRequestNotRepeated`, `verifyRequestSentAfterReconnect` in `recovery.ts` | `write()` and `callMethod()` are executed once if the connection is cut after the server has received the request, but before the client receives the answer, or if it was cut before; the server counts them |
 | reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported`, `verifyRejectedHelloReported` (through the relay `busyEndpoint.ts`), `verifyLostSubscriptionsReported` in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect or subscribe again from within the callback |
 | lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and does not reconnect again because of the lost subscriptions; it can subscribe again |
 | forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two through the relay `busyEndpoint.ts`) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
@@ -162,8 +162,6 @@ Skipped suites:
 | Suite | uaNet1, uaNet2 | opcjs |
 |---|---|---|
 | impersonate | runs if credentials are set | runs |
-| callMethod | runs | `describe.skip`: `opcjs-server` has no Call service |
-| subscribeEvent | runs | `describe.skip`: `opcjs-server` has no event support |
 
 ### One-shot: build + run everything + clean up
 

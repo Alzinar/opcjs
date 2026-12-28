@@ -18,10 +18,9 @@ export const LARGE_ARRAY_LENGTH = 20_000;
 export const OBJECTS_FOLDER_CHILDREN = [
     'Integer', 'Int64Array', 'Scalars', 'Arrays', 'NodeIds', 'ReadOnly_Int32', 'WriteOnly_Int32',
     'Timestamped_Int32', 'Historizing_Int32', 'Static_Int32', 'Triangle', 'ManyChildren',
-    'Temperature', 'Price', 'Mode',
+    'Temperature', 'Price', 'Mode', 'Methods',
 ];
 
-/** Present on uaNet1 and uaNet2 only: opcjs-server has no Call service yet. */
 export const METHODS_OBJECT = id('Methods');
 export const ADD_METHOD = id('Methods.Add');
 export const SLOW_METHOD = id('Methods.Slow');
@@ -81,7 +80,6 @@ export function project(value: unknown): unknown {
 
 /** What differs between the RefServers. */
 export type AddressSpaceOptions = {
-    hasMethods: boolean;
     /**
      * How the server returns `Scalar_DiagnosticInfo`. A Variant must not contain a DiagnosticInfo (OPC 10000-6 §5.1.9),
      * so a server either has no value, or refuses to send it. Only uaNet1 sends it.
@@ -177,7 +175,6 @@ export async function verifyCommonAddressSpace(client: Client, options: AddressS
     for (const name of OBJECTS_FOLDER_CHILDREN) {
         expect(objectChildren, `Objects folder children`).toContain(name);
     }
-    expect(objectChildren.includes('Methods')).toBe(options.hasMethods);
 
     const many = await client.browse(id('ManyChildren'));
     expect(many).toHaveLength(MANY_CHILDREN_COUNT);
