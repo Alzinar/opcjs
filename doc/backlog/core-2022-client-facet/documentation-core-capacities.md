@@ -44,7 +44,7 @@ Current published limits:
 | SecureChannels | 1 (one per `Client` instance) |
 | Sessions | 1 (one per `Client` instance) |
 | ContinuationPoints | No client-side hard limit; server-imposed limit respected |
-| Subscriptions | 1 per `Client` instance, for either value changes or events |
+| Subscriptions | No client-side hard limit |
 | MonitoredItems | No client-side hard limit |
 | Publish requests | 1 outstanding at a time (sequential publish loop) |
 

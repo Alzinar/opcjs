@@ -68,8 +68,8 @@ Immutable snapshot of the server's `NamespaceArray`:
 
 ### Tests
 
-- `tests/unit/namespaceTable.test.ts` — 14 pure unit tests for `NamespaceTable`.
-- `tests/unit/renewNodeIds.test.ts` — 8 behavioral tests for `Client.refreshNamespaceTable`.
+- `tests/namespaceTable.test.ts` — 14 pure unit tests for `NamespaceTable`.
+- `tests/renewNodeIds.test.ts` — 8 behavioral tests for `Client.refreshNamespaceTable`.
 
 ### Known limitations
 

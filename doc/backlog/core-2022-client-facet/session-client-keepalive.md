@@ -34,6 +34,8 @@ When a `Publish` loop is active (one or more active subscriptions), the Publish 
 | Reference | Section | Topic |
 |-----------|---------|-------|
 | OPC 10000-4 §5.7.2 | CreateSession | `requestedSessionTimeout` and `revisedSessionTimeout` |
+| OPC 10000-4 §5.14.1.1 | Subscription model | Keep-alive messages and `maxKeepAliveCount` |
+| OPC 10000-4 §6.7 | Re-establishing connections | Detecting a lost connection |
 | OPC 10000-4 §5.6 | SecureChannel Service Set | SecureChannel lifetimes (separate from session) |
 | OPC 10000-5 §12.6 | ServerStatus | NodeId `ns=0; i=2256`, contains `State`, `BuildInfo`, `CurrentTime`, etc. |
 
@@ -46,12 +48,15 @@ Online: https://reference.opcfoundation.org/Core/Part5/v105/docs/12.6
 
 - `startKeepAlive()` — starts a `setInterval` timer (25 s period) that reads `Server_ServerStatus` (ns=0, i=2256) using `attributeService.read()`.
 - `stopKeepAlive()` — cancels the timer; called on `disconnect()`.
-- The timer is **skipped** for a given tick when `subscriptionHandler.hasActiveSubscription()` returns `true`, because the Publish loop is already keeping the session alive.
+- The timer is **skipped** for a given tick when `subscriptionHandler.reportsWithin()` returns `true`: a subscription then makes the server answer a Publish request at least once per period, which already keeps the session alive.
+- If the server does not answer the read within `requestTimeoutMs`, the client considers the connection dead and reconnects (OPC 10000-4 §6.7). It also does so if the connection is closed or reset, or if the session has expired, which it notices at the next tick. The timer is off while the client reconnects, see [Session Client Auto Reconnect](./session-client-auto-reconnect.md).
+- `src/subscription/subscriptionHandler.ts` does the same if no Publish response arrives within the shortest keep-alive interval of all subscriptions plus `requestTimeoutMs` (OPC 10000-4 §5.14.1.1).
 
 ## Open Items
 
 - [ ] Read `revisedSessionTimeout` from `CreateSessionResponse` and derive the interval dynamically instead of using a fixed 25 s value.
-- [ ] Surface any keep-alive failures to the application layer before triggering reconnect.
+- [ ] Notice a closed connection at once, also without a subscription, instead of at the next tick.
+- [ ] Surface any keep-alive failures to the application layer before triggering reconnect (the application is only told if the client stops reconnecting).
 
 ## Related Conformance Units
 

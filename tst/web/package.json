@@ -1,0 +1,27 @@
+{
+  "name": "opcjs-tests-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Runs the tst/node integration tests against the reference OPC UA servers inside a headless browser",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:dev": "vitest",
+    "install:browser": "playwright install chromium",
+    "tsc": "tsc"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@peculiar/x509": "^2.1.0",
+    "opcjs-base": "file:../../pkg/base",
+    "opcjs-client": "file:../../pkg/client",
+    "reflect-metadata": "^0.2.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@vitest/browser-playwright": "^4.1.11",
+    "playwright": "^1.56.0",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.11"
+  }
+}

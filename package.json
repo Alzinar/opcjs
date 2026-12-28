@@ -21,19 +21,20 @@
     "LICENSE"
   ],
   "workspaces": [
-    "packages/base",
-    "packages/generator",
-    "packages/client"
+    "pkg/base",
+    "pkg/generator",
+    "pkg/client",
+    "pkg/server"
   ],
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
-    "build": "tsup",
-    "dev": "tsup --watch",
-    "test": "vitest",
-    "test:ui": "vitest --ui",
-    "test:coverage": "vitest --coverage",
-    "generate:services": "node ./src/generators/runServicesGenerator.js",
-    "prepublishOnly": "npm run build"
+    "build": "npx nx run-many -t build",
+    "verify": "npx nx run-many -t verify",
+    "test": "npm run test:unit && npm run test:int",
+    "test:unit": "npx nx run-many -t test:unit",
+    "test:int": "bash tst/test.sh",
+    "graph": "npx nx graph",
+    "generate:services": "node ./src/generators/runServicesGenerator.js"
   },
   "keywords": [
     "opcua",
@@ -50,9 +51,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@vitest/ui": "^4.0.18",
     "eslint": "^10.0.2",
     "fast-xml-parser": "^5.4.1",
+    "nx": "^23.2.1",
     "tsup": "^8.3.5",
     "typescript": "^6.0.2",
     "vitest": "^4.0.18"

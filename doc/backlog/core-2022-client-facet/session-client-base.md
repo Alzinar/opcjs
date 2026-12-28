@@ -48,7 +48,7 @@ Gracefully terminates a session.
 
 **Client responsibilities**:
 - Send `CloseSessionRequest` with `deleteSubscriptions = true` to allow the server to clean up any server-side resources.
-- Called during `client.disconnect()`.
+- Called during `client.disconnect()`, and for a new session that cannot be used, e.g. because the login was rejected.
 
 ### Request Header
 
@@ -94,6 +94,8 @@ Sequence in `disconnect()`:
 1. `CloseSession` (with `deleteSubscriptions = true`)
 2. `CloseSecureChannel`
 3. Close WebSocket
+
+`disconnect({ force: true })` skips the services and drops the connection at once. The session then stays open until the server ends it after its timeout (OPC 10000-4 §5.7.2.1).
 
 ## Related Conformance Units
 

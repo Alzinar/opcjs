@@ -43,6 +43,8 @@ The UA Binary Encoding profile requires full implementation of OPC UA's binary c
 | `Variant` | UInt8 type byte + encoded value; arrays indicated by array dimension bits |
 | `DiagnosticInfo` | Nested structure with optional fields controlled by a bitfield |
 
+An `ExtensionObject` of an unknown type is not an error (OPC 10000-6 §5.2.2.15): its `body` stays encoded, and it is sent unchanged.
+
 ### Array encoding
 
 Arrays are encoded as: `Int32 length` (−1 = null array, 0 = empty) followed by `length` encoded elements.  
@@ -64,8 +66,8 @@ Online: https://reference.opcfoundation.org/Core/Part6/v105/docs/5.2
 ## Implementation
 
 **Files** (in `base` package, consumed by `client`):
-- `packages/base/src/binaryWriter.ts` — write methods for all built-in types
-- `packages/base/src/binaryReader.ts` — read methods for all built-in types
+- `pkg/base/src/binaryWriter.ts` — write methods for all built-in types
+- `pkg/base/src/binaryReader.ts` — read methods for all built-in types
 
 All 27 built-in types are implemented, including Variant discriminated union, DataValue with all optional fields, multi-dimensional array support, and Guid mixed-endian encoding.
 

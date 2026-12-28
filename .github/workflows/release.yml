@@ -17,11 +17,11 @@
 #
 # Steps:
 #   1. Validate the branch name and extract MAJOR, MINOR, CHANNEL.
-#   2. Discover publishable packages (have "prepublish" script, not in EXCLUDED_PACKAGES).
+#   2. Discover publishable packages (have "verify" script, not in EXCLUDED_PACKAGES).
 #   3. Install dependencies.
 #   4. Compute the next free patch version per package by querying npmjs.
 #   5. Set the computed version in each package.json (no commit).
-#   6. Build all packages via "prepublish" (lint + typecheck + build + unit tests).
+#   6. Build all packages via "verify" (lint + typecheck + build + unit tests).
 #   7. Dry-run publish all packages — abort if any would fail.
 #   8. Publish all packages to npm with --tag <CHANNEL>.
 #   9. Create a GitHub release and git tag.
@@ -41,6 +41,7 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: release
 
     steps:
       - name: Checkout
@@ -86,14 +87,14 @@ jobs:
         id: packages
         run: |
           DIRS=()
-          for pkg in packages/*/; do
+          for pkg in pkg/*/; do
             name=$(basename "$pkg")
             if echo " $EXCLUDED_PACKAGES " | grep -qw "$name"; then
               echo "Skipping excluded package: $name"
               continue
             fi
-            if ! node -e "const p=require('./${pkg}package.json'); process.exit(p.scripts&&p.scripts.prepublish?0:1)" 2>/dev/null; then
-              echo "Skipping package without prepublish script: $name"
+            if ! node -e "const p=require('./${pkg}package.json'); process.exit(p.scripts&&p.scripts.verify?0:1)" 2>/dev/null; then
+              echo "Skipping package without verify script: $name"
               continue
             fi
             DIRS+=("$name")
@@ -115,7 +116,7 @@ jobs:
           > "$VERSIONS_FILE"
 
           for pkg in ${{ steps.packages.outputs.list }}; do
-            PKG_NAME=$(node -p "require('./packages/${pkg}/package.json').name")
+            PKG_NAME=$(node -p "require('./pkg/${pkg}/package.json').name")
             echo "Querying npmjs for ${PKG_NAME} versions..."
 
             # Fetch all published versions; fall back to empty array if package is unpublished.
@@ -157,24 +158,20 @@ jobs:
           for pkg in ${{ steps.packages.outputs.list }}; do
             ver_key="${pkg}_version"
             new_ver="${!ver_key}"
-            echo "Setting packages/${pkg} version to ${new_ver}"
-            npm version "${new_ver}" --no-git-tag-version --prefix "packages/${pkg}"
+            echo "Setting pkg/${pkg} version to ${new_ver}"
+            npm version "${new_ver}" --no-git-tag-version --prefix "pkg/${pkg}"
           done
 
       - name: Build all packages
-        run: |
-          for pkg in ${{ steps.packages.outputs.list }}; do
-            echo "=== build: packages/${pkg} ==="
-            npm run prepublish --prefix "packages/${pkg}"
-          done
+        run: npx nx run-many -t verify
 
       - name: Dry-run publish (pre-check — no packages are published yet)
         run: |
           NPM_TAG="${{ steps.ver.outputs.npm_tag }}"
           echo "=== Dry-run publish to verify all packages before any real publish ==="
           for pkg in ${{ steps.packages.outputs.list }}; do
-            echo "--- dry-run: packages/${pkg} ---"
-            (cd "packages/${pkg}" && npm publish --dry-run --tag "${NPM_TAG}")
+            echo "--- dry-run: pkg/${pkg} ---"
+            (cd "pkg/${pkg}" && npm publish --dry-run --tag "${NPM_TAG}")
           done
           echo "=== Dry-run completed successfully for all packages ==="
         env:
@@ -184,8 +181,8 @@ jobs:
         run: |
           NPM_TAG="${{ steps.ver.outputs.npm_tag }}"
           for pkg in ${{ steps.packages.outputs.list }}; do
-            echo "=== publishing: packages/${pkg} ==="
-            (cd "packages/${pkg}" && npm publish --tag "${NPM_TAG}")
+            echo "=== publishing: pkg/${pkg} ==="
+            (cd "pkg/${pkg}" && npm publish --tag "${NPM_TAG}")
           done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -193,7 +190,7 @@ jobs:
       - name: Determine release tag
         id: meta
         run: |
-          BASE_VER=$(node -p "require('./packages/base/package.json').version")
+          BASE_VER=$(node -p "require('./pkg/base/package.json').version")
           echo "release_tag=v${BASE_VER}" >> "$GITHUB_OUTPUT"
 
       - name: Build release body
@@ -201,8 +198,8 @@ jobs:
         run: |
           BODY="## Packages"$'\n'
           for pkg in ${{ steps.packages.outputs.list }}; do
-            name=$(node -p "require('./packages/${pkg}/package.json').name")
-            version=$(node -p "require('./packages/${pkg}/package.json').version")
+            name=$(node -p "require('./pkg/${pkg}/package.json').name")
+            version=$(node -p "require('./pkg/${pkg}/package.json').version")
             BODY+="- \`${name}@${version}\`"$'\n'
           done
           {

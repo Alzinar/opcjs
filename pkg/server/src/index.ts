@@ -1,0 +1,47 @@
+/**
+ * opcjs-server — OPC UA server library for Node.js.
+ */
+
+export { OpcUaServer } from './opcUaServer.js'
+export { ConfigurationServer } from './configuration/configurationServer.js'
+export type { ServerOptions } from './configuration/configurationServer.js'
+export { WebSocketListener } from './transport/webSocketListener.js'
+export { ConnectionHandler } from './transport/connectionHandler.js'
+export { NodeWebSocketAdapter } from './transport/nodeWebSocketAdapter.js'
+export { SecureChannelServer } from './secureChannel/secureChannelServer.js'
+export type { ServerServiceHandler } from './secureChannel/secureChannelServer.js'
+export type { Session } from './sessions/session.js'
+export { SessionManager, SessionError } from './sessions/sessionManager.js'
+export { validateAnonymousToken, AuthenticationError } from './security/anonymousAuthenticator.js'
+export type { UserAuthenticator, UserCredentials } from './security/userNameAuthentication.js'
+export type { IAddressSpace } from './addressSpace/iAddressSpace.js'
+export { StubAddressSpace } from './addressSpace/stubAddressSpace.js'
+export { AddressSpace } from './addressSpace/addressSpace.js'
+export {
+  AttributeId,
+  AccessLevelFlags,
+  AccessLevelExFlags,
+  ObjectNode,
+  VariableNode,
+  ObjectTypeNode,
+  VariableTypeNode,
+  ReferenceTypeNode,
+  DataTypeNode,
+  MethodNode,
+  ViewNode,
+  OpcUaNode,
+} from './addressSpace/node.js'
+export type { ReferenceRecord } from './addressSpace/node.js'
+export { ReferenceTypeIds, ObjectIds, ObjectTypeIds, VariableTypeIds, DataTypeIds } from './addressSpace/wellKnownIds.js'
+export { ServiceDispatcher } from './services/serviceDispatcher.js'
+export { SessionService } from './services/sessionService.js'
+export { AttributeService } from './services/attributeService.js'
+export { DiscoveryService } from './services/discoveryService.js'
+export { SubscriptionService } from './services/subscriptionService.js'
+export { MonitoredItemService } from './services/monitoredItemService.js'
+export { ViewService } from './services/viewService.js'
+export type { ContinuationPointEntry } from './services/viewService.js'
+export { SubscriptionManager } from './subscription/subscriptionManager.js'
+export { Subscription, reviseSubscriptionParameters } from './subscription/subscription.js'
+export type { PublishCallback, RevisedSubscriptionParameters, MonitoredItemArgs } from './subscription/subscription.js'
+export { MonitoredItem } from './subscription/monitoredItem.js'

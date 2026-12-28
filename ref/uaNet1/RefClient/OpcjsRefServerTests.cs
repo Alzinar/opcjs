@@ -1,0 +1,288 @@
+using Opc.Ua;
+using Opc.Ua.Client;
+
+namespace RefClient;
+
+/// <summary>
+/// The same interop checks as tst/node/tests/opcjs.test.ts, but driven by the
+/// OPC Foundation UA-.NETStandard client against the opcjs RefServer.
+/// </summary>
+[Collection(OpcjsServerCollection.Name)]
+public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
+{
+    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public async Task DiscoversTheEndpointsExposedByTheOpcjsRefServer()
+    {
+        EndpointDescriptionCollection endpoints = await server.GetEndpointsAsync();
+
+        Assert.NotEmpty(endpoints);
+        foreach (EndpointDescription endpoint in endpoints)
+        {
+            Assert.False(string.IsNullOrEmpty(endpoint.EndpointUrl));
+            Assert.False(string.IsNullOrEmpty(endpoint.SecurityPolicyUri));
+            Assert.False(string.IsNullOrEmpty(endpoint.Server?.ApplicationUri));
+        }
+        // The server advertises its own host/port, not the TLS proxy's.
+        Assert.Contains(endpoints, e =>
+            e.EndpointUrl.Contains($":{OpcjsServerFixture.ServerPort}") && e.EndpointUrl.Contains("/RefServer"));
+    }
+
+    [Fact]
+    public async Task ReadsTheIntegerVariableFromTheOpcjsRefServer()
+    {
+        using ISession session = await server.ConnectAsync();
+        try
+        {
+            DataValue value = await session.ReadValueAsync(IntegerNodeId(session));
+
+            Assert.True(StatusCode.IsGood(value.StatusCode));
+            Assert.IsType<int>(value.Value);
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(SecuredChannels.All), MemberType = typeof(SecuredChannels))]
+    public async Task ExchangesDataWithTheOpcjsRefServerOnASecureChannel(string securityPolicy, MessageSecurityMode mode)
+    {
+        using ISession session = await server.ConnectAsync(mode, securityPolicy);
+        try
+        {
+            Assert.Equal(securityPolicy, session.Endpoint.SecurityPolicyUri);
+            Assert.Equal(mode, session.Endpoint.SecurityMode);
+
+            DataValue integer = await session.ReadValueAsync(IntegerNodeId(session));
+            Assert.True(StatusCode.IsGood(integer.StatusCode));
+
+            // Does not fit into a single chunk, so several of them have to be secured.
+            var arrayNodeId = new NodeId("LargeDoubleArray", (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri));
+            DataValue array = await session.ReadValueAsync(arrayNodeId);
+            double[] values = Assert.IsType<double[]>(array.Value);
+            Assert.Equal(20_000, values.Length);
+
+            WriteResponse response = await session.WriteAsync(
+                null,
+                [new WriteValue { NodeId = arrayNodeId, AttributeId = Attributes.Value, Value = new DataValue(new Variant(values)) }],
+                CancellationToken.None);
+            Assert.True(StatusCode.IsGood(response.Results[0]));
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// The server must refuse the secure channel of an untrusted client, and tell it no more than
+    /// Bad_SecurityChecksFailed (OPC 10000-4 §6.1.3, OPC 10000-6 §6.7.3).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SecuredChannels.All), MemberType = typeof(SecuredChannels))]
+    public async Task IsRejectedByTheOpcjsRefServerUntilItTrustsTheClientCertificate(
+        string securityPolicy, MessageSecurityMode mode)
+    {
+        // A directory of its own gives this run a certificate that the server has never seen.
+        ApplicationConfiguration configuration = await server.CreateConfiguration($"untrusted-pki-{Guid.NewGuid():N}");
+
+        var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+            () => server.ConnectAsync(configuration, server.StrictEndpointUrl, mode, securityPolicy));
+        Assert.Equal(StatusCodes.BadSecurityChecksFailed, rejection.StatusCode);
+
+        await server.TrustClient(configuration);
+
+        using ISession session = await server.ConnectAsync(configuration, server.StrictEndpointUrl, mode, securityPolicy);
+        try
+        {
+            Assert.Equal(mode, session.Endpoint.SecurityMode);
+            DataValue value = await session.ReadValueAsync(VariableIds.Server_ServerStatus_State);
+            Assert.True(StatusCode.IsGood(value.StatusCode));
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// A user identity token that does not conform to an offered UserTokenPolicy is invalid
+    /// (OPC 10000-4 §7.40 and §7.41), as is one that the server cannot decode. The channel stays usable.
+    /// Without a token, the user is anonymous (§5.7.3.2).
+    /// </summary>
+    [Fact]
+    public async Task RejectsUserIdentityTokensThatTheOpcjsRefServerDoesNotSupport()
+    {
+        using ISession owner = await server.ConnectAsync();
+        try
+        {
+            RawSession session = await RawSession.Create(owner, server);
+            // Announces a string of 200 bytes, but ends before it.
+            byte[] malformedBody = [200, 0, 0, 0, 1];
+            ExtensionObject[] tokens =
+            [
+                new(new UserNameIdentityToken { PolicyId = "unknown", UserName = "nobody", Password = [1] }),
+                new(new IssuedIdentityToken { PolicyId = "unknown", TokenData = [1] }),
+                new(new AnonymousIdentityToken { PolicyId = "unknown" }),
+                new(new ExpandedNodeId(999_999u), malformedBody),
+                new(ObjectIds.UserNameIdentityToken_Encoding_DefaultBinary, malformedBody),
+                new(ObjectIds.AnonymousIdentityToken_Encoding_DefaultBinary, malformedBody),
+            ];
+
+            foreach (ExtensionObject token in tokens)
+            {
+                var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+                    () => session.Activate(token));
+                Assert.Equal(StatusCodes.BadIdentityTokenInvalid, rejection.StatusCode);
+            }
+
+            await session.Activate(null);
+            await session.Close();
+        }
+        finally
+        {
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// A session that was not activated can be closed, but only from the secure channel that created
+    /// it (OPC 10000-4 §5.7.4.1).
+    /// </summary>
+    [Fact]
+    public async Task ClosesASessionOfTheOpcjsRefServerThatWasNotActivated()
+    {
+        using ISession owner = await server.ConnectAsync();
+        using ISession stranger = await server.ConnectAsync();
+        try
+        {
+            int sessionsBefore = await server.CountSessions();
+            RawSession session = await RawSession.Create(owner, server);
+
+            var otherClient = new SessionClient(stranger.TransportChannel, server.Telemetry);
+            var rejection = await Assert.ThrowsAsync<ServiceResultException>(
+                () => otherClient.CloseSessionAsync(session.Header, true, CancellationToken.None));
+            Assert.Equal(StatusCodes.BadSecureChannelIdInvalid, rejection.StatusCode);
+            Assert.Equal(sessionsBefore + 1, await server.CountSessions());
+
+            await session.Close();
+
+            Assert.Equal(sessionsBefore, await server.CountSessions());
+        }
+        finally
+        {
+            await stranger.CloseAsync(CancellationToken.None);
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task WritesAndReadsBackAnInt64ArrayOnTheOpcjsRefServer()
+    {
+        using ISession session = await server.ConnectAsync();
+        try
+        {
+            long[] values = [0, -1, 9007199254740993, long.MaxValue, long.MinValue];
+            var nodeId = new NodeId("Int64Array", (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri));
+
+            WriteResponse response = await session.WriteAsync(
+                null,
+                [new WriteValue { NodeId = nodeId, AttributeId = Attributes.Value, Value = new DataValue(new Variant(values)) }],
+                CancellationToken.None);
+            Assert.True(StatusCode.IsGood(response.Results[0]));
+
+            DataValue value = await session.ReadValueAsync(nodeId);
+            Assert.True(StatusCode.IsGood(value.StatusCode));
+            Assert.Equal(values, Assert.IsType<long[]>(value.Value));
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ReceivesChangingValuesForTheIntegerVariableFromTheOpcjsRefServer()
+    {
+        using ISession session = await server.ConnectAsync();
+        try
+        {
+            var received = new HashSet<int>();
+            var twoDistinctValues = new TaskCompletionSource();
+
+            var subscription = new Subscription(server.Telemetry, new SubscriptionOptions
+            {
+                PublishingInterval = 200,
+                PublishingEnabled = true,
+            })
+            {
+                FastDataChangeCallback = (_, notification, _) =>
+                {
+                    lock (received)
+                    {
+                        foreach (MonitoredItemNotification item in notification.MonitoredItems)
+                        {
+                            if (item.Value.Value is int number) received.Add(number);
+                        }
+                        if (received.Count >= 2) twoDistinctValues.TrySetResult();
+                    }
+                },
+            };
+            session.AddSubscription(subscription);
+            await subscription.CreateAsync();
+            subscription.AddItem(new MonitoredItem(server.Telemetry, new MonitoredItemOptions
+            {
+                StartNodeId = IntegerNodeId(session),
+                AttributeId = Attributes.Value,
+                SamplingInterval = 200,
+            }));
+            await subscription.ApplyChangesAsync();
+
+            await twoDistinctValues.Task.WaitAsync(s_timeout);
+
+            Assert.True(received.Count >= 2);
+        }
+        finally
+        {
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task DetectsAServerShutdownAnnouncementAndCanReadAgainAfterwards()
+    {
+        using ISession session = await server.ConnectAsync();
+        // Poll far faster than the SDK's 5 s default so the test doesn't have to wait that long.
+        session.KeepAliveInterval = 200;
+        var shutdownDetected = new TaskCompletionSource();
+        session.KeepAlive += (_, e) =>
+        {
+            if (e.CurrentState == ServerState.Shutdown) shutdownDetected.TrySetResult();
+        };
+
+        try
+        {
+            NodeId integerNodeId = IntegerNodeId(session);
+            Assert.True(StatusCode.IsGood((await session.ReadValueAsync(integerNodeId)).StatusCode));
+
+            // Announce a shutdown that "returns" 500 ms from now.
+            await server.SetServerStateAsync("Shutdown", DateTimeOffset.UtcNow.AddMilliseconds(500));
+
+            await shutdownDetected.Task.WaitAsync(s_timeout);
+
+            await server.SetServerStateAsync("Running");
+            Assert.True(StatusCode.IsGood((await session.ReadValueAsync(integerNodeId)).StatusCode));
+        }
+        finally
+        {
+            await server.SetServerStateAsync("Running");
+            await session.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    private static NodeId IntegerNodeId(ISession session) =>
+        new("Integer", (ushort)session.NamespaceUris.GetIndex(OpcjsServerFixture.NamespaceUri));
+}
