@@ -25,7 +25,7 @@ import {
 import type { MethodService } from '../services/methodService.js'
 import { MonitoredItemService } from '../services/monitoredItemService'
 import { SubscriptionService } from '../services/subscriptionService'
-import type { Subscription } from './subscription.js'
+import type { FailedItem, Subscription } from './subscription.js'
 import type { EventSubscriptionOptions, SubscriptionOptions } from './subscriptionOptions.js'
 import { getMissedCount, getNextSequenceNumber } from './sequenceNumber.js'
 import { SubscriptionHandlerEntry, type EventSubscriptionCallback, type ValueSubscriptionCallback } from './subscriptionHandlerEntry.js'
@@ -262,7 +262,7 @@ export class SubscriptionHandler {
      */
     async subscribe(
         ids: NodeId[],
-        callback: (data: { id: NodeId; value: unknown }[]) => void,
+        callback: ValueSubscriptionCallback,
         options?: SubscriptionOptions
     ): Promise<Subscription> {
         return this.createSubscription(false, ids, callback, options)
@@ -291,11 +291,12 @@ export class SubscriptionHandler {
             this.keepAliveIntervals.set(subscriptionId, keepAliveInterval)
         }
         register()
+        let failedItems: FailedItem[] = []
         try {
             if (isEvent) {
                 await this.monitoredItemService.createEventMonitoredItems(subscriptionId, entries, options)
             } else {
-                await this.monitoredItemService.createMonitoredItems(subscriptionId, entries, options)
+                failedItems = await this.monitoredItemService.createMonitoredItems(subscriptionId, entries, options)
             }
         } catch (error) {
             this.removeSubscription(subscriptionId)
@@ -319,6 +320,7 @@ export class SubscriptionHandler {
             revisedPublishingInterval: response.revisedPublishingInterval,
             revisedLifetimeCount: response.revisedLifetimeCount,
             revisedMaxKeepAliveCount: response.revisedMaxKeepAliveCount,
+            failedItems,
             conditionRefresh: async () => {
                 if (!isActive()) throw new Error('Subscription is no longer active')
                 if (!this.methodService) throw new Error('ConditionRefresh is unavailable')
@@ -532,7 +534,8 @@ export class SubscriptionHandler {
                     if (entry) {
                         const callback = entry.callback as ValueSubscriptionCallback
                         try {
-                            callback([{ id: entry.id, value: item.value.value?.value }])
+                            const { value, statusCode = StatusCode.Good } = item.value
+                            callback([{ id: entry.id, value: value?.value, statusCode }])
                         } catch (error) {
                             this.logger.error(`Subscription callback failed: ${error}`)
                         }

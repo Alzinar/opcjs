@@ -22,6 +22,7 @@ import type { SubscriptionManager } from '../subscription/subscriptionManager.js
 import { makeResponseHeader } from './responseHeader.js'
 import { containsDiagnosticInfo, refuseDiagnosticInfo } from './diagnosticInfoValue.js'
 import { applyIndexRange } from './indexRangeUtil.js'
+import { applyTimestamps } from './timestamps.js'
 
 /**
  * BrowseNames of "semantic" Properties whose value change requires the
@@ -273,32 +274,4 @@ function mergeStringRange(
   }
   const merged = value.slice(0, dim.start) + replacement + value.slice(end + 1)
   return new Variant(current.type, merged)
-}
-
-/**
- * Copy a `DataValue` applying the `timestampsToReturn` filter.
- *
- * OPC UA Part 4 §7.35:
- *   - Source: only sourceTimestamp is set (as provided by the address space)
- *   - Server: only serverTimestamp is set
- *   - Both: both are set
- *   - Neither: no timestamps are set
- */
-function applyTimestamps(
-  dv: DataValue,
-  ttr: TimestampsToReturnEnum,
-  serverNow: Date,
-): DataValue {
-  const wantSource =
-    ttr === TimestampsToReturnEnum.Source || ttr === TimestampsToReturnEnum.Both
-  const wantServer =
-    ttr === TimestampsToReturnEnum.Server || ttr === TimestampsToReturnEnum.Both
-
-  return new DataValue(
-    dv.value,
-    dv.statusCode,
-    // Source timestamp is the responsibility of the address space; never substitute server time.
-    wantSource ? dv.sourceTimestamp : undefined,
-    wantServer ? serverNow : undefined,
-  )
 }

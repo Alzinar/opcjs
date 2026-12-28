@@ -14,7 +14,7 @@ OPC UA 1.05 server library for Node.js.
   - **Attribute**: `Read` (with `TimestampsToReturn`, `IndexRange`, `maxAge`), `Write` (with `IndexRange`, `AccessLevelEx.WriteFullArrayOnly` enforcement, and conditional StatusCode/Timestamp write-through). A value that contains a DiagnosticInfo is not allowed in a Variant (OPC UA Part 6 §5.1.9): `Read` and subscriptions report `Bad_EncodingError` for it, `Write` refuses it with `Bad_TypeMismatch`
   - **View**: `Browse`, `BrowseNext` (with continuation points), `TranslateBrowsePathsToNodeIds`, `RegisterNodes`, `UnregisterNodes`
   - **Subscription**: `CreateSubscription`, `ModifySubscription`, `DeleteSubscriptions`, `SetPublishingMode`, `Publish`, `Republish`
-  - **MonitoredItem**: `CreateMonitoredItems`, `ModifyMonitoredItems`, `DeleteMonitoredItems`, `SetMonitoringMode`, for values (with trigger, absolute and percent deadband of a `DataChangeFilter`) and for [events](#events)
+  - **MonitoredItem**: `CreateMonitoredItems`, `ModifyMonitoredItems`, `DeleteMonitoredItems`, `SetMonitoringMode`, `SetTriggering`, for values (with trigger, absolute and percent deadband of a `DataChangeFilter`) and for [events](#events)
   - **Method**: `Call` (see [Methods](#methods))
 
 ## Quick start
@@ -252,6 +252,7 @@ Documented values for the Core 2022 Server Facet's "Documentation – Core Capac
 | Concurrent Publish requests per Session | 10, or two per Subscription if that is more |
 | MonitoredItems per Subscription | Unbounded (no configured cap yet) |
 | Retransmission queue size per Subscription | Twice the number of concurrent Publish requests |
+| Sampling interval | 50 ms (`ServerCapabilities.MinSupportedSampleRate`) to 1 hour |
 | Sampled MonitoredItem queue size | 100 (`ServerCapabilities.MaxMonitoredItemsQueueSize`) |
 | Event queue size per MonitoredItem | 1000 |
 | Methods per Call request | 1000 (`OperationLimits.MaxNodesPerMethodCall`) |

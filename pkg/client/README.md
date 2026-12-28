@@ -241,12 +241,19 @@ Can be called more than once per session: each call creates an independent Subsc
 const subscription = await client.subscribe(
   [NodeId.newNumeric(0, 2258)],
   (notifications) => {
-    for (const { id, value } of notifications) {
-      console.log(id, value)
+    for (const { id, value, statusCode } of notifications) {
+      if (StatusCodeIs(statusCode, StatusCode.Good)) {
+        console.log(id, value)
+      }
     }
   },
   { requestedPublishingInterval: 1000 },
 )
+
+// Nodes that the server refuses to monitor, e.g. because they do not exist.
+for (const { id, statusCode } of subscription.failedItems) {
+  console.warn(id, StatusCodeToString(statusCode))
+}
 
 // A second, independent subscription with a slower publishing interval.
 await client.subscribe(
@@ -258,6 +265,8 @@ await client.subscribe(
 // When monitoring is no longer needed:
 await subscription.delete()
 ```
+
+If a queue was full, `StatusCodeGetFlagBits(statusCode).Overflow` is `true` for the value next to the lost ones.
 
 `SubscriptionOptions` (all optional, server may revise):
 

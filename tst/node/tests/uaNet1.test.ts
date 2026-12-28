@@ -14,6 +14,7 @@ import { isBusyCommand } from './busyCommands.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
+import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
@@ -359,6 +360,32 @@ describe('publish', () => {
   it('delivers a keep-alive when no data changed', async () => {
     await verifyKeepAlive(endpointUrl);
   }, 20_000);
+});
+
+describe('monitored items', () => {
+  it('are refused if they are invalid', async () => {
+    await verifyInvalidItems(endpointUrl);
+  });
+
+  it.each([true, false])('mark lost values if their queue is full (discardOldest: %s)', async (discardOldest) => {
+    await verifyQueueOverflow(endpointUrl, discardOldest);
+  }, 20_000);
+
+  it('follow their monitoring mode', async () => {
+    await verifyMonitoringModes(endpointUrl);
+  }, 20_000);
+
+  it('can be triggered by others', async () => {
+    await verifyTriggering(endpointUrl);
+  }, 20_000);
+
+  it('have the requested timestamps', async () => {
+    await verifyItemTimestamps(endpointUrl);
+  }, 20_000);
+
+  it('are listed by the client if the server refuses them', async () => {
+    await verifyFailedItems(endpointUrl);
+  });
 });
 
 describe('write', () => {

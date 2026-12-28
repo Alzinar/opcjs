@@ -7,6 +7,7 @@ import {
 import { AttrIdEventNotifier, AttrIdValue } from "./attributeServiceAttributes";
 import { ServiceBase } from "./serviceBase";
 import { MonitoringOptions } from "./MonitoringOptions";
+import type { FailedItem } from "../subscription/subscription.js";
 
 // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.13.2
 export class MonitoredItemService extends ServiceBase {
@@ -17,13 +18,14 @@ export class MonitoredItemService extends ServiceBase {
      * @param subscriptionId - ID of the subscription to add monitored items to.
      * @param ids - Array of NodeIds and client handles identifying the items to monitor.
      * @param options - Monitoring options (samplingInterval, queueSize).
+     * @returns The items that the server refuses to monitor.
      */
     async createMonitoredItems(
         subscriptionId: number,
         ids: { id: NodeId, handle: number }[],
         options: MonitoringOptions = {},
-    ): Promise<void> {
-        await this.createItems(
+    ): Promise<FailedItem[]> {
+        return this.createItems(
             subscriptionId,
             ids,
             options,
@@ -71,7 +73,7 @@ export class MonitoredItemService extends ServiceBase {
         filter: ExtensionObject,
         defaultSamplingInterval: number,
         shouldThrowOnItemFailure: boolean,
-    ): Promise<void> {
+    ): Promise<FailedItem[]> {
         const { samplingInterval = defaultSamplingInterval, queueSize = 100 } = options
         const items = ids.map((item) => {
             const readValueId = new ReadValueId();
@@ -103,15 +105,17 @@ export class MonitoredItemService extends ServiceBase {
         this.logger.debug("Sending CreateMonitoredItemsRequest...");
         const response = await this.issueOnce(request) as CreateMonitoredItemsResponse;
         this.checkServiceResult(response.responseHeader?.serviceResult, 'CreateMonitoredItemsRequest');
-        for (const result of response.results ?? []) {
-            if (result.statusCode !== undefined && result.statusCode !== StatusCode.Good) {
-                const message = `CreateMonitoredItemsRequest failed: ${StatusCodeToString(result.statusCode)}`
-                if (shouldThrowOnItemFailure) {
-                    throw new Error(message)
-                }
-                this.logger.warn(`Failed to create monitored item: ${StatusCodeToString(result.statusCode)}`);
+        const failedItems = ids.flatMap(({ id }, index): FailedItem[] => {
+            const statusCode = response.results?.[index]?.statusCode ?? StatusCode.Good;
+            return statusCode === StatusCode.Good ? [] : [{ id, statusCode }];
+        });
+        for (const { id, statusCode } of failedItems) {
+            if (shouldThrowOnItemFailure) {
+                throw new Error(`CreateMonitoredItemsRequest failed: ${StatusCodeToString(statusCode)}`);
             }
+            this.logger.warn(`Failed to monitor ${id.toString()}: ${StatusCodeToString(statusCode)}`);
         }
+        return failedItems;
     }
 
     private static createDefaultEventFilter(): EventFilter {

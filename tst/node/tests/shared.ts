@@ -656,7 +656,7 @@ const SERVER_ARRAY = NodeId.newNumeric(0, 2254);
 const NAMESPACE_ARRAY = NodeId.newNumeric(0, 2255);
 
 /** Runs `action` with a connected {@link RawClient} and disconnects it afterwards. */
-async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
+export async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
     const client = new RawClient();
     try {
         await client.connect(endpointUrl);

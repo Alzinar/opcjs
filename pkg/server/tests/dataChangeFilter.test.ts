@@ -16,6 +16,7 @@ import {
   ReadValueId,
   RequestHeader,
   StatusCode,
+  TimestampsToReturnEnum,
   Variant,
   uaDouble,
   uaInt32,
@@ -90,6 +91,7 @@ function makeStack(initial: Variant = Variant.newFrom(uaDouble(0)), dataType: nu
     const request = new CreateMonitoredItemsRequest()
     request.requestHeader = new RequestHeader()
     request.subscriptionId = subscription.subscriptionId
+    request.timestampsToReturn = TimestampsToReturnEnum.Source
     request.itemsToCreate = [item]
     return service.createMonitoredItems(request, authToken).results[0]
   }
@@ -100,18 +102,19 @@ function makeStack(initial: Variant = Variant.newFrom(uaDouble(0)), dataType: nu
     const request = new ModifyMonitoredItemsRequest()
     request.requestHeader = new RequestHeader()
     request.subscriptionId = subscription.subscriptionId
+    request.timestampsToReturn = TimestampsToReturnEnum.Source
     request.itemsToModify = [item]
     return service.modifyMonitoredItems(request, authToken).results[0].statusCode
   }
   /** Writes the values one after the other, and returns those that are reported. */
   const report = (monitoredItemId: number, values: DataValue[]): DataValue[] => {
     const item = subscription.getMonitoredItem(monitoredItemId) as MonitoredItem
-    item.drainNotifications()
+    item.takeNotifications(Infinity)
     for (const value of values) {
       addressSpace.write(variableId, AttributeId.Value, value)
-      item.sample(addressSpace)
+      item.sample()
     }
-    return item.drainNotifications().map(({ value }) => value)
+    return item.takeNotifications(Infinity).map(({ value }) => value)
   }
   return { create, modify, report, setRange }
 }

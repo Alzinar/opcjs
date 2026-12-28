@@ -24,6 +24,7 @@ import {
   QualifiedName,
   ReadValueId,
   RequestHeader,
+  SetTriggeringRequest,
   SimpleAttributeOperand,
   StatusCode,
   Variant,
@@ -307,6 +308,50 @@ describe('event subscriptions', () => {
     expect(takeAll(stack)).toEqual([])
     setMode(MonitoringModeEnum.Reporting)
     expect(takeAll(stack)).toEqual([7])
+  })
+})
+
+describe('triggering with events (OPC 10000-4 §5.13.1.6)', () => {
+  const link = (stack: Stack, triggeringItemId: number, linkedId: number) => {
+    const request = new SetTriggeringRequest()
+    request.requestHeader = new RequestHeader()
+    request.subscriptionId = stack.subscription.subscriptionId
+    request.triggeringItemId = triggeringItemId
+    request.linksToAdd = [linkedId]
+    expect(stack.items.setTriggering(request, authToken).addResults).toEqual([StatusCode.Good])
+  }
+
+  it('reports the value of a sampled item when an event occurs', async () => {
+    const stack = makeStack()
+    const variableId = id('Variable')
+    stack.addressSpace.addVariable(variableId, 'Variable', ns0(DataTypeIds.Int32), Variant.newFrom(uaInt32(1)))
+    const sampled = createItem(stack, undefined, { nodeId: variableId, attributeId: AttributeId.Value }).monitoredItemId
+    stack.subscription.setMonitoringMode([sampled], MonitoringModeEnum.Sampling)
+    link(stack, createItem(stack, makeFilter([field('Severity')])).monitoredItemId, sampled)
+    expect((await publish(stack)).notificationMessage.notificationData).toEqual([])
+
+    stack.dispatcher.raise(event)
+
+    const { notificationData } = (await publish(stack)).notificationMessage
+    expect(notificationData.map(({ data }) => data?.constructor)).toEqual([DataChangeNotification, EventNotificationList])
+  })
+
+  it('reports the events that a sampled item holds, but not later ones', () => {
+    const stack = makeStack()
+    const triggering = createItem(stack, makeFilter([field('Message')], [
+      [FilterOperatorEnum.Equals, field('Severity'), literal(uaInt32(900))],
+    ])).monitoredItemId
+    const sampled = createItem(stack, makeFilter([field('Severity')])).monitoredItemId
+    stack.subscription.setMonitoringMode([triggering, sampled], MonitoringModeEnum.Sampling)
+    link(stack, triggering, sampled)
+    const raise = (severity: number) => stack.dispatcher.raise({ message: '', severity })
+
+    raise(1)
+    expect(takeAll(stack)).toEqual([])
+    raise(900)
+    raise(2)
+    expect(takeAll(stack)).toEqual([1, 900])
+    expect(takeAll(stack)).toEqual([])
   })
 })
 

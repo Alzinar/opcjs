@@ -67,6 +67,7 @@ import { ReadValueResult } from './readValueResult.js'
 import { SubscriptionHandler } from './subscription/subscriptionHandler.js'
 import { SubscriptionService } from './services/subscriptionService.js'
 import type { Subscription } from './subscription/subscription.js'
+import type { ValueSubscriptionCallback } from './subscription/subscriptionHandlerEntry.js'
 import type { EventSubscriptionOptions, SubscriptionOptions } from './subscription/subscriptionOptions.js'
 import { MonitoredItemService } from './services/monitoredItemService.js'
 import { UserIdentity } from './userIdentity.js'
@@ -1406,13 +1407,16 @@ export class Client {
    * Client Multiple conformance unit). All Subscriptions on a session share a single
    * Publish pipeline (Publish is a per-Session service, not per-Subscription).
    *
+   * Nodes that the server refuses to monitor do not make the call fail. They are listed in
+   * `failedItems` of the returned handle.
+   *
    * @returns A handle with the server-assigned ID and revised settings.
    * @throws {RequestAbandonedError} If the connection was lost before the server answered. The client
    *   does not repeat the request, as the server may have created the Subscription.
    */
   async subscribe(
     ids: NodeId[],
-    callback: (data: { id: NodeId; value: unknown }[]) => void,
+    callback: ValueSubscriptionCallback,
     options?: SubscriptionOptions
   ): Promise<Subscription> {
     if (!this.subscriptionHandler) {

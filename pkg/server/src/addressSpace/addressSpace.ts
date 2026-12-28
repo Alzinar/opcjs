@@ -42,7 +42,7 @@ import {
   EventNotifierFlags,
 } from './node.js'
 import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, CustomIds, MethodIds } from './wellKnownIds.js'
-import { MAX_MONITORED_ITEMS_QUEUE_SIZE } from '../subscription/monitoredItem.js'
+import { MAX_MONITORED_ITEMS_QUEUE_SIZE, MIN_SAMPLING_INTERVAL_MS } from '../subscription/monitoredItem.js'
 
 // Authoritative server identity strings used in standard address-space nodes.
 const SERVER_URI = 'urn:opcjs-server:default-instance'
@@ -845,7 +845,7 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MinSupportedSampleRate),
       'MinSupportedSampleRate',
       doubleTypeId,
-      Variant.newFrom(uaDouble(0)),
+      Variant.newFrom(uaDouble(MIN_SAMPLING_INTERVAL_MS)),
       -1,
     )
     this.addReference(serverCapabilities.nodeId, hasProperty, minSupportedSampleRate.nodeId)

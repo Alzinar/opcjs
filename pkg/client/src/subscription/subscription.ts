@@ -1,3 +1,12 @@
+import type { NodeId, StatusCode } from 'opcjs-base'
+
+/** A node that the server refuses to monitor. */
+export type FailedItem = {
+  readonly id: NodeId
+  /** Reason, e.g. `BadNodeIdUnknown`. */
+  readonly statusCode: StatusCode
+}
+
 /**
  * A server-created subscription handle.
  *
@@ -9,6 +18,8 @@ export type Subscription = {
   readonly revisedPublishingInterval: number
   readonly revisedLifetimeCount: number
   readonly revisedMaxKeepAliveCount: number
+  /** Nodes that nothing will be reported for. Empty if the server monitors all of them. */
+  readonly failedItems: readonly FailedItem[]
 
   /** Requests ConditionRefresh for the subscription. */
   conditionRefresh(): Promise<void>

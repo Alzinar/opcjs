@@ -8,7 +8,7 @@
 
 > Exposes diagnostic information on fixed sampling intervals (`SamplingIntervalDiagnosticsArray`) when the Server is handling subscriptions with fixed sampling intervals and the `EnabledFlag` in the `ServerDiagnostics` Object is set to TRUE.
 
-Every MonitoredItem's sampling interval is fixed to its owning Subscription's `publishingInterval` (the server never offers a distinct per-item sampling interval), which is exactly the "fixed sampling interval" model this CU targets.
+Every MonitoredItem is sampled at its own revised interval. The array shows which intervals are in use.
 
 Exposed nodes:
 

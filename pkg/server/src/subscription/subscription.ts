@@ -17,12 +17,10 @@ import {
 
 import { AttributeId } from '../addressSpace/node.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
-import type { EventFilterEvaluator } from '../events/eventFilterEvaluator.js'
 import type { ServerEvent } from '../events/serverEvent.js'
 import { makeResponseHeader } from '../services/responseHeader.js'
-import type { DataChangeDetector } from './dataChangeDetector.js'
 import { EventMonitoredItem, type EventMonitoredItemArgs } from './eventMonitoredItem.js'
-import { MonitoredItem } from './monitoredItem.js'
+import { MonitoredItem, type MonitoredItemArgs, type MonitoredItemSettings } from './monitoredItem.js'
 import { answer, type PendingPublishRequest, type Publisher, type PublishRequestQueue } from './publishRequestQueue.js'
 
 /** Default revision bounds for `requestedPublishingInterval` (ms). OPC UA Part 4 §5.14.2. */
@@ -44,8 +42,7 @@ const MAX_SEQUENCE_NUMBER = 0xffff_ffff
 /**
  * Server-side state for a single OPC UA Subscription.
  *
- * Implements the state table of Part 4 §5.14.1.2. In every publishing cycle, it samples its items and
- * sends a message if
+ * Implements the state table of Part 4 §5.14.1.2. In every publishing cycle, it sends a message if
  *  - there are Notifications, unless publishing is disabled,
  *  - it is the first cycle, so that the client knows that the Subscription works, or
  *  - nothing was sent for `maxKeepAliveCount` cycles.
@@ -54,9 +51,8 @@ const MAX_SEQUENCE_NUMBER = 0xffff_ffff
  * is none, the Subscription is late and answers the next one at once. After `lifetimeCount` cycles
  * without any request or other sign of the client, it ends.
  *
- * Sampling intervals are revised to `publishingInterval` to keep timer
- * bookkeeping minimal; this is permitted by the spec because the server
- * may revise any client request.
+ * Monitored items whose sampling interval is the publishing interval are sampled right before the
+ * message is created. There is one timer for each of the other sampling intervals.
  */
 export class Subscription implements Publisher {
   private readonly logger: ILogger
@@ -71,6 +67,11 @@ export class Subscription implements Publisher {
   private hasSentMessage = false
   /** Whether a message is due, but there was no Publish request for it. */
   private isLate = false
+  /**
+   * Triggering links: IDs of the items to report, by the ID of their triggering item (§5.13.1.6). Their
+   * queues are released when a notification of the triggering item is queued.
+   */
+  private readonly links = new Map<number, Set<number>>()
   /** Next NotificationMessage sequence number to assign (starts at 1, Part 4 §7.32). */
   private nextSequenceNumber = 1
   /** Next monitored-item ID to assign within this subscription. */
@@ -79,6 +80,8 @@ export class Subscription implements Publisher {
   private disposed = false
   /** Active publishing timer handle. */
   private timer?: ReturnType<typeof setInterval>
+  /** Active timers of the sampling intervals other than the publishing interval. */
+  private readonly samplingTimers = new Map<number, ReturnType<typeof setInterval>>()
 
   constructor(
     public readonly subscriptionId: number,
@@ -107,12 +110,7 @@ export class Subscription implements Publisher {
    */
   private start(): void {
     if (this.timer !== undefined) return
-    this.timer = setInterval(() => this.onPublishingTick(), this.revisedPublishingInterval)
-    // setInterval keeps the Node event loop alive; unref so server.close() works
-    // even with active subscriptions.
-    if (typeof (this.timer as { unref?: () => void })?.unref === 'function') {
-      ;(this.timer as unknown as { unref: () => void }).unref()
-    }
+    this.timer = startTimer(() => this.onPublishingTick(), this.revisedPublishingInterval)
   }
 
   /** Stops the running publishing timer, if any, so it can be re-armed with a new interval. */
@@ -139,6 +137,10 @@ export class Subscription implements Publisher {
     this.resetLifetime()
     this.stopTimer()
     this.start()
+    // The sampling intervals stay the same (§7.21).
+    for (const item of this.monitoredItems.values()) {
+      this.ensureSamplingTimer(item)
+    }
     this.logger.debug(
       `Subscription ${this.subscriptionId} modified (publishingInterval=${revised.publishingInterval}ms)`,
     )
@@ -168,29 +170,21 @@ export class Subscription implements Publisher {
     if (this.disposed) return
     this.disposed = true
     this.stopTimer()
+    this.samplingTimers.forEach(timer => clearInterval(timer))
+    this.samplingTimers.clear()
     this.publishQueue.stopWaiting(this)
   }
 
   // ── Monitored item management ──────────────────────────────────────────
 
-  /** Adds a new monitored item and returns the assigned monitoredItemId. */
-  addMonitoredItem(item: Omit<MonitoredItemArgs, 'monitoredItemId'>): MonitoredItem {
-    const id = this.nextMonitoredItemId++
-    const mi = new MonitoredItem(
-      id,
-      item.nodeId,
-      item.attributeId,
-      item.clientHandle,
-      this.revisedPublishingInterval,
-      item.queueSize,
-      item.monitoringMode,
-      item.indexRange,
-      item.detector,
-    )
-    this.monitoredItems.set(id, mi)
-    // Sample once immediately so the first publish always carries the initial value.
-    mi.sample(this.addressSpace)
-    return mi
+  /** Adds a monitored item that samples an Attribute, and returns it with the assigned monitoredItemId. */
+  addMonitoredItem(args: MonitoredItemArgs): MonitoredItem {
+    const item = new MonitoredItem(this.nextMonitoredItemId++, args, this.addressSpace)
+    this.monitoredItems.set(item.monitoredItemId, item)
+    // The first sample is reported as soon as possible (§5.13.1.3).
+    item.sample()
+    this.ensureSamplingTimer(item)
+    return item
   }
 
   /** Adds a monitored item that reports Events, and returns it with the assigned monitoredItemId. */
@@ -207,18 +201,19 @@ export class Subscription implements Publisher {
 
   /** Offers an Event to all monitored items that report Events. It is sent with the next publishing tick. */
   dispatchEvent(event: ServerEvent): void {
-    for (const item of this.getEventMonitoredItems()) {
-      item.offer(event)
-    }
+    const queued = this.getEventMonitoredItems().filter(item => item.offer(event))
+    this.triggerLinkedItems(queued)
   }
 
   /** Removes monitored items by id. Returns a StatusCode per requested id. */
   deleteMonitoredItems(ids: number[]): StatusCode[] {
     return ids.map(id => {
-      if (this.monitoredItems.delete(id)) {
-        return StatusCode.Good
+      if (!this.monitoredItems.delete(id)) {
+        return StatusCode.BadMonitoredItemIdInvalid
       }
-      return StatusCode.BadMonitoredItemIdInvalid
+      this.links.delete(id)
+      this.links.forEach(linkedIds => linkedIds.delete(id))
+      return StatusCode.Good
     })
   }
 
@@ -227,34 +222,51 @@ export class Subscription implements Publisher {
     return this.monitoredItems.get(monitoredItemId)
   }
 
-  /** Revises the queue size and the filter of an existing monitored item (`ModifyMonitoredItems`, Part 4 §5.13.3). */
-  modifyMonitoredItem(monitoredItemId: number, queueSize: number, detector?: DataChangeDetector): StatusCode {
-    const mi = this.monitoredItems.get(monitoredItemId)
-    if (!(mi instanceof MonitoredItem)) return StatusCode.BadMonitoredItemIdInvalid
-    mi.modify(queueSize, detector)
-    return StatusCode.Good
-  }
-
-  /** Same as {@link modifyMonitoredItem}, for a monitored item that reports Events. */
-  modifyEventMonitoredItem(
-    monitoredItemId: number,
-    evaluator: EventFilterEvaluator,
-    discardOldest: boolean,
-  ): StatusCode {
-    const mi = this.monitoredItems.get(monitoredItemId)
-    if (!(mi instanceof EventMonitoredItem)) return StatusCode.BadMonitoredItemIdInvalid
-    mi.modify(evaluator, discardOldest)
-    return StatusCode.Good
+  /** Replaces the settings of a monitored item that samples an Attribute (`ModifyMonitoredItems`, Part 4 §5.13.3). */
+  modifyMonitoredItem(item: MonitoredItem, settings: MonitoredItemSettings): void {
+    item.modify(settings)
+    this.ensureSamplingTimer(item)
   }
 
   /** Sets the monitoring mode of existing monitored items (`SetMonitoringMode`, Part 4 §5.13.4). Returns a StatusCode per requested id. */
   setMonitoringMode(monitoredItemIds: number[], monitoringMode: MonitoringModeEnum): StatusCode[] {
-    return monitoredItemIds.map(id => {
+    const enabledItems: MonitoredItem[] = []
+    const results = monitoredItemIds.map(id => {
       const mi = this.monitoredItems.get(id)
       if (mi === undefined) return StatusCode.BadMonitoredItemIdInvalid
+      const isEnabled = mi.monitoringMode === MonitoringModeEnum.Disabled && monitoringMode !== MonitoringModeEnum.Disabled
       mi.monitoringMode = monitoringMode
+      if (isEnabled && mi instanceof MonitoredItem) enabledItems.push(mi)
       return StatusCode.Good
     })
+    // The first sample is reported as soon as possible (§5.13.1.3).
+    this.sampleItems(enabledItems)
+    enabledItems.forEach(item => this.ensureSamplingTimer(item))
+    return results
+  }
+
+  /**
+   * Removes and adds triggering links (`SetTriggering`, Part 4 §5.13.5).
+   *
+   * @param triggeringItemId - ID of an existing item.
+   * @returns A StatusCode per requested link.
+   */
+  setTriggering(
+    triggeringItemId: number,
+    linksToAdd: number[],
+    linksToRemove: number[],
+  ): { addResults: StatusCode[]; removeResults: StatusCode[] } {
+    const linkedIds = this.links.get(triggeringItemId) ?? new Set<number>()
+    this.links.set(triggeringItemId, linkedIds)
+    const removeResults = linksToRemove.map(id =>
+      linkedIds.delete(id) ? StatusCode.Good : StatusCode.BadMonitoredItemIdInvalid,
+    )
+    const addResults = linksToAdd.map(id => {
+      if (!this.monitoredItems.has(id)) return StatusCode.BadMonitoredItemIdInvalid
+      linkedIds.add(id)
+      return StatusCode.Good
+    })
+    return { addResults, removeResults }
   }
 
   /**
@@ -282,6 +294,56 @@ export class Subscription implements Publisher {
   /** Number of monitored items currently attached to this subscription. */
   get monitoredItemCount(): number {
     return this.monitoredItems.size
+  }
+
+  // ── Sampling ───────────────────────────────────────────────────────────
+
+  /** Starts the timer for the sampling interval of an item if it is needed. It ends on its own. */
+  private ensureSamplingTimer(item: MonitoredItem | EventMonitoredItem): void {
+    const interval = item.revisedSamplingInterval
+    if (
+      item instanceof MonitoredItem &&
+      this.needsSamplingTimer(interval) &&
+      item.monitoringMode !== MonitoringModeEnum.Disabled &&
+      !this.samplingTimers.has(interval)
+    ) {
+      this.samplingTimers.set(interval, startTimer(() => this.onSamplingTick(interval), interval))
+    }
+  }
+
+  private needsSamplingTimer(interval: number): boolean {
+    return !this.disposed && interval !== this.revisedPublishingInterval
+  }
+
+  private onSamplingTick(interval: number): void {
+    const items = this.getEnabledItems(interval)
+    if (items.length === 0 || !this.needsSamplingTimer(interval)) {
+      clearInterval(this.samplingTimers.get(interval))
+      this.samplingTimers.delete(interval)
+      return
+    }
+    this.sampleItems(items)
+  }
+
+  private getEnabledItems(samplingInterval: number): MonitoredItem[] {
+    return [...this.monitoredItems.values()].filter(
+      (item): item is MonitoredItem =>
+        item instanceof MonitoredItem &&
+        item.revisedSamplingInterval === samplingInterval &&
+        item.monitoringMode !== MonitoringModeEnum.Disabled,
+    )
+  }
+
+  private sampleItems(items: MonitoredItem[]): void {
+    // All of them are sampled first, so that linked items report values of the same time.
+    this.triggerLinkedItems(items.filter(item => item.sample()))
+  }
+
+  /** Reports the queued notifications of all items that are linked to one of the triggering items. */
+  private triggerLinkedItems(triggeringItems: readonly { readonly monitoredItemId: number }[]): void {
+    for (const { monitoredItemId } of triggeringItems) {
+      this.links.get(monitoredItemId)?.forEach(id => this.monitoredItems.get(id)?.release())
+    }
   }
 
   // ── Publish request handling ──────────────────────────────────────────
@@ -323,9 +385,7 @@ export class Subscription implements Publisher {
   private onPublishingTick(): void {
     if (this.disposed) return
 
-    for (const mi of this.monitoredItems.values()) {
-      if (mi instanceof MonitoredItem) mi.sample(this.addressSpace)
-    }
+    this.sampleItems(this.getEnabledItems(this.revisedPublishingInterval))
 
     this.lifetimeCounter = this.publishQueue.hasRequest() ? 0 : this.lifetimeCounter + 1
     if (this.lifetimeCounter >= this.revisedLifetimeCount) {
@@ -391,7 +451,7 @@ export class Subscription implements Publisher {
         events.push(...taken)
         remaining -= taken.length
       } else {
-        const taken = mi.drainNotifications(remaining)
+        const taken = mi.takeNotifications(remaining)
         changes.push(...taken)
         remaining -= taken.length
       }
@@ -459,18 +519,11 @@ function makeNotificationData(changes: MonitoredItemNotification[], events: Even
   return notificationData
 }
 
-/** Parameters used to construct a new {@link MonitoredItem} via {@link Subscription.addMonitoredItem}. */
-export type MonitoredItemArgs = {
-  monitoredItemId: number
-  nodeId: import('opcjs-base').NodeId
-  attributeId: number
-  clientHandle: number
-  queueSize: number
-  monitoringMode: import('opcjs-base').MonitoringModeEnum
-  /** `IndexRange` (Part 4 §7.27) selecting a subset of the sampled value, or `undefined` for the whole value. */
-  indexRange?: string
-  /** Decides which samples are reported; every change of the value or its status by default. */
-  detector?: DataChangeDetector
+/** Starts a timer that does not keep the process running on its own. */
+function startTimer(callback: () => void, intervalMs: number): ReturnType<typeof setInterval> {
+  const timer = setInterval(callback, intervalMs)
+  timer.unref?.()
+  return timer
 }
 
 /** Result of {@link reviseSubscriptionParameters}. */

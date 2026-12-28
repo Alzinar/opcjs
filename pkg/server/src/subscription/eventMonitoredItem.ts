@@ -1,4 +1,4 @@
-import { EventFieldList, MonitoringModeEnum, NodeId } from 'opcjs-base'
+import { EventFieldList, MonitoringModeEnum, NodeId, type Variant } from 'opcjs-base'
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import { AttributeId } from '../addressSpace/node.js'
@@ -15,17 +15,22 @@ export const EVENT_QUEUE_SIZE = 1000
 
 const OVERFLOW_SEVERITY = 500
 
-type QueuedEvent = { readonly notification: EventFieldList; readonly isCondition: boolean }
+type QueuedEvent = { readonly eventFields: Variant[]; readonly isCondition: boolean }
 
-/** Parameters used to construct an {@link EventMonitoredItem}. */
-export type EventMonitoredItemArgs = {
-  /** The Object or View whose Events are reported. */
-  readonly nodeId: NodeId
+/** Parameters of an {@link EventMonitoredItem} that ModifyMonitoredItems replaces. */
+export type EventMonitoredItemSettings = {
+  /** Identifies the item in the notifications for the client. */
   readonly clientHandle: number
-  readonly monitoringMode: MonitoringModeEnum
   readonly evaluator: EventFilterEvaluator
   /** Whether the oldest Event is lost if the queue is full, instead of the newest one in it. */
   readonly discardOldest: boolean
+}
+
+/** Parameters used to construct an {@link EventMonitoredItem}. */
+export type EventMonitoredItemArgs = EventMonitoredItemSettings & {
+  /** The Object or View whose Events are reported. */
+  readonly nodeId: NodeId
+  readonly monitoringMode: MonitoringModeEnum
 }
 
 /**
@@ -39,10 +44,12 @@ export class EventMonitoredItem {
   readonly revisedSamplingInterval = 0
   readonly revisedQueueSize = EVENT_QUEUE_SIZE
   readonly nodeId: NodeId
-  readonly clientHandle: number
+  private clientHandle: number
   private readonly queue: QueuedEvent[] = []
+  /** Number of Events at the start of the queue that are reported although the mode is `Sampling`. */
+  private releasedCount = 0
   /** Tells the client that Events were lost; held in addition to the queue. */
-  private overflowNotification?: EventFieldList
+  private overflowEvent?: Variant[]
   /** Whether a lost Event belonged to a Condition, so that the client has to refresh them. */
   private hasLostCondition = false
   private mode: MonitoringModeEnum
@@ -68,28 +75,40 @@ export class EventMonitoredItem {
   /** `Disabled` also discards all queued Events. */
   set monitoringMode(mode: MonitoringModeEnum) {
     this.mode = mode
+    this.releasedCount = 0
     if (mode === MonitoringModeEnum.Disabled) {
       this.queue.length = 0
-      this.overflowNotification = undefined
+      this.overflowEvent = undefined
       this.hasLostCondition = false
     }
   }
 
-  /** Replaces the filter. Events that are already queued are not filtered again. */
-  modify(evaluator: EventFilterEvaluator, discardOldest: boolean): void {
+  /** Replaces the settings. Events that are already queued are not filtered again. */
+  modify({ clientHandle, evaluator, discardOldest }: EventMonitoredItemSettings): void {
+    this.clientHandle = clientHandle
     this.evaluator = evaluator
     this.discardOldest = discardOldest
   }
 
-  /** Queues an Event if it comes from the monitored notifier and passes the filter. */
-  offer(event: ServerEvent): void {
-    if (
+  /**
+   * Queues an Event if it comes from the monitored notifier and passes the filter.
+   *
+   * @returns Whether it was queued.
+   */
+  offer(event: ServerEvent): boolean {
+    const isQueued =
       this.mode !== MonitoringModeEnum.Disabled &&
       isNotifierOf(this.addressSpace, this.nodeId, event.sourceNode) &&
       this.evaluator.matches(event)
-    ) {
+    if (isQueued) {
       this.enqueue(event)
     }
+    return isQueued
+  }
+
+  /** Lets the Events in the queue be reported although the mode is `Sampling` (triggering, §5.13.1.6). */
+  release(): void {
+    this.releasedCount = this.queue.length
   }
 
   /** Queues an Event that informs the client about the subscription itself, whatever the filter is. */
@@ -101,41 +120,51 @@ export class EventMonitoredItem {
 
   /** Whether there are Events to report. */
   hasPendingNotifications(): boolean {
-    return (
-      this.mode === MonitoringModeEnum.Reporting && (this.queue.length > 0 || this.overflowNotification !== undefined)
-    )
+    return this.mode === MonitoringModeEnum.Reporting
+      ? this.queue.length > 0 || this.overflowEvent !== undefined
+      : this.releasedCount > 0
   }
 
   /** Removes up to `maxCount` Events from the queue, and returns them in the order for the client. */
   takeNotifications(maxCount: number): EventFieldList[] {
-    if (this.mode !== MonitoringModeEnum.Reporting || maxCount <= 0) {
+    if (!this.hasPendingNotifications() || maxCount <= 0) {
       return []
     }
-    const notifications: EventFieldList[] = []
+    const taken: Variant[][] = []
     if (this.discardOldest) {
-      this.takeOverflow(notifications)
+      this.takeOverflow(taken)
     }
-    const queued = this.queue.splice(0, maxCount - notifications.length)
-    notifications.push(...queued.map(({ notification }) => notification))
-    if (this.queue.length === 0 && notifications.length < maxCount) {
-      this.takeOverflow(notifications)
+    const reportableCount = this.mode === MonitoringModeEnum.Reporting ? this.queue.length : this.releasedCount
+    const queued = this.queue.splice(0, Math.min(maxCount - taken.length, reportableCount))
+    this.releasedCount = Math.max(0, this.releasedCount - queued.length)
+    taken.push(...queued.map(({ eventFields }) => eventFields))
+    if (this.queue.length === 0 && taken.length < maxCount) {
+      this.takeOverflow(taken)
     }
     this.requestRefreshIfNeeded()
-    return notifications
+    return taken.map((eventFields) => {
+      const notification = new EventFieldList()
+      notification.clientHandle = this.clientHandle
+      notification.eventFields = eventFields
+      return notification
+    })
   }
 
-  private takeOverflow(notifications: EventFieldList[]): void {
-    if (this.overflowNotification !== undefined) {
-      notifications.push(this.overflowNotification)
-      this.overflowNotification = undefined
+  private takeOverflow(taken: Variant[][]): void {
+    if (this.overflowEvent !== undefined) {
+      taken.push(this.overflowEvent)
+      this.overflowEvent = undefined
     }
   }
 
   private enqueue(event: ServerEvent): void {
     if (this.queue.length >= EVENT_QUEUE_SIZE) {
       const lost = this.discardOldest ? this.queue.shift() : this.queue.pop()
+      this.releasedCount = this.discardOldest
+        ? Math.max(0, this.releasedCount - 1)
+        : Math.min(this.releasedCount, this.queue.length)
       this.hasLostCondition ||= lost?.isCondition === true
-      this.overflowNotification ??= this.makeNotification(
+      this.overflowEvent ??= this.evaluator.selectFields(
         createServerEvent(this.addressSpace, {
           eventType: NodeId.newNumeric(0, ObjectTypeIds.EventQueueOverflowEventType),
           message: 'Events were lost because the queue is full',
@@ -143,7 +172,7 @@ export class EventMonitoredItem {
         }),
       )
     }
-    this.queue.push({ notification: this.makeNotification(event), isCondition: event.condition !== undefined })
+    this.queue.push({ eventFields: this.evaluator.selectFields(event), isCondition: event.condition !== undefined })
   }
 
   /**
@@ -151,7 +180,7 @@ export class EventMonitoredItem {
    * overflow is over (OPC UA Part 9 §5.11.4).
    */
   private requestRefreshIfNeeded(): void {
-    if (this.hasLostCondition && this.overflowNotification === undefined && this.queue.length < EVENT_QUEUE_SIZE) {
+    if (this.hasLostCondition && this.overflowEvent === undefined && this.queue.length < EVENT_QUEUE_SIZE) {
       this.hasLostCondition = false
       this.enqueue(
         createServerEvent(this.addressSpace, {
@@ -161,12 +190,5 @@ export class EventMonitoredItem {
         }),
       )
     }
-  }
-
-  private makeNotification(event: ServerEvent): EventFieldList {
-    const notification = new EventFieldList()
-    notification.clientHandle = this.clientHandle
-    notification.eventFields = this.evaluator.selectFields(event)
-    return notification
   }
 }

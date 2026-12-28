@@ -21,6 +21,7 @@ import {
   RepublishRequest,
   SetMonitoringModeRequest,
   SetPublishingModeRequest,
+  SetTriggeringRequest,
   StatusCode,
   TranslateBrowsePathsToNodeIdsRequest,
   UnregisterNodesRequest,
@@ -199,6 +200,9 @@ export class ServiceDispatcher {
     }
     if (request instanceof SetMonitoringModeRequest) {
       return this.monitoredItemSvc.setMonitoringMode(request, authToken)
+    }
+    if (request instanceof SetTriggeringRequest) {
+      return this.monitoredItemSvc.setTriggering(request, authToken)
     }
 
     this.logger.warn(`Unhandled request type: ${request.constructor.name}`)

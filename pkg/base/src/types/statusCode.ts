@@ -273,9 +273,9 @@ export enum StatusCode {
  *   Bits 27:16  SubCode    Named code (e.g. 0x34 = NodeIdUnknown)
  *   Bit  15     StructureChanged – data type structure of the variable changed
  *   Bit  14     SemanticsChanged – engineering unit or range of the variable changed
- *   Bits 13:12  InfoType   00=not used, 01=DataValue info bits active
- *   Bit  11     Overflow   – (DataValue) notifications dropped from queue
- *   Bits 10:9   LimitBits  – (DataValue) 00=None, 01=Low, 10=High, 11=Constant
+ *   Bits 11:10  InfoType   00=not used, 01=DataValue info bits active
+ *   Bits 9:8    LimitBits  – (DataValue) 00=None, 01=Low, 10=High, 11=Constant
+ *   Bit  7      Overflow   – (DataValue) notifications dropped from queue
  *
  * All named codes (BadNodeIdUnknown, Good, …) have their lower 16 bits = 0.
  * The lower 16 bits are flag bits and are decoded separately via {@link StatusCodeGetFlagBits}.
@@ -332,13 +332,13 @@ export interface StatusCodeFlagBits {
   StructureChanged: boolean;
   /** Bit 14 – engineering unit or range of the variable has changed. */
   SemanticsChanged: boolean;
-  /** Bit 11 – notifications were dropped from the queue (DataValue). */
+  /** Bit 7 – notifications were dropped from the queue (DataValue). */
   Overflow: boolean;
-  /** Bits 10:9 = 01 – value is pegged at the low engineering limit. */
+  /** Bits 9:8 = 01 – value is pegged at the low engineering limit. */
   LimitLow: boolean;
-  /** Bits 10:9 = 10 – value is pegged at the high engineering limit. */
+  /** Bits 9:8 = 10 – value is pegged at the high engineering limit. */
   LimitHigh: boolean;
-  /** Bits 10:9 = 11 – value is a constant and cannot change. */
+  /** Bits 9:8 = 11 – value is a constant and cannot change. */
   LimitConstant: boolean;
 }
 
@@ -347,19 +347,21 @@ export interface StatusCodeFlagBits {
  *
  * Examples:
  *   StatusCodeGetFlagBits(0x00000000) → { StructureChanged: false, SemanticsChanged: false, … }
- *   StatusCodeGetFlagBits(0x00000400) → { …, LimitHigh: true, … }
- *   StatusCodeGetFlagBits(0x00008C00) → { StructureChanged: true, Overflow: true, LimitHigh: true, … }
+ *   StatusCodeGetFlagBits(0x00000600) → { …, LimitHigh: true, … }
+ *   StatusCodeGetFlagBits(0x00008680) → { StructureChanged: true, Overflow: true, LimitHigh: true, … }
  *
- * @see OPC UA Part 6, Section 5.1.1, Table 49
+ * @see OPC UA Part 4, Section 7.38.1, Tables 176 and 177
  */
 export function StatusCodeGetFlagBits(statusCode?: number): StatusCodeFlagBits {
   const flagBits = (statusCode ?? 0) & 0x0000FFFF;
-  const limitBits = (flagBits >> 9) & 0x3;
+  // The bits below have another meaning, or none, with any other InfoType.
+  const isDataValue = ((flagBits >> 10) & 0x3) === 1;
+  const limitBits = isDataValue ? (flagBits >> 8) & 0x3 : 0;
 
   return {
     StructureChanged: (flagBits & 0x8000) !== 0,
     SemanticsChanged: (flagBits & 0x4000) !== 0,
-    Overflow: (flagBits & 0x0800) !== 0,
+    Overflow: isDataValue && (flagBits & 0x0080) !== 0,
     LimitLow: limitBits === 1,
     LimitHigh: limitBits === 2,
     LimitConstant: limitBits === 3,

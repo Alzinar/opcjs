@@ -18,9 +18,13 @@ import {
   NumericRange,
   type MonitoringParameters,
   type NodeId,
+  type ReadValueId,
   type SetMonitoringModeRequest,
   SetMonitoringModeResponse,
+  type SetTriggeringRequest,
+  SetTriggeringResponse,
   StatusCode,
+  type TimestampsToReturnEnum,
   getLogger,
 } from 'opcjs-base'
 
@@ -30,8 +34,10 @@ import { DataChangeDetector } from '../subscription/dataChangeDetector.js'
 import { EventMonitoredItem } from '../subscription/eventMonitoredItem.js'
 import type { Subscription } from '../subscription/subscription.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
-import { MAX_MONITORED_ITEMS_QUEUE_SIZE } from '../subscription/monitoredItem.js'
+import { MAX_MONITORED_ITEMS_QUEUE_SIZE, reviseSamplingInterval } from '../subscription/monitoredItem.js'
+import type { MonitoredItem, MonitoredItemSettings } from '../subscription/monitoredItem.js'
 import { makeResponseHeader } from './responseHeader.js'
+import { areTimestampsValid } from './timestamps.js'
 
 /**
  * Handles the OPC UA Monitored Items Service Set (Part 4 §5.13):
@@ -39,9 +45,7 @@ import { makeResponseHeader } from './responseHeader.js'
  *  - ModifyMonitoredItems
  *  - DeleteMonitoredItems
  *  - SetMonitoringMode
- *
- * `SetTriggering` is not yet supported and falls through to the dispatcher's
- * default `BadServiceUnsupported`.
+ *  - SetTriggering
  */
 export class MonitoredItemService {
   private readonly logger: ILogger
@@ -56,149 +60,123 @@ export class MonitoredItemService {
     request: CreateMonitoredItemsRequest,
     authToken: NodeId,
   ): CreateMonitoredItemsResponse {
-    const requestHandle = request.requestHeader?.requestHandle ?? 0
-    const response = new CreateMonitoredItemsResponse()
+    const { subscriptionId, timestampsToReturn } = request
+    const itemsToCreate: MonitoredItemCreateRequest[] = request.itemsToCreate ?? []
+    const sub = this.subscriptionManager.getOwned(subscriptionId, authToken)
+    const serviceResult = checkItemsRequest(sub, itemsToCreate, timestampsToReturn)
 
-    const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
-    if (sub === undefined) {
-      response.responseHeader = makeResponseHeader(
-        requestHandle,
-        StatusCode.BadSubscriptionIdInvalid,
-      )
-      response.results = []
-      response.diagnosticInfos = []
-      return response
+    const response = new CreateMonitoredItemsResponse()
+    response.responseHeader = makeResponseHeader(request.requestHeader?.requestHandle ?? 0, serviceResult)
+    response.results =
+      sub !== undefined && serviceResult === StatusCode.Good
+        ? itemsToCreate.map(item => this.createMonitoredItem(sub, item, timestampsToReturn))
+        : []
+    response.diagnosticInfos = makeDiagnosticInfos(response.results.length)
+    this.logger.debug(`Created ${response.results.length} monitored item(s) on subscription ${subscriptionId}`)
+    return response
+  }
+
+  private createMonitoredItem(
+    sub: Subscription,
+    request: MonitoredItemCreateRequest,
+    timestampsToReturn: TimestampsToReturnEnum,
+  ): MonitoredItemCreateResult {
+    const { itemToMonitor, requestedParameters } = request
+    const monitoringMode = request.monitoringMode ?? MonitoringModeEnum.Reporting
+    const statusCode = this.checkItemToMonitor(itemToMonitor)
+    if (statusCode !== StatusCode.Good) {
+      return makeFailedResult(statusCode)
+    }
+    if (!isMonitoringMode(monitoringMode)) {
+      return makeFailedResult(StatusCode.BadMonitoringModeInvalid)
+    }
+    if (hasUnknownFilter(requestedParameters)) {
+      return makeFailedResult(StatusCode.BadMonitoredItemFilterUnsupported)
     }
 
-    const itemsToCreate: MonitoredItemCreateRequest[] = request.itemsToCreate ?? []
-    const results: MonitoredItemCreateResult[] = itemsToCreate.map(itc => {
-      const itemToMonitor = itc.itemToMonitor
-      if (itemToMonitor?.nodeId === undefined || itemToMonitor.nodeId === null) {
-        return makeFailedResult(StatusCode.BadNodeIdInvalid)
-      }
-
-      const indexRange = itemToMonitor.indexRange || undefined
-      if (indexRange !== undefined && NumericRange.parse(indexRange) === undefined) {
-        return makeFailedResult(StatusCode.BadIndexRangeInvalid)
-      }
-
-      const params = itc.requestedParameters
-      if (hasUnknownFilter(params)) {
-        return makeFailedResult(StatusCode.BadMonitoredItemFilterUnsupported)
-      }
-
-      if (itemToMonitor.attributeId === AttributeId.EventNotifier) {
-        return this.createEventMonitoredItem(sub, itc)
-      }
-      const detector = this.createDetector(itemToMonitor.nodeId, itemToMonitor.attributeId, params)
-      if (!(detector instanceof DataChangeDetector)) {
-        return makeFailedResult(detector)
-      }
-
-      const monitoringMode = itc.monitoringMode ?? MonitoringModeEnum.Reporting
-      const queueSize = Math.min(MAX_MONITORED_ITEMS_QUEUE_SIZE, Math.max(1, params?.queueSize ?? 1))
-
-      const mi = sub.addMonitoredItem({
-        nodeId: itemToMonitor.nodeId,
-        attributeId: itemToMonitor.attributeId,
-        clientHandle: params?.clientHandle ?? 0,
-        queueSize,
-        monitoringMode,
-        indexRange,
-        detector,
-      })
-
-      const result = new MonitoredItemCreateResult()
-      result.statusCode = StatusCode.Good
-      result.monitoredItemId = mi.monitoredItemId
-      result.revisedSamplingInterval = mi.revisedSamplingInterval
-      result.revisedQueueSize = mi.revisedQueueSize
-      result.filterResult = ExtensionObject.newEmpty()
-      return result
+    const { nodeId, attributeId, indexRange } = itemToMonitor
+    if (attributeId === AttributeId.EventNotifier) {
+      return this.createEventMonitoredItem(sub, request, monitoringMode)
+    }
+    const detector = this.createDetector(nodeId, attributeId, requestedParameters)
+    if (!(detector instanceof DataChangeDetector)) {
+      return makeFailedResult(detector)
+    }
+    const item = sub.addMonitoredItem({
+      ...makeSettings(sub, requestedParameters, timestampsToReturn, detector),
+      nodeId,
+      attributeId,
+      indexRange: indexRange || undefined,
+      monitoringMode,
     })
+    return makeCreateResult(item)
+  }
 
-    response.responseHeader = makeResponseHeader(requestHandle)
-    response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(
-      new DiagnosticInfo(),
-    )
-    this.logger.debug(
-      `Created ${results.length} monitored item(s) on subscription ${request.subscriptionId}`,
-    )
-    return response
+  /**
+   * Checks what does not change during the lifetime of an item. Whether the value can be read is only
+   * reported with the notifications, because it can change (§5.13.2.1).
+   */
+  private checkItemToMonitor(itemToMonitor: ReadValueId | undefined): StatusCode {
+    const { nodeId, attributeId = 0, indexRange } = itemToMonitor ?? {}
+    if (!nodeId) {
+      return StatusCode.BadNodeIdInvalid
+    }
+    const { addressSpace } = this.subscriptionManager
+    if (addressSpace.getNode(nodeId) === undefined) {
+      return StatusCode.BadNodeIdUnknown
+    }
+    if (addressSpace.read(nodeId, attributeId).statusCode === StatusCode.BadAttributeIdInvalid) {
+      return StatusCode.BadAttributeIdInvalid
+    }
+    return indexRange && NumericRange.parse(indexRange) === undefined ? StatusCode.BadIndexRangeInvalid : StatusCode.Good
   }
 
   // ── ModifyMonitoredItems ───────────────────────────────────────────────
 
-  /**
-   * Handles `ModifyMonitoredItemsRequest` → `ModifyMonitoredItemsResponse`
-   * (Part 4 §5.13.3). Only `queueSize` and the filter are revisable in this implementation —
-   * `samplingInterval` always mirrors the owning Subscription's
-   * `publishingInterval` (Base Info Fixed SamplingInterval CU).
-   */
+  /** Handles `ModifyMonitoredItemsRequest` → `ModifyMonitoredItemsResponse` (Part 4 §5.13.3). */
   modifyMonitoredItems(
     request: ModifyMonitoredItemsRequest,
     authToken: NodeId,
   ): ModifyMonitoredItemsResponse {
-    const requestHandle = request.requestHeader?.requestHandle ?? 0
-    const response = new ModifyMonitoredItemsResponse()
-
-    const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
-    if (sub === undefined) {
-      response.responseHeader = makeResponseHeader(
-        requestHandle,
-        StatusCode.BadSubscriptionIdInvalid,
-      )
-      response.results = []
-      response.diagnosticInfos = []
-      return response
-    }
-
+    const { timestampsToReturn } = request
     const itemsToModify: MonitoredItemModifyRequest[] = request.itemsToModify ?? []
-    const results = itemsToModify.map(itm => {
-      if (sub.getMonitoredItem(itm.monitoredItemId) instanceof EventMonitoredItem) {
-        return this.modifyEventMonitoredItem(sub, itm)
-      }
-      const result = new MonitoredItemModifyResult()
-      const queueSize = Math.min(
-        MAX_MONITORED_ITEMS_QUEUE_SIZE,
-        Math.max(1, itm.requestedParameters?.queueSize ?? 1),
-      )
-      const statusCode = this.modifyDataMonitoredItem(sub, itm, queueSize)
-      const mi = statusCode === StatusCode.Good ? sub.getMonitoredItem(itm.monitoredItemId) : undefined
+    const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
+    const serviceResult = checkItemsRequest(sub, itemsToModify, timestampsToReturn)
 
-      result.statusCode = statusCode
-      result.revisedSamplingInterval = mi?.revisedSamplingInterval ?? 0
-      result.revisedQueueSize = mi?.revisedQueueSize ?? 0
-      result.filterResult = ExtensionObject.newEmpty()
-      return result
-    })
-
-    response.responseHeader = makeResponseHeader(requestHandle)
-    response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    const response = new ModifyMonitoredItemsResponse()
+    response.responseHeader = makeResponseHeader(request.requestHeader?.requestHandle ?? 0, serviceResult)
+    response.results =
+      sub !== undefined && serviceResult === StatusCode.Good
+        ? itemsToModify.map(item => this.modifyMonitoredItem(sub, item, timestampsToReturn))
+        : []
+    response.diagnosticInfos = makeDiagnosticInfos(response.results.length)
     return response
   }
 
-  // ── Data changes ───────────────────────────────────────────────────────
-
-  private modifyDataMonitoredItem(
+  private modifyMonitoredItem(
     sub: Subscription,
     { monitoredItemId, requestedParameters }: MonitoredItemModifyRequest,
-    queueSize: number,
-  ): StatusCode {
+    timestampsToReturn: TimestampsToReturnEnum,
+  ): MonitoredItemModifyResult {
     const item = sub.getMonitoredItem(monitoredItemId)
     if (item === undefined) {
-      return StatusCode.BadMonitoredItemIdInvalid
+      return makeModifyResult(StatusCode.BadMonitoredItemIdInvalid)
     }
     if (hasUnknownFilter(requestedParameters)) {
-      return StatusCode.BadMonitoredItemFilterUnsupported
+      return makeModifyResult(StatusCode.BadMonitoredItemFilterUnsupported)
+    }
+    if (item instanceof EventMonitoredItem) {
+      return this.modifyEventMonitoredItem(item, requestedParameters)
     }
     const detector = this.createDetector(item.nodeId, item.attributeId, requestedParameters)
-    return detector instanceof DataChangeDetector
-      ? sub.modifyMonitoredItem(monitoredItemId, queueSize, detector)
-      : detector
+    if (!(detector instanceof DataChangeDetector)) {
+      return makeModifyResult(detector)
+    }
+    sub.modifyMonitoredItem(item, makeSettings(sub, requestedParameters, timestampsToReturn, detector))
+    return makeModifyResult(StatusCode.Good, item)
   }
+
+  // ── Data changes ───────────────────────────────────────────────────────
 
   /** Checks the filter for data changes. Returns the StatusCode for the client if it is refused. */
   private createDetector(
@@ -223,7 +201,8 @@ export class MonitoredItemService {
   /** Creates a monitored item that reports the Events of an Object or a View. */
   private createEventMonitoredItem(
     sub: Subscription,
-    { itemToMonitor, monitoringMode, requestedParameters }: MonitoredItemCreateRequest,
+    { itemToMonitor, requestedParameters }: MonitoredItemCreateRequest,
+    monitoringMode: MonitoringModeEnum,
   ): MonitoredItemCreateResult {
     const notifier = this.subscriptionManager.addressSpace.read(itemToMonitor.nodeId, AttributeId.EventNotifier)
     if (notifier.value === undefined) {
@@ -240,34 +219,27 @@ export class MonitoredItemService {
     const item = sub.addEventMonitoredItem({
       nodeId: itemToMonitor.nodeId,
       clientHandle: requestedParameters.clientHandle,
-      monitoringMode: monitoringMode ?? MonitoringModeEnum.Reporting,
+      monitoringMode,
       evaluator,
       discardOldest: requestedParameters.discardOldest ?? true,
     })
-    const result = new MonitoredItemCreateResult()
-    result.statusCode = StatusCode.Good
-    result.monitoredItemId = item.monitoredItemId
-    result.revisedSamplingInterval = item.revisedSamplingInterval
-    result.revisedQueueSize = item.revisedQueueSize
-    result.filterResult = filterResult
-    return result
+    return makeCreateResult(item, filterResult)
   }
 
   private modifyEventMonitoredItem(
-    sub: Subscription,
-    { monitoredItemId, requestedParameters }: MonitoredItemModifyRequest,
+    item: EventMonitoredItem,
+    parameters: MonitoringParameters,
   ): MonitoredItemModifyResult {
-    const { filterResult, evaluator, statusCode } = this.evaluateFilter(requestedParameters)
-    const result = new MonitoredItemModifyResult()
-    result.statusCode =
-      evaluator === undefined
-        ? statusCode
-        : sub.modifyEventMonitoredItem(monitoredItemId, evaluator, requestedParameters.discardOldest ?? true)
-    const item = sub.getMonitoredItem(monitoredItemId)
-    result.revisedSamplingInterval = item?.revisedSamplingInterval ?? 0
-    result.revisedQueueSize = item?.revisedQueueSize ?? 0
-    result.filterResult = filterResult
-    return result
+    const { filterResult, evaluator, statusCode } = this.evaluateFilter(parameters)
+    if (evaluator === undefined) {
+      return makeModifyResult(statusCode, undefined, filterResult)
+    }
+    item.modify({
+      clientHandle: parameters.clientHandle,
+      evaluator,
+      discardOldest: parameters.discardOldest ?? true,
+    })
+    return makeModifyResult(StatusCode.Good, item, filterResult)
   }
 
   /** Checks the EventFilter, which every monitored item for Events needs because it selects the fields. */
@@ -299,26 +271,43 @@ export class MonitoredItemService {
     request: SetMonitoringModeRequest,
     authToken: NodeId,
   ): SetMonitoringModeResponse {
-    const requestHandle = request.requestHeader?.requestHandle ?? 0
-    const response = new SetMonitoringModeResponse()
-
+    const ids = request.monitoredItemIds ?? []
     const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
-    if (sub === undefined) {
-      response.responseHeader = makeResponseHeader(
-        requestHandle,
-        StatusCode.BadSubscriptionIdInvalid,
-      )
-      response.results = []
-      response.diagnosticInfos = []
-      return response
+    let serviceResult = checkItemsRequest(sub, ids)
+    if (serviceResult === StatusCode.Good && !isMonitoringMode(request.monitoringMode)) {
+      serviceResult = StatusCode.BadMonitoringModeInvalid
     }
 
-    const ids = request.monitoredItemIds ?? []
-    const results = sub.setMonitoringMode(ids, request.monitoringMode)
-
-    response.responseHeader = makeResponseHeader(requestHandle)
-    response.results = results
+    const response = new SetMonitoringModeResponse()
+    response.responseHeader = makeResponseHeader(request.requestHeader?.requestHandle ?? 0, serviceResult)
+    response.results =
+      sub !== undefined && serviceResult === StatusCode.Good ? sub.setMonitoringMode(ids, request.monitoringMode) : []
     response.diagnosticInfos = []
+    return response
+  }
+
+  // ── SetTriggering ──────────────────────────────────────────────────────
+
+  /** Handles `SetTriggeringRequest` → `SetTriggeringResponse` (Part 4 §5.13.5). */
+  setTriggering(request: SetTriggeringRequest, authToken: NodeId): SetTriggeringResponse {
+    const linksToAdd = request.linksToAdd ?? []
+    const linksToRemove = request.linksToRemove ?? []
+    const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
+    let serviceResult = checkItemsRequest(sub, [...linksToAdd, ...linksToRemove])
+    if (serviceResult === StatusCode.Good && sub?.getMonitoredItem(request.triggeringItemId) === undefined) {
+      serviceResult = StatusCode.BadMonitoredItemIdInvalid
+    }
+
+    const results =
+      sub !== undefined && serviceResult === StatusCode.Good
+        ? sub.setTriggering(request.triggeringItemId, linksToAdd, linksToRemove)
+        : { addResults: [], removeResults: [] }
+    const response = new SetTriggeringResponse()
+    response.responseHeader = makeResponseHeader(request.requestHeader?.requestHandle ?? 0, serviceResult)
+    response.addResults = results.addResults
+    response.addDiagnosticInfos = []
+    response.removeResults = results.removeResults
+    response.removeDiagnosticInfos = []
     return response
   }
 
@@ -328,28 +317,84 @@ export class MonitoredItemService {
     request: DeleteMonitoredItemsRequest,
     authToken: NodeId,
   ): DeleteMonitoredItemsResponse {
-    const requestHandle = request.requestHeader?.requestHandle ?? 0
-    const response = new DeleteMonitoredItemsResponse()
-
-    const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
-    if (sub === undefined) {
-      response.responseHeader = makeResponseHeader(
-        requestHandle,
-        StatusCode.BadSubscriptionIdInvalid,
-      )
-      response.results = []
-      response.diagnosticInfos = []
-      return response
-    }
-
     const ids = request.monitoredItemIds ?? []
-    const results = sub.deleteMonitoredItems(ids)
+    const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
+    const serviceResult = checkItemsRequest(sub, ids)
 
-    response.responseHeader = makeResponseHeader(requestHandle)
-    response.results = results
+    const response = new DeleteMonitoredItemsResponse()
+    response.responseHeader = makeResponseHeader(request.requestHeader?.requestHandle ?? 0, serviceResult)
+    response.results =
+      sub !== undefined && serviceResult === StatusCode.Good ? sub.deleteMonitoredItems(ids) : []
     response.diagnosticInfos = []
     return response
   }
+}
+
+/** Returns the result of a service for items of a Subscription, before they are looked at one by one. */
+function checkItemsRequest(
+  sub: Subscription | undefined,
+  items: readonly unknown[],
+  timestampsToReturn?: TimestampsToReturnEnum,
+): StatusCode {
+  if (sub === undefined) {
+    return StatusCode.BadSubscriptionIdInvalid
+  }
+  if (timestampsToReturn !== undefined && !areTimestampsValid(timestampsToReturn)) {
+    return StatusCode.BadTimestampsToReturnInvalid
+  }
+  return items.length === 0 ? StatusCode.BadNothingToDo : StatusCode.Good
+}
+
+function isMonitoringMode(mode: MonitoringModeEnum): boolean {
+  return MonitoringModeEnum[mode] !== undefined
+}
+
+/** Revises the parameters of an item that samples an Attribute. */
+function makeSettings(
+  sub: Subscription,
+  parameters: MonitoringParameters | undefined,
+  timestampsToReturn: TimestampsToReturnEnum,
+  detector: DataChangeDetector,
+): MonitoredItemSettings {
+  const { clientHandle = 0, samplingInterval = -1, queueSize = 1, discardOldest = true } = parameters ?? {}
+  return {
+    clientHandle,
+    samplingInterval: reviseSamplingInterval(samplingInterval, sub.revisedPublishingInterval),
+    queueSize: Math.min(MAX_MONITORED_ITEMS_QUEUE_SIZE, Math.max(1, queueSize)),
+    discardOldest,
+    timestampsToReturn,
+    detector,
+  }
+}
+
+function makeDiagnosticInfos(count: number): DiagnosticInfo[] {
+  return new Array<DiagnosticInfo>(count).fill(new DiagnosticInfo())
+}
+
+function makeCreateResult(
+  item: MonitoredItem | EventMonitoredItem,
+  filterResult: ExtensionObject = ExtensionObject.newEmpty(),
+): MonitoredItemCreateResult {
+  const result = new MonitoredItemCreateResult()
+  result.statusCode = StatusCode.Good
+  result.monitoredItemId = item.monitoredItemId
+  result.revisedSamplingInterval = item.revisedSamplingInterval
+  result.revisedQueueSize = item.revisedQueueSize
+  result.filterResult = filterResult
+  return result
+}
+
+function makeModifyResult(
+  statusCode: StatusCode,
+  item?: MonitoredItem | EventMonitoredItem,
+  filterResult: ExtensionObject = ExtensionObject.newEmpty(),
+): MonitoredItemModifyResult {
+  const result = new MonitoredItemModifyResult()
+  result.statusCode = statusCode
+  result.revisedSamplingInterval = item?.revisedSamplingInterval ?? 0
+  result.revisedQueueSize = item?.revisedQueueSize ?? 0
+  result.filterResult = filterResult
+  return result
 }
 
 function makeFailedResult(

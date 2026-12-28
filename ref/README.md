@@ -140,6 +140,7 @@ no manual server setup is required.
 | attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
 | publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyFirstMessage`, `verifyAcknowledgementResults`, `verifyIdleSubscriptionsKept`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
+| monitored items | `verifyInvalidItems`, `verifyQueueOverflow`, `verifyMonitoringModes`, `verifyTriggering`, `verifyItemTimestamps`, `verifyFailedItems` in `monitoredItems.ts` | Errors of single items, full queues with both discard policies, monitoring modes, triggering, timestamps; the client lists refused items |
 | subscribe | `verifySubscribeChangingNumber` | Data-change subscription on `Integer` |
 | detect shutdown | `verifyDetectShutdown` | ServerStatus shutdown announcement and reconnect |
 | common address space | `verifyCommonAddressSpaceOf` | Every node of the table above |

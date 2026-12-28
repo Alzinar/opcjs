@@ -56,6 +56,10 @@ import {
   SecureChannelTypeDecoder,
   SecureChannelTypeEncoder,
   ServiceError,
+  SetMonitoringModeRequest,
+  SetMonitoringModeResponse,
+  SetTriggeringRequest,
+  SetTriggeringResponse,
   SignatureData,
   StatusCode,
   SubscriptionAcknowledgement,
@@ -98,6 +102,16 @@ function makeRequestHeader(authToken?: NodeId): RequestHeader {
   h.timeoutHint = 10_000
   h.additionalHeader = ExtensionObject.newEmpty()
   return h
+}
+
+/** A monitored item; what is not given has the default of {@link RawClient.createMonitoredItems}. */
+export type ItemToMonitor = {
+  nodeId: NodeId
+  clientHandle: number
+  attributeId?: number
+  mode?: MonitoringModeEnum
+  queueSize?: number
+  discardOldest?: boolean
 }
 
 // ── RawClient ────────────────────────────────────────────────────────────────
@@ -314,7 +328,8 @@ export class RawClient {
    */
   async createMonitoredItems(
     subscriptionId: number,
-    items: { nodeId: NodeId; clientHandle: number; attributeId?: number }[],
+    items: ItemToMonitor[],
+    timestampsToReturn = TimestampsToReturnEnum.Source,
   ): Promise<CreateMonitoredItemsResponse> {
     const itemsToCreate = items.map(it => {
       const rvi = new ReadValueId()
@@ -327,12 +342,12 @@ export class RawClient {
       params.clientHandle = it.clientHandle
       params.samplingInterval = 50
       params.filter = ExtensionObject.newEmpty()
-      params.queueSize = 1
-      params.discardOldest = true
+      params.queueSize = it.queueSize ?? 1
+      params.discardOldest = it.discardOldest ?? true
 
       const mic = new MonitoredItemCreateRequest()
       mic.itemToMonitor = rvi
-      mic.monitoringMode = MonitoringModeEnum.Reporting
+      mic.monitoringMode = it.mode ?? MonitoringModeEnum.Reporting
       mic.requestedParameters = params
       return mic
     })
@@ -340,9 +355,39 @@ export class RawClient {
     const req = new CreateMonitoredItemsRequest()
     req.requestHeader = makeRequestHeader(this.authToken)
     req.subscriptionId = subscriptionId
-    req.timestampsToReturn = TimestampsToReturnEnum.Source
+    req.timestampsToReturn = timestampsToReturn
     req.itemsToCreate = itemsToCreate
     return await this.sc!.issueServiceRequest(req) as CreateMonitoredItemsResponse
+  }
+
+  /** Sets the monitoring mode of the given items. */
+  async setMonitoringMode(
+    subscriptionId: number,
+    monitoringMode: MonitoringModeEnum,
+    monitoredItemIds: number[],
+  ): Promise<SetMonitoringModeResponse> {
+    const req = new SetMonitoringModeRequest()
+    req.requestHeader = makeRequestHeader(this.authToken)
+    req.subscriptionId = subscriptionId
+    req.monitoringMode = monitoringMode
+    req.monitoredItemIds = monitoredItemIds
+    return await this.sc!.issueServiceRequest(req) as SetMonitoringModeResponse
+  }
+
+  /** Adds and removes triggering links. */
+  async setTriggering(
+    subscriptionId: number,
+    triggeringItemId: number,
+    linksToAdd: number[],
+    linksToRemove: number[] = [],
+  ): Promise<SetTriggeringResponse> {
+    const req = new SetTriggeringRequest()
+    req.requestHeader = makeRequestHeader(this.authToken)
+    req.subscriptionId = subscriptionId
+    req.triggeringItemId = triggeringItemId
+    req.linksToAdd = linksToAdd
+    req.linksToRemove = linksToRemove
+    return await this.sc!.issueServiceRequest(req) as SetTriggeringResponse
   }
 
   /**

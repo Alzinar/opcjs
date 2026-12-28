@@ -114,14 +114,29 @@ describe('StatusCodeGetFlagBits', () => {
     })
   })
 
-  it('1024 (0x00000400) has LimitHigh set', () => {
-    expect(StatusCodeGetFlagBits(1024)).toEqual({
-      StructureChanged: false,
-      SemanticsChanged: false,
-      Overflow: false,
-      LimitLow: false,
-      LimitHigh: true,
-      LimitConstant: false,
-    })
+  const none = {
+    StructureChanged: false,
+    SemanticsChanged: false,
+    Overflow: false,
+    LimitLow: false,
+    LimitHigh: false,
+    LimitConstant: false,
+  }
+
+  // OPC 10000-4 §7.38.1, Tables 176 and 177
+  it.each([
+    ['only the InfoType', 0x0400, {}],
+    ['Overflow', 0x0480, { Overflow: true }],
+    ['LimitLow', 0x0500, { LimitLow: true }],
+    ['LimitHigh', 0x0600, { LimitHigh: true }],
+    ['LimitConstant', 0x0700, { LimitConstant: true }],
+    ['SemanticsChanged', 0x4000, { SemanticsChanged: true }],
+    ['StructureChanged', 0x8000, { StructureChanged: true }],
+  ])('decodes %s', (_name, statusCode, expected) => {
+    expect(StatusCodeGetFlagBits(statusCode)).toEqual({ ...none, ...expected })
+  })
+
+  it('ignores the info bits if they do not belong to a DataValue', () => {
+    expect(StatusCodeGetFlagBits(0x0380)).toEqual(none)
   })
 })
