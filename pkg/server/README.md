@@ -4,7 +4,8 @@ OPC UA 1.05 server library for Node.js.
 
 ## Features
 
-- WebSocket transport (via `ws`) with SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
+- Transports: WebSocket without TLS (via `ws`), and [TCP](#transports) (`opc.tcp://`)
+- SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
 - Anonymous users, and [logins with user name and password](#user-authentication). Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
 - Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus`, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`)
 - Service set support:
@@ -51,6 +52,25 @@ addressSpace.addVariable(
   Variant.newFrom(uaInt32(0)),
 )
 ```
+
+## Transports
+
+By default, the server only accepts WebSocket connections. Set `tcpPort` to accept connections over TCP as well, which most OPC UA clients use:
+
+```ts
+const server = new OpcUaServer({ productName: 'MyServer', port: 4843, tcpPort: 4840 })
+await server.start()
+console.log(server.endpointUrls) // ['opc.wss://localhost:4843/opcua', 'opc.tcp://localhost:4840/opcua']
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `port` | 4840 | Port for WebSockets. The server has no TLS, so clients of `opc.wss://` need a TLS proxy in front of it |
+| `tcpPort` | — | Port for TCP. 4840 is the registered one for `opc.tcp://`, but then `port` has to be another one |
+| `allowWebSocket` | `true` | `false` makes the server accept TCP only |
+| `helloTimeoutMs` | 10 000 | A connection is closed if the client has not sent the Hello message by then |
+
+Both transports share the sessions, users and security policies, and `GetEndpoints` lists the endpoints of both. The server listens on all network interfaces; `hostname` is only used in its endpoint URLs. The server does not open connections to clients itself (ReverseHello).
 
 ## Methods
 
@@ -225,7 +245,7 @@ Documented values for the Core 2022 Server Facet's "Documentation – Core Capac
 
 | Capacity | Value |
 |----------|-------|
-| Concurrent SecureChannels | Unbounded (one per accepted WebSocket connection) |
+| Concurrent SecureChannels | Unbounded (one per accepted connection) |
 | Concurrent Sessions | 100 (`ServerCapabilities.MaxSessions`) |
 | Browse/BrowseNext continuation points per session | Unbounded in practice; advertised as 10 (`ServerCapabilities.MaxBrowseContinuationPoints`) |
 | Concurrent Subscriptions | Unbounded (no configured cap yet) |

@@ -31,11 +31,23 @@ export type ServerOptions = {
   company?: string
   /** Application URI identifying this server instance. Derived from `productName` + `company` when omitted. */
   applicationUri?: string
-  /** TCP port the server listens on. Default: 4840. */
+  /** Port for WebSocket connections (`opc.wss://`). Default: 4840. */
   port?: number
+  /**
+   * Port for connections over TCP (`opc.tcp://`). It has to differ from {@link port}. When omitted,
+   * the server only accepts WebSocket connections.
+   */
+  tcpPort?: number
+  /** Whether the server accepts WebSocket connections. If not, it needs a {@link tcpPort}. Default: `true`. */
+  allowWebSocket?: boolean
+  /**
+   * Time after which a connection is closed if the client has not sent a Hello message, in
+   * milliseconds. Default: 10 000.
+   */
+  helloTimeoutMs?: number
   /** Hostname or IP address to bind to. Default: `'localhost'`. */
   hostname?: string
-  /** URL path of the OPC UA WebSocket endpoint. Default: `'/opcua'`. */
+  /** URL path of the endpoints. WebSocket clients have to use it. Default: `'/opcua'`. */
   endpointPath?: string
   /** Maximum session timeout in milliseconds. Default: 3 600 000 (1 hour). */
   sessionTimeoutMs?: number
@@ -106,13 +118,22 @@ const USER_IDENTITY_TOKENS = [
  * for a quick development/test setup.
  */
 export class ConfigurationServer extends Configuration {
-  /** TCP port the server listens on. Default: 4840. */
+  /** Port for WebSocket connections. Default: 4840. */
   public port = 4840
+
+  /** Port for connections over TCP. When unset, the server does not accept any. */
+  public tcpPort?: number
+
+  /** Whether the server accepts WebSocket connections. Default: `true`. */
+  public allowWebSocket = true
+
+  /** Time a client may take to send the Hello message, in milliseconds. Default: 10 000. */
+  public helloTimeoutMs = 10_000
 
   /** Hostname or IP address the server binds to. Default: `'localhost'`. */
   public hostname = 'localhost'
 
-  /** URL path of the OPC UA WebSocket endpoint. Default: `'/opcua'`. */
+  /** URL path of the endpoints. Default: `'/opcua'`. */
   public endpointPath = '/opcua'
 
   /** Minimum allowed session timeout in milliseconds. Default: 10 000. */
@@ -155,6 +176,9 @@ export class ConfigurationServer extends Configuration {
     const cfg = ConfigurationServer.getSimple(options.productName, company, options.loggerFactory)
     if (options.applicationUri !== undefined) cfg.applicationUri = options.applicationUri
     if (options.port !== undefined) cfg.port = options.port
+    if (options.tcpPort !== undefined) cfg.tcpPort = options.tcpPort
+    if (options.allowWebSocket !== undefined) cfg.allowWebSocket = options.allowWebSocket
+    if (options.helloTimeoutMs !== undefined) cfg.helloTimeoutMs = options.helloTimeoutMs
     if (options.hostname !== undefined) cfg.hostname = options.hostname
     if (options.endpointPath !== undefined) cfg.endpointPath = options.endpointPath
     if (options.sessionTimeoutMs !== undefined) cfg.maxSessionTimeoutMs = options.sessionTimeoutMs

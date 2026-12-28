@@ -51,9 +51,9 @@ function makeStack() {
   const subscriptionManager = new SubscriptionManager(addressSpace)
   const subscriptionSvc = new SubscriptionService(subscriptionManager)
   const monitoredItemSvc = new MonitoredItemService(subscriptionManager)
-  const sessionSvc = new SessionService(sessionManager, cfg, ENDPOINT_URL, subscriptionManager)
+  const sessionSvc = new SessionService(sessionManager, cfg, [ENDPOINT_URL], subscriptionManager)
   const attributeSvc = new AttributeService(addressSpace)
-  const discoverySvc = new DiscoveryService(cfg, ENDPOINT_URL)
+  const discoverySvc = new DiscoveryService(cfg, [ENDPOINT_URL])
   const viewSvc = new ViewService(addressSpace)
   const dispatcher = new ServiceDispatcher(
     sessionManager,

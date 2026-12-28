@@ -19,7 +19,8 @@ import { rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifyS
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
+import { describeTcp } from './tcp.js';
+import { hasTcpSockets, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
 
 const endpointUrl = 'wss://localhost:62544/RefServer/';
 // Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet1/RefServer).
@@ -340,7 +341,7 @@ describe('publish', () => {
   });
 
   it('returns BadNoSubscription when publishing without a subscription', async () => {
-    await verifyPublishWithoutSubscription(endpointUrl);
+    await verifyPublishWithoutSubscription(endpointUrl, control);
   });
 
   it('delivers a keep-alive when no data changed', async () => {
@@ -459,3 +460,7 @@ describe('subscribeEvent', () => {
     await verifyConditionRefreshEvents(await createClient());
   }, 15_000);
 });
+
+if (hasTcpSockets) {
+  describeTcp({ endpointUrl: 'opc.tcp://localhost:62543/RefServer', control, policies: rsaPolicies, proxyPort: 62563 });
+}

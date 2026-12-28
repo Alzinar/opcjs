@@ -18,19 +18,14 @@ export class TcpConnectionHandler {
   private connectResolve?: (success: boolean) => void;
   private logger = getLogger("transport.TcpConnectionHandler");
 
-  // Byte accumulator for incomplete message fragments
-  private buf = new Uint8Array(0);
-
   // ─── Handshake ─────────────────────────────────────────────────────────────
 
   /**
-   * Sends the OPC UA Hello message over `wsSendable` and waits for the server
-   * Acknowledge.  The WebSocket readable **must** already be piped into
-   * `this.writable` before calling this method.
+   * Sends the OPC UA Hello message and waits for the server
+   * Acknowledge.  The received messages **must** already be passed to
+   * {@link onTcpMessage} before calling this method.
    *
    * @param endpointUrl  The OPC UA endpoint URL (e.g. `"opc.wss://host:4840/"`).
-   * @param wsSendable   The writable side of the WebSocket duplex, used for
-   *                     sending the Hello frame.
    * @returns `true` on a successful Acknowledge, `false` on a server Error.
    */
   async connect(
@@ -42,8 +37,8 @@ export class TcpConnectionHandler {
 
     const msg = new MsgHello(
       0,
-      this.context.maxSendBufferSize,
       this.context.maxRecvBufferSize,
+      this.context.maxSendBufferSize,
       0,
       0,
       endpointUrl,
@@ -63,8 +58,9 @@ export class TcpConnectionHandler {
     switch (msg.header.messageType) {
       case MsgTypeAck:
         this.logger.debug(`Received Ack message during handshake. Resolving connect.`);
-        this.context.maxSendBufferSize = Math.min(this.context.maxSendBufferSize, (msg as MsgAck).SendBufferSize);
-        this.context.maxRecvBufferSize = Math.min(this.context.maxRecvBufferSize, (msg as MsgAck).ReceiveBufferSize);
+        // Both sizes are given from the view of the server.
+        this.context.maxSendBufferSize = Math.min(this.context.maxSendBufferSize, (msg as MsgAck).ReceiveBufferSize);
+        this.context.maxRecvBufferSize = Math.min(this.context.maxRecvBufferSize, (msg as MsgAck).SendBufferSize);
 
         if (this.connectResolve) {
           this.connectResolve(true);

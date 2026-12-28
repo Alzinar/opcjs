@@ -19,7 +19,8 @@ import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionCl
 import { verifyLoginLockout } from './loginLockout.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
+import { describeTcp, describeTcpRejections } from './tcp.js';
+import { hasTcpSockets, downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
 import { Client } from 'opcjs-client';
 import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 
@@ -337,7 +338,7 @@ describe('publish', () => {
     });
 
     it('returns BadNoSubscription when publishing without a subscription', async () => {
-        await verifyPublishWithoutSubscription(endpointUrl);
+        await verifyPublishWithoutSubscription(endpointUrl, control);
     });
 
     it('delivers a keep-alive when no data changed', async () => {
@@ -449,3 +450,13 @@ describe('subscribeEvent', () => {
         await verifyConditionRefreshEvents(await createClient());
     }, 15_000);
 });
+
+if (hasTcpSockets) {
+    describeTcp({ endpointUrl: 'opc.tcp://localhost:62560/RefServer', control, policies: allPolicies, proxyPort: 62565 });
+    describeTcpRejections({
+        strictEndpointUrl: 'opc.tcp://localhost:62561/RefServer',
+        webSocketAddress: 'opc.tcp://localhost:62547/RefServer',
+        control,
+        policies: allPolicies,
+    });
+}

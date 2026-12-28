@@ -36,13 +36,21 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     /// </summary>
     public ValueTask ReportState(ServerState state) => SetServerStateAsync(state);
 
-    /// <summary>Closes every session and deletes its subscriptions, without notifying the clients.</summary>
+    /// <summary>
+    /// Closes every session and deletes all subscriptions, without notifying the clients. That includes
+    /// subscriptions without a session: the SDK leaves one behind if a session is closed while it still
+    /// creates a subscription.
+    /// </summary>
     public async Task CloseSessions()
     {
         foreach (ISession session in Sessions.GetSessions())
         {
             var context = new OperationContext(session, DiagnosticsMasks.None);
             await ServerInternal.CloseSessionAsync(context, session.Id, deleteSubscriptions: true);
+        }
+        foreach (ISubscription subscription in ServerInternal.SubscriptionManager.GetSubscriptions())
+        {
+            await ServerInternal.DeleteSubscriptionAsync(subscription.Id);
         }
     }
 

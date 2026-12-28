@@ -16,6 +16,9 @@ namespace RefClient;
 public sealed class OpcjsServerFixture : IAsyncLifetime
 {
     public const int ServerPort = 62547;
+    /// <summary>URL of the server for connections over TCP, which need no proxy.</summary>
+    public const string TcpEndpointUrl = "opc.tcp://localhost:62560/RefServer";
+
     public const int ControlPort = 62548;
     /// <summary>Port of the second server in the same process, which only accepts trusted clients.</summary>
     public const int StrictServerPort = 62550;
@@ -145,7 +148,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         IUserIdentity? identity = null)
     {
         EndpointDescription description = (await GetEndpointsAsync(configuration, endpointUrl, CancellationToken.None))
-            .First(e => e.SecurityMode == mode &&
+            .First(e => HaveSameTransport(e.EndpointUrl, endpointUrl) && e.SecurityMode == mode &&
                 (mode == MessageSecurityMode.None || e.SecurityPolicyUri == securityPolicy));
         // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
@@ -208,6 +211,10 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
 
     private static X509Certificate2 PublicPartOf(X509Certificate2 certificate) =>
         X509CertificateLoader.LoadCertificate(certificate.RawData);
+
+    /// <summary>The server lists its endpoints for WebSockets and for TCP together.</summary>
+    private static bool HaveSameTransport(string first, string second) =>
+        new Uri(first).Scheme == new Uri(second).Scheme;
 
     private static string FindRepoRoot()
     {

@@ -4,6 +4,8 @@ import { getLogger } from 'opcjs-base'
 import { WebSocketServer } from 'ws'
 import type { WebSocket as WsWebSocket, AddressInfo } from 'ws'
 
+import type { Listener } from './listener.js'
+
 /**
  * Listens for incoming OPC UA WebSocket connections.
  *
@@ -13,7 +15,7 @@ import type { WebSocket as WsWebSocket, AddressInfo } from 'ws'
  * client; the caller is responsible for
  * creating a {@link ConnectionHandler} from it.
  */
-export class WebSocketListener {
+export class WebSocketListener implements Listener {
   private readonly logger = getLogger('transport.WebSocketListener')
   private server?: WebSocketServer
   private _boundPort = 0

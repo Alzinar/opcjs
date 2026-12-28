@@ -7,13 +7,13 @@
  * "Common address space" in ref/README.md), in a dedicated custom namespace
  * (`http://opcjs.dev/UA/RefServer/`, landing at ns=2).
  *
- * `opcjs-server` only implements the WebSocket transport without TLS (see
- * pkg/server/src/transport/webSocketListener.ts): its endpoint is
+ * Listens on `opc.tcp://localhost:62560/RefServer` and on a WebSocket without TLS, which is all
+ * `opcjs-server` implements (see pkg/server/src/transport/webSocketListener.ts): that endpoint is
  * unencrypted `ws://`, not the `wss://` served by the other two RefServers.
  *
  * Offers every SecurityPolicy of opcjs, so it has a certificate for each kind of key.
  *
- * A second, "strict" server listens on port 62550. It has its own trust list and refuses every
+ * A second, "strict" server listens on port 62550, and on 62561 for TCP. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
  * Users log in anonymously, or with a name that was created with the control command `CreateUser`.
@@ -33,12 +33,14 @@ import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificate
 import { buildAddressSpace } from './addressSpace.js';
 
 const port = 62547;
+const tcpPort = 62560;
 const endpointPath = '/RefServer';
 const applicationUri = 'urn:opcjs:RefServer';
 /** Port for the test-only control HTTP endpoint (see `startControlServer`). */
 const controlPort = 62548;
 /** Port of the server that only accepts trusted clients. */
 const strictPort = 62550;
+const strictTcpPort = 62561;
 /** Lowered from the 10 s default so tests can exercise session expiry quickly. */
 const minSessionTimeoutMs = 1000;
 /** Raised from the default of 5, because all tests together fail to log in more often than that. */
@@ -201,6 +203,7 @@ export async function createServer(): Promise<RefServer> {
     // Test convenience only; never trust unknown certificates in production.
     certificateStore: await openCertificateStore('pki', 'trust'),
     port,
+    tcpPort,
     endpointPath,
     authenticateUser: ({ userName, password }) => users.get(userName) === password,
     maxFailedLogins,
@@ -266,6 +269,7 @@ async function createStrictServer(): Promise<StrictServer> {
     certificateStore,
     allowSecurityPolicyNone: false,
     port: strictPort,
+    tcpPort: strictTcpPort,
     endpointPath,
   }));
   return { server, certificateStore };
@@ -280,10 +284,10 @@ async function main(): Promise<void> {
   await strictServer.server.start();
   const controlServer = startControlServer(refServer, strictServer);
 
-  // opcjs-server's endpointUrl getter labels the scheme "opc.wss://" even though the
+  // opcjs-server's endpointUrls getter labels the scheme "opc.wss://" even though the
   // listener never performs a TLS handshake — see the module doc comment above.
   console.log('Server started.');
-  for (const { endpointUrl } of [server, strictServer.server]) {
+  for (const endpointUrl of [server, strictServer.server].flatMap(({ endpointUrls }) => endpointUrls)) {
     console.log(`  ${endpointUrl.replace(/^opc\.wss:\/\//, 'opc.ws://')}`);
   }
   console.log('Press Ctrl+C to exit...');

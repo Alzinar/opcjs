@@ -14,8 +14,7 @@ simple: nothing is reused, everything is recreated.
 ```mermaid
 flowchart LR
     subgraph Inbound
-        WS[WebSocket] --> WRS[WebSocketReadableStream]
-        WRS --> TMD[TcpMessageDecoupler]
+        MTR[MessageTransport.readable] --> TMD[TcpMessageDecoupler]
         TMD --> SCMD[SecureChannelMessageDecoder]
         SCMD --> SCR[SecureChannelChunkReader]
         SCR --> SCTD[SecureChannelTypeDecoder]
@@ -24,12 +23,16 @@ flowchart LR
         SCTE[SecureChannelTypeEncoder] --> SCW[SecureChannelChunkWriter]
         SCW --> SCME[SecureChannelMessageEncoder]
         SCME --> TMI[TcpMessageInjector]
-        TMI --> WWS[WebSocketWritableStream]
-        WWS --> WS2[WebSocket]
+        TMI --> MTW[MessageTransport.writable]
     end
 ```
 
-- **`TcpMessageDecoupler`/`TcpMessageInjector`** — parse/inject the raw UA-TCP frames (`HEL`,
+- **`MessageTransport`** ([messageTransport.ts](../../pkg/base/src/transports/messageTransport.ts)) — the
+  connection itself. `createClientTransport()` chooses `TcpTransport` for `opc.tcp://` URLs, and a
+  WebSocket for all others. The server uses the same two for the connections it accepts.
+- **`TcpMessageDecoupler`** — splits the received bytes into messages, as TCP does not preserve their
+  boundaries, and rejects invalid and oversized ones.
+- **`TcpMessageDecoupler`/`TcpMessageInjector`** — also parse/inject the raw UA-TCP frames (`HEL`,
   `ACK`, `ERR`) used only during the handshake.
 - **`SecureChannelContext`** ([secureChannelContext.ts](../../pkg/base/src/secureChannel/secureChannelContext.ts))
   is mutable shared state threaded through the whole pipeline: `channelId`, `tokenId`, and the
@@ -44,14 +47,14 @@ flowchart LR
 sequenceDiagram
     participant App
     participant Client
-    participant WS as WebSocket
+    participant WS as MessageTransport
     participant TCP as TcpConnectionHandler
     participant SC as SecureChannelFacade
     participant Server
 
     App->>Client: connect()
     Client->>WS: connect()
-    WS->>Server: WebSocket handshake
+    WS->>Server: TCP connection or WebSocket handshake
     Client->>TCP: connect(endpointUrl)
     TCP->>Server: HEL (protocol version, buffer sizes)
     Server-->>TCP: ACK (negotiated buffer sizes)
@@ -70,7 +73,7 @@ sequenceDiagram
 
 Steps, with source references:
 
-1. **WebSocket + UA-TCP handshake** — `openTransportAndChannel()` opens the `WebSocketFascade`,
+1. **Transport + UA-TCP handshake** — `openTransportAndChannel()` opens the `MessageTransport`,
    then loops calling `tcpConnectionHandler.connect(endpointUrl)` (sends `HEL`, waits for `ACK`),
    retrying every 2 seconds until it succeeds
    ([client.ts](../../pkg/client/src/client.ts#L467)).
@@ -98,7 +101,7 @@ triggers don't start multiple reconnects at once.
 All recovery paths funnel through one method:
 [`reconnectAndReactivate()`](../../pkg/client/src/client.ts#L531), which:
 
-1. Closes the old `SecureChannelFacade` (cancels the pending renewal timer) and `WebSocket`,
+1. Closes the old `SecureChannelFacade` (cancels the pending renewal timer) and the transport,
    best-effort (they may already be dead).
 2. Rebuilds the whole pipeline via `openTransportAndChannel()` (same code path as `connect()`).
 3. **Tier 1 — reactivate the existing session**: calls
@@ -113,8 +116,8 @@ sequenceDiagram
     participant Client
     participant Server
     Note over Client: channel/session lost
-    Client->>Client: close old SecureChannel + WebSocket
-    Client->>Client: openTransportAndChannel() (new WS/TCP/SecureChannel)
+    Client->>Client: close old SecureChannel + transport
+    Client->>Client: openTransportAndChannel() (new transport/SecureChannel)
     Client->>Server: ActivateSession(old authToken, old sessionId)
     alt server still has the session
         Server-->>Client: Good — session reactivated (Tier 1)
@@ -180,6 +183,7 @@ as an open item in the [auto-reconnect backlog doc](../backlog/core-2022-client-
 | [`pkg/base/src/secureChannel/secureChannelFacade.ts`](../../pkg/base/src/secureChannel/secureChannelFacade.ts) | `OpenSecureChannel` (Issue/Renew), owns the proactive renewal timer, `issueServiceRequest()`. |
 | [`pkg/base/src/secureChannel/secureChannelContext.ts`](../../pkg/base/src/secureChannel/secureChannelContext.ts) | Shared mutable channel state: ids, sequence numbers. |
 | [`pkg/base/src/transports/ws/tcpConnectionHandler.ts`](../../pkg/base/src/transports/ws/tcpConnectionHandler.ts) | UA-TCP `HEL`/`ACK` handshake. |
+| [`pkg/base/src/transports/tcp/tcpTransport.ts`](../../pkg/base/src/transports/tcp/tcpTransport.ts) | TCP connection of Node.js, for client and server. |
 | [`pkg/base/src/transports/ws/webSocketFascade.ts`](../../pkg/base/src/transports/ws/webSocketFascade.ts) | Cross-platform (browser/Node) WebSocket wrapper. |
 | [`pkg/client/src/subscription/subscriptionHandler.ts`](../../pkg/client/src/subscription/subscriptionHandler.ts) | Publish loop, shutdown-via-notification detection, `restartPublishLoop()`. |
 | [`pkg/client/src/configuration/configurationClient.ts`](../../pkg/client/src/configuration/configurationClient.ts) | `shutdownReconnectDelayMs`, `minReconnectDelayMs`, and other tunables. |

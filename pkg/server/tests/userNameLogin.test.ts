@@ -121,7 +121,7 @@ function startService(options: Partial<ServerOptions> = {}): void {
   })
   manager?.closeAllSessions()
   manager = new SessionManager(config)
-  service = new SessionService(manager, config, ENDPOINT_URL)
+  service = new SessionService(manager, config, [ENDPOINT_URL])
 }
 
 beforeEach(() => {
@@ -263,7 +263,7 @@ class TestClient {
   }
 
   async makeToken(options: TokenOptions): Promise<UserNameIdentityToken> {
-    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
     const endpoint = endpoints.find(({ securityPolicyUri, securityMode }) =>
       securityPolicyUri === this.policy.uri && securityMode === this.mode)
     const tokenPolicy = endpoint?.userIdentityTokens.find(
@@ -322,7 +322,7 @@ class TestClient {
 }
 
 async function getUserNamePolicies() {
-  const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+  const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
   return endpoints.map(({ securityMode, securityPolicyUri, userIdentityTokens }) => ({
     securityMode,
     securityPolicyUri,
@@ -350,7 +350,7 @@ describe('endpoints', () => {
   })
 
   it('have the certificate for the password even without security (§7.41)', async () => {
-    const [unsecured] = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const [unsecured] = await makeEndpointDescriptions(config, [ENDPOINT_URL])
     const { certificate } = (await loadApplicationIdentity(serverStore, 'rsa'))!
 
     expect(unsecured.securityMode).toBe(None)
@@ -371,7 +371,7 @@ describe('endpoints', () => {
     startService({ authenticateUser: undefined })
 
     expect((await getUserNamePolicies()).flatMap(({ tokens }) => tokens)).toEqual([])
-    const [unsecured] = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const [unsecured] = await makeEndpointDescriptions(config, [ENDPOINT_URL])
     expect(unsecured.serverCertificate).toBeNull()
     expect(await (await TestClient.open()).login({ format: 'clearText' })).toBe(BadIdentityTokenInvalid)
   })
@@ -542,7 +542,7 @@ describe('anonymous users', () => {
     startService({ allowAnonymous: false })
     const client = await TestClient.open()
 
-    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
     const types = endpoints.flatMap(({ userIdentityTokens }) => userIdentityTokens.map((t) => t.tokenType))
     expect(new Set(types)).toEqual(new Set([UserTokenTypeEnum.UserName]))
     expect(await client.loginAnonymously()).toBe(BadIdentityTokenRejected)
@@ -552,7 +552,7 @@ describe('anonymous users', () => {
 
   it('leave no endpoint on which nobody could log in', async () => {
     startService({ allowAnonymous: false, certificateStore: emptyStore })
-    expect(await makeEndpointDescriptions(config, ENDPOINT_URL)).toEqual([])
+    expect(await makeEndpointDescriptions(config, [ENDPOINT_URL])).toEqual([])
   })
 
   it('cannot be refused without another way to log in', async () => {

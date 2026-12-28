@@ -119,3 +119,6 @@ export function restoreWebSocket(): void {
  * `uaNet1/RefServer`: Playwright handles TLS itself for servers that get a client certificate.
  */
 export const redialsAfterTlsHello = true;
+
+/** Whether the client can connect to `opc.tcp://` URLs. */
+export const hasTcpSockets = false;

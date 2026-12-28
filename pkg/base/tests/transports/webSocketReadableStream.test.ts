@@ -11,6 +11,7 @@ describe('WebSocketReadableStream', () => {
       {
         send: vi.fn(),
         close,
+        terminate: vi.fn(),
         setOnMessage: (handler) => { onMessage = handler },
         setOnClose: (handler) => { onClose = handler },
         setOnError: vi.fn(),
@@ -35,6 +36,7 @@ describe('WebSocketReadableStream', () => {
       {
         send: vi.fn(),
         close,
+        terminate: vi.fn(),
         setOnMessage: (handler) => { onMessage = handler },
         setOnClose: vi.fn(),
         setOnError: vi.fn(),

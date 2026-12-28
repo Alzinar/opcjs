@@ -129,13 +129,21 @@ internal sealed class RefServerHost : StandardServer
         await store.AddAsync(certificate);
     }
 
-    /// <summary>Closes every session and deletes its subscriptions, without notifying the clients.</summary>
-    public void CloseSessions()
+    /// <summary>
+    /// Closes every session and deletes all subscriptions, without notifying the clients. That includes
+    /// subscriptions without a session: the SDK leaves one behind if a session is closed while it still
+    /// creates a subscription.
+    /// </summary>
+    public async Task CloseSessions()
     {
         foreach (ISession session in ServerInternal.SessionManager.GetSessions())
         {
             var context = new OperationContext(session, DiagnosticsMasks.None);
             ServerInternal.CloseSession(context, session.Id, deleteSubscriptions: true);
+        }
+        foreach (ISubscription subscription in ServerInternal.SubscriptionManager.GetSubscriptions())
+        {
+            await ServerInternal.DeleteSubscriptionAsync(subscription.Id);
         }
     }
 

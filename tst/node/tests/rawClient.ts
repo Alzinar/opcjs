@@ -3,12 +3,11 @@
  *
  * Gives tests direct access to service requests and responses that the public `opcjs-client` API
  * hides (e.g. `timestampsToReturn`, or individual Publish requests and acknowledgements).
- * Uses the same transport as `opcjs-client` (`WebSocketFascade` on the global `WebSocket`), so it
- * works against every RefServer, in Node.js and in the browser.
+ * Uses the same transports as `opcjs-client` (TCP, or the global `WebSocket`), so it works against
+ * every RefServer, in Node.js and in the browser.
  *
  * Pipeline:
- *   WebSocketFascade
- *     → WebSocketReadableStream / WebSocketWritableStream
+ *   MessageTransport (TCP or WebSocket)
  *     → TcpMessageDecoupler → TcpConnectionHandler (Hello/Ack)
  *     → SecureChannel decode/encode stack
  *     → SecureChannelFacade (issueServiceRequest)
@@ -28,6 +27,7 @@ import {
   CreateSessionResponse,
   CreateSubscriptionRequest,
   CreateSubscriptionResponse,
+  createClientTransport,
   DataValue,
   Decoder,
   DeleteSubscriptionsRequest,
@@ -38,6 +38,7 @@ import {
   MonitoredItemCreateRequest,
   MonitoringModeEnum,
   MonitoringParameters,
+  type MessageTransport,
   NodeId,
   PublishRequest,
   PublishResponse,
@@ -63,9 +64,6 @@ import {
   TcpMessageDecoupler,
   TcpMessageInjector,
   UserTokenTypeEnum,
-  WebSocketFascade,
-  WebSocketReadableStream,
-  WebSocketWritableStream,
   registerBinaryDecoders,
   registerEncoders,
   registerTypeDecoders,
@@ -106,7 +104,7 @@ function makeRequestHeader(authToken?: NodeId): RequestHeader {
 
 export class RawClient {
   private sc?: SecureChannelFacade
-  private ws?: WebSocketFascade
+  private transport?: MessageTransport
   private authToken?: NodeId
   private ownSessionId?: NodeId
   private anonymousPolicyId = 'anonymous'
@@ -129,7 +127,7 @@ export class RawClient {
   }
 
   /**
-   * Opens the WebSocket transport, performs the OPC UA Hello/Ack handshake,
+   * Opens the transport, performs the OPC UA Hello/Ack handshake,
    * opens a SecureChannel, then creates and activates an anonymous session.
    *
    * @param options.activate - `false` leaves it to the test to activate the session.
@@ -137,12 +135,10 @@ export class RawClient {
   async connect(endpointUrl: string, { activate = true } = {}): Promise<void> {
     const { encoder, decoder } = makeCodecs()
 
-    // ── 1. WebSocket transport ─────────────────────────────────────────────
-    const ws = new WebSocketFascade({ endpoint: endpointUrl })
-    this.ws = ws
-    const readable = new WebSocketReadableStream(ws, 1000)
-    const writable = new WebSocketWritableStream(ws)
-    await ws.connect()
+    // ── 1. Transport ───────────────────────────────────────────────────────
+    const { transport, connect } = createClientTransport(endpointUrl)
+    this.transport = transport
+    await connect()
 
     // ── 2. SecureChannel pipeline ─────────────────────────────────────────
     const scContext = new SecureChannelContext(endpointUrl)
@@ -160,7 +156,7 @@ export class RawClient {
     const scMsgEncoder = new SecureChannelMessageEncoder(scContext)
 
     // inbound
-    readable
+    transport.readable
       .pipeThrough(tcpDecoupler)
       .pipeTo(scMsgDecoder.writable)
     scMsgDecoder.readable.pipeTo(scChunkReader.writable)
@@ -170,7 +166,7 @@ export class RawClient {
     scTypeEncoder.readable.pipeTo(scChunkWriter.writable)
     scChunkWriter.readable.pipeTo(scMsgEncoder.writable)
     scMsgEncoder.readable.pipeTo(tcpInjector.writable)
-    tcpInjector.readable.pipeTo(writable)
+    tcpInjector.readable.pipeTo(transport.writable)
 
     this.sc = new SecureChannelFacade(scContext, scTypeDecoder, scTypeEncoder)
 
@@ -396,9 +392,9 @@ export class RawClient {
       }
     }
     // An open channel closes the socket itself, after it has told the server.
-    if (!this.sc?.close()) this.ws?.close()
+    if (!this.sc?.close()) this.transport?.close()
     this.sc = undefined
-    this.ws = undefined
+    this.transport = undefined
     this.authToken = undefined
     this.ownSessionId = undefined
   }

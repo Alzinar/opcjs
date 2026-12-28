@@ -8,7 +8,7 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
 - [`uaNet2/RefServer`](uaNet2/README.md) — the same server, built with version 2.0 of these packages.
   In addition, it can be told to only accept trusted clients, and decrypts long passwords and issued tokens.
 - [`opcjs/RefServer`](opcjs/README.md#refserver) — the same address space,
-  built with `opcjs-server`, over an unencrypted `ws://` (no TLS support yet). A second endpoint only accepts trusted clients.
+  built with `opcjs-server`, over `opc.tcp://` and an unencrypted `ws://` (no TLS support yet). A second endpoint only accepts trusted clients.
 - [`opcjs/RefClientNode`](opcjs/README.md#refclientnode) — a minimal OPC UA client built with
   `opcjs-client`, running in Node.js, to try out by hand against RefServer.
 - [`tst/node`](../tst/node) — the test package: runs the specs against all RefServers in Node.js.
@@ -79,7 +79,7 @@ tests manipulate the running server. The protocol is one command line per reques
 |---------|--------|---------------|
 | `Shutdown <epochMs>` / `Running` | Announce / revert a server shutdown in `ServerStatus/State` | — |
 | `DropConnections` | Abruptly close every open SecureChannel/connection; sessions stay alive | — |
-| `CloseSessions` | Close every session and delete its subscriptions server-side without notifying clients | — |
+| `CloseSessions` | Close every session and delete all subscriptions server-side without notifying clients | — |
 | `SessionCount` | Number of sessions currently open | the count |
 | `AddNamespace <uri>` | Append a URI to `Server/NamespaceArray` | its index |
 | `SetMaxSessions <n>` | Limit concurrent sessions (default 100) | — |
@@ -147,6 +147,10 @@ no manual server setup is required.
 | browse | `verifyBrowse` | Browse Root, recursive browse of Types (`i=86`), browse of the leaf `Scalar_Double` |
 | callMethod | `verifyCallAdd`, `verifyHashStringToMd5`, `verifyMd5HashToHex`, `verifyHexToBytes`, `verifyHashRoundTrip`, `verifyEchoLargeByteString` (70 000 bytes, multi-chunk), `verifyEchoLocalizedText`, `verifyEchoLocalizedTextArray`, `verifySumDoubleArray` | Call service with the `Methods` object |
 | subscribeEvent | `verifyConditionRefreshEvents` | Event subscription on the Server object, ConditionRefresh with ordered RefreshStart/RefreshEnd events and the 8 default fields |
+
+`tcp.ts` runs the checks that depend on the transport over `opc.tcp://` against all RefServers:
+discovery, reading, browsing, data changes, every secured channel, large messages, token renewal, untrusted clients and
+connection loss (proxy ports 62563 to 62565). They only run in Node.js, as browsers have no TCP sockets. All other checks use WebSockets.
 
 `opcjs.test.ts` uses the WebSocket built into Node.js. It repeats the connection loss, request timeout and
 forced disconnect suites with the `ws` package, which reports a lost connection differently.

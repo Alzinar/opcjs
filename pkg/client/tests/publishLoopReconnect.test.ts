@@ -398,7 +398,7 @@ describe('Client – disconnect stops the subscription handler', () => {
     c.session = undefined
     c.sessionHandler = undefined
     c.secureChannelFacade = { close: vi.fn() }
-    c.ws = { close: vi.fn() }
+    c.transport = { close: vi.fn() }
 
     await client.disconnect()
 

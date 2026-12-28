@@ -275,7 +275,7 @@ describe('authenticationToken', () => {
     const config = ConfigurationServer.getSimple('TestServer', 'test', loggerFactory)
     initLoggerProvider(loggerFactory)
     const mgr = new SessionManager(config)
-    const service = new SessionService(mgr, config, 'opc.wss://localhost:4840/opcua')
+    const service = new SessionService(mgr, config, ['opc.wss://localhost:4840/opcua'])
 
     const header = (token?: NodeId) => {
       const requestHeader = new RequestHeader()

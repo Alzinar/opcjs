@@ -80,3 +80,6 @@ export function restoreWebSocket(): void {
  * first TLS message.
  */
 export const redialsAfterTlsHello = false;
+
+/** Whether the client can connect to `opc.tcp://` URLs. */
+export const hasTcpSockets = true;

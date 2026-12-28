@@ -44,15 +44,15 @@ export class SessionService {
   constructor(
     private readonly sessionManager: SessionManager,
     private readonly config: ConfigurationServer,
-    private endpointUrl: string,
+    private endpointUrls: readonly string[],
     private readonly subscriptionManager?: SubscriptionManager,
   ) {
     this.logger = getLogger('services.SessionService')
   }
 
-  /** Updates the endpoint URL after the listener has bound to an OS-assigned port. */
-  updateEndpointUrl(url: string): void {
-    this.endpointUrl = url
+  /** Updates the endpoint URLs after the listeners have bound to OS-assigned ports. */
+  updateEndpointUrls(urls: readonly string[]): void {
+    this.endpointUrls = urls
   }
 
   /**
@@ -101,7 +101,7 @@ export class SessionService {
     const additionalHeader = isKeyAllowed
       ? newKey?.additionalHeader
       : createEphemeralKeyError(StatusCode.BadSecurityPolicyRejected)
-    const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrl)
+    const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrls)
 
     // Created last, so that a failure above does not leave an unusable session behind.
     const session = this.sessionManager.createSession(

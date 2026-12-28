@@ -51,6 +51,11 @@ export { LevelName } from './utils/logger/levelName.js';
 export { getLogger, initLoggerProvider } from './utils/logger/loggerProvider.js';
 export { isNodeLike } from './utils/environment.js';
 
+export type { MessageTransport } from './transports/messageTransport.js';
+export { type ClientTransport, createClientTransport } from './transports/clientTransport.js';
+export { TcpTransport } from './transports/tcp/tcpTransport.js';
+export type { TcpSocketLike } from './transports/tcp/tcpSocketLike.js';
+export { createWebSocketTransport } from './transports/ws/webSocketTransport.js';
 export { WebSocketFascade } from './transports/ws/webSocketFascade.js';
 export type { WebSocketLike } from './transports/ws/webSocketLike.js';
 export { WebSocketReadableStream } from './transports/ws/WebSocketReadableStream.js';

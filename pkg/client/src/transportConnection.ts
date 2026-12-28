@@ -1,8 +1,10 @@
 import {
   ChannelClosedError,
   type ChannelSecurity,
+  createClientTransport,
   getLogger,
   MAX_TIMER_DELAY_MS,
+  type MessageTransport,
   RequestTimeoutError,
   SecureChannelChunkReader,
   SecureChannelChunkWriter,
@@ -16,9 +18,6 @@ import {
   TcpConnectionHandler,
   TcpMessageDecoupler,
   TcpMessageInjector,
-  WebSocketFascade,
-  WebSocketReadableStream,
-  WebSocketWritableStream,
 } from 'opcjs-base'
 
 import type { ConfigurationClient } from './configuration/configurationClient.js'
@@ -26,24 +25,24 @@ import type { ConnectionAttempts } from './connectionAttempts.js'
 import { HelloRejectedError } from './helloRejectedError.js'
 
 /** Connection to a server and the channel that uses it. Both have to be closed. */
-export type TransportConnection = { ws: WebSocketFascade; sc: SecureChannelFacade }
+export type TransportConnection = { transport: MessageTransport; sc: SecureChannelFacade }
 
 /**
  * Closes both. After `attempts` were aborted, it drops the connection at once, without telling the
- * server or waiting for it to close the socket.
+ * server or waiting for it to close its end.
  */
 export function closeTransportConnection(
-  { ws, sc }: TransportConnection,
+  { transport, sc }: TransportConnection,
   attempts: ConnectionAttempts,
 ): void {
-  // Closing the socket here as well would discard the request that tells the server.
-  const isSocketClosedByChannel = sc.close({ notifyServer: !attempts.isAborted })
-  if (attempts.isAborted) ws.terminate()
-  else if (!isSocketClosedByChannel) ws.close()
+  // Closing it here as well would discard the request that tells the server.
+  const isClosedByChannel = sc.close({ notifyServer: !attempts.isAborted })
+  if (attempts.isAborted) transport.terminate()
+  else if (!isClosedByChannel) transport.close()
 }
 
 /**
- * Connects to the server once: opens the WebSocket, exchanges Hello and Acknowledge, and prepares
+ * Connects to the server once: opens the TCP connection or WebSocket, exchanges Hello and Acknowledge, and prepares
  * the SecureChannel, which the caller still has to open.
  *
  * @param attempts - Ends the attempt when they are stopped, even if the server does not answer.
@@ -57,13 +56,12 @@ export async function openTransportConnection(
   attempts: ConnectionAttempts,
 ): Promise<TransportConnection> {
   const logger = getLogger('TransportConnection')
-  const ws = new WebSocketFascade({ endpoint: endpointUrl })
+  const { transport, connect } = createClientTransport(endpointUrl)
   const context = new SecureChannelContext(endpointUrl, security)
 
-  const webSocketReadable = new WebSocketReadableStream(ws, 1000)
   const injector = new TcpMessageInjector()
   const handshake = new TcpConnectionHandler(injector, context)
-  const decoupler = new TcpMessageDecoupler(handshake.onTcpMessage.bind(handshake))
+  const decoupler = new TcpMessageDecoupler(handshake.onTcpMessage.bind(handshake), context)
   const messageDecoder = new SecureChannelMessageDecoder(context)
   const chunkReader = new SecureChannelChunkReader(context)
   const typeDecoder = new SecureChannelTypeDecoder(configuration.decoder)
@@ -78,7 +76,7 @@ export async function openTransportConnection(
   const onPipelineClosed = (error: unknown): void => {
     logger.debug('Connection pipeline closed:', error)
   }
-  const socketClosed = webSocketReadable.pipeTo(decoupler.writable).catch(onPipelineClosed)
+  const connectionClosed = transport.readable.pipeTo(decoupler.writable).catch(onPipelineClosed)
   decoupler.readable.pipeTo(messageDecoder.writable).catch(onPipelineClosed)
   messageDecoder.readable.pipeTo(chunkReader.writable).catch(onPipelineClosed)
   chunkReader.readable.pipeTo(typeDecoder.writable).catch(onPipelineClosed)
@@ -86,7 +84,7 @@ export async function openTransportConnection(
   typeEncoder.readable.pipeTo(chunkWriter.writable).catch(onPipelineClosed)
   chunkWriter.readable.pipeTo(messageEncoder.writable).catch(onPipelineClosed)
   messageEncoder.readable.pipeTo(injector.writable).catch(onPipelineClosed)
-  injector.readable.pipeTo(new WebSocketWritableStream(ws)).catch(onPipelineClosed)
+  injector.readable.pipeTo(transport.writable).catch(onPipelineClosed)
 
   const sc = new SecureChannelFacade(
     context,
@@ -97,15 +95,15 @@ export async function openTransportConnection(
 
   logger.debug(`Connecting to OPC UA server at ${endpointUrl}...`)
   try {
-    await attempts.waitFor(ws.connect())
+    await attempts.waitFor(connect())
     const accepted = Promise.race([
       // Sending the Hello message only fails if the connection is already closed.
       handshake.connect(endpointUrl).catch(() => false),
-      socketClosed.then(() => false),
+      connectionClosed.then(() => false),
     ])
     if (await limitTime(attempts.waitFor(accepted), configuration.requestTimeoutMs)) {
       logger.info('Connected to OPC UA server.')
-      return { ws, sc }
+      return { transport, sc }
     }
     const { remoteError } = context
     throw remoteError instanceof SecureChannelError
@@ -115,7 +113,7 @@ export async function openTransportConnection(
         )
   } catch (error) {
     // The client closes the connection after an Error message (OPC 10000-6 §7.1.2.5).
-    closeTransportConnection({ ws, sc }, attempts)
+    closeTransportConnection({ transport, sc }, attempts)
     throw error
   }
 }

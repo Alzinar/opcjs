@@ -858,8 +858,12 @@ export async function verifyMonitorUnknownSubscription(endpointUrl: string): Pro
     });
 }
 
-/** Publishing without any subscription fails with Bad_NoSubscription. */
-export async function verifyPublishWithoutSubscription(endpointUrl: string): Promise<void> {
+/**
+ * Publishing without any subscription fails with Bad_NoSubscription. The .NET servers answer
+ * Bad_SessionClosed instead while any other Session has a subscription, so there must be none.
+ */
+export async function verifyPublishWithoutSubscription(endpointUrl: string, control: ControlCommand): Promise<void> {
+    await control('CloseSessions');
     await withRawClient(endpointUrl, async (client) => {
         expect(await serviceResultOf(client.publish())).toBe(StatusCode.BadNoSubscription);
     });

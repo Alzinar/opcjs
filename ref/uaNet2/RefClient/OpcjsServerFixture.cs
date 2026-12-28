@@ -18,6 +18,9 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     /// <summary>Port that the server advertises, which is not the one of the proxy.</summary>
     public const int ServerPort = 62547;
 
+    /// <summary>URL of the server for connections over TCP, which need no proxy.</summary>
+    public const string TcpEndpointUrl = "opc.tcp://localhost:62560/RefServer";
+
     /// <summary>Namespace of the common address space.</summary>
     public const string NamespaceUri = "http://opcjs.dev/UA/RefServer/";
 
@@ -147,7 +150,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         // Sessions of the same manager would share a channel.
         ClientChannelManager channels = CreateChannelManager(client);
         EndpointDescription description = (await GetEndpoints(channels, endpointUrl)).ToArray()!
-            .First(endpoint => endpoint.SecurityMode == mode &&
+            .First(endpoint => HaveSameTransport(endpoint.EndpointUrl!, endpointUrl) && endpoint.SecurityMode == mode &&
                 (mode == MessageSecurityMode.None || endpoint.SecurityPolicyUri == securityPolicy));
         // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
@@ -216,6 +219,10 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
 
     private static InvalidOperationException CreateNotInitializedException() =>
         new($"{nameof(InitializeAsync)} has not completed.");
+
+    /// <summary>The server lists its endpoints for WebSockets and for TCP together.</summary>
+    private static bool HaveSameTransport(string first, string second) =>
+        new Uri(first).Scheme == new Uri(second).Scheme;
 
     private static string FindRepoRoot()
     {

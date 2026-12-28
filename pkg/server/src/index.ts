@@ -5,6 +5,8 @@
 export { OpcUaServer } from './opcUaServer.js'
 export { ConfigurationServer } from './configuration/configurationServer.js'
 export type { ServerOptions } from './configuration/configurationServer.js'
+export type { Listener } from './transport/listener.js'
+export { TcpListener } from './transport/tcpListener.js'
 export { WebSocketListener } from './transport/webSocketListener.js'
 export { ConnectionHandler } from './transport/connectionHandler.js'
 export { NodeWebSocketAdapter } from './transport/nodeWebSocketAdapter.js'

@@ -1,6 +1,6 @@
 
-import { getLogger, initLoggerProvider } from 'opcjs-base'
-import type { ILogger } from 'opcjs-base'
+import { createWebSocketTransport, getLogger, initLoggerProvider, TcpTransport } from 'opcjs-base'
+import type { ILogger, MessageTransport } from 'opcjs-base'
 
 import type { IAddressSpace } from './addressSpace/iAddressSpace.js'
 import { AddressSpace } from './addressSpace/addressSpace.js'
@@ -18,6 +18,9 @@ import { ViewService } from './services/viewService.js'
 import { SessionManager } from './sessions/sessionManager.js'
 import { SubscriptionManager } from './subscription/subscriptionManager.js'
 import { ConnectionHandler } from './transport/connectionHandler.js'
+import type { Listener } from './transport/listener.js'
+import { NodeWebSocketAdapter } from './transport/nodeWebSocketAdapter.js'
+import { TcpListener } from './transport/tcpListener.js'
 import { WebSocketListener } from './transport/webSocketListener.js'
 
 /**
@@ -27,7 +30,8 @@ import { WebSocketListener } from './transport/webSocketListener.js'
  * {@link ServerOptions} bag which is converted via
  * {@link ConfigurationServer.fromOptions}.
  *
- * Uses WebSocket transport. Users are anonymous or, with
+ * Accepts connections over WebSockets and, with {@link ServerOptions.tcpPort}, over TCP. Users are
+ * anonymous or, with
  * {@link ServerOptions.authenticateUser}, log in with a password. Offers SecurityPolicy
  * None and, when a certificate store is configured, those that its certificates
  * allow.  Start with {@link start} and stop cleanly with {@link stop}.
@@ -40,7 +44,8 @@ export class OpcUaServer {
   private readonly config: ConfigurationServer
   private readonly logger: ILogger
   private running = false
-  private listener?: WebSocketListener
+  private webSocketListener?: Listener
+  private tcpListener?: Listener
   private sessionManager?: SessionManager
   private subscriptionManager?: SubscriptionManager
   private eventDispatcher?: EventDispatcher
@@ -68,11 +73,23 @@ export class OpcUaServer {
     return this.config.applicationUri
   }
 
-  /** The OPC UA endpoint URL (available after {@link start} completes). */
+  /**
+   * The first of the {@link endpointUrls}: the one for WebSockets, unless the server does not accept
+   * them.
+   */
   get endpointUrl(): string {
-    const cfg = this.config
-    const port = this.listener?.boundPort ?? cfg.port
-    return `opc.wss://${cfg.hostname}:${port}${cfg.endpointPath}`
+    return this.endpointUrls[0]
+  }
+
+  /** The endpoint URL of every transport (available after {@link start} completes). */
+  get endpointUrls(): string[] {
+    const { allowWebSocket, tcpPort, port, hostname, endpointPath } = this.config
+    const makeUrl = (scheme: string, urlPort: number): string =>
+      `${scheme}://${hostname}:${urlPort}${endpointPath}`
+    return [
+      ...(allowWebSocket ? [makeUrl('opc.wss', this.webSocketListener?.boundPort ?? port)] : []),
+      ...(tcpPort !== undefined ? [makeUrl('opc.tcp', this.tcpListener?.boundPort ?? tcpPort)] : []),
+    ]
   }
 
   /** Number of sessions currently held by the server. */
@@ -90,7 +107,9 @@ export class OpcUaServer {
 
   /** Abruptly terminates every open transport connection; sessions stay alive so clients can reconnect to them. */
   dropAllConnections(): void {
-    this.listener?.dropAllConnections()
+    for (const listener of this.listeners) {
+      listener.dropAllConnections()
+    }
   }
 
   /**
@@ -110,13 +129,16 @@ export class OpcUaServer {
     return this.eventDispatcher.raise(event)
   }
 
-  /** Starts the server. Resolves when the listener is bound and ready. */
+  /** Starts the server. Resolves when its listeners are bound and ready. */
   async start(): Promise<void> {
     if (this.running) {
       return
     }
     if (!this.config.allowAnonymous && !this.config.authenticateUser) {
       throw new Error('Nobody could log in: allow anonymous users, or set authenticateUser.')
+    }
+    if (this.endpointUrls.length === 0) {
+      throw new Error('Nobody could connect: allow WebSockets, or set tcpPort.')
     }
     this.logger.info(
       `Starting OPC UA server "${this.config.productName}" (${this.config.applicationUri})`,
@@ -131,11 +153,11 @@ export class OpcUaServer {
     const sessionSvc = new SessionService(
       sessionManager,
       this.config,
-      this.config.endpointPath,
+      this.endpointUrls,
       subscriptionManager,
     )
     const attributeSvc = new AttributeService(this.addressSpace, subscriptionManager)
-    const discoverySvc = new DiscoveryService(this.config, this.config.endpointPath)
+    const discoverySvc = new DiscoveryService(this.config, this.endpointUrls)
     const viewSvc = new ViewService(this.addressSpace)
     const methodSvc = new MethodService(this.addressSpace)
     const eventDispatcher = new EventDispatcher(this.addressSpace, subscriptionManager)
@@ -155,23 +177,49 @@ export class OpcUaServer {
       methodSvc,
     )
 
-    this.listener = new WebSocketListener(this.config.port, this.config.endpointPath, (ws, clientAddress) => {
-      // endpointUrl is evaluated lazily here — the listener is already bound so
-      // this.listener.boundPort returns the actual OS-assigned port.
-      const url = this.endpointUrl
-      new ConnectionHandler(ws, url, this.config, (req, channelId, security) =>
+    const accept = (transport: MessageTransport, endpointUrl: string, clientAddress?: string): void => {
+      new ConnectionHandler(transport, endpointUrl, this.config, (req, channelId, security) =>
         dispatcher.dispatch(req, channelId, security, clientAddress))
-    })
+    }
+    // The URLs are read when a client connects, as the listeners only know their ports then.
+    if (this.config.allowWebSocket) {
+      this.webSocketListener = new WebSocketListener(
+        this.config.port,
+        this.config.endpointPath,
+        (ws, clientAddress) =>
+          accept(createWebSocketTransport(new NodeWebSocketAdapter(ws)), this.endpointUrls[0], clientAddress),
+      )
+    }
+    if (this.config.tcpPort !== undefined) {
+      this.tcpListener = new TcpListener(this.config.tcpPort, (socket, clientAddress) =>
+        accept(new TcpTransport(socket), this.endpointUrls.at(-1) ?? '', clientAddress))
+    }
+    await this.startListeners()
 
-    await this.listener.start()
-
-    // Re-evaluate after start() so the actual bound port is used for services.
-    const url = this.endpointUrl
-    sessionSvc.updateEndpointUrl(url)
-    discoverySvc.updateEndpointUrl(url)
+    // Re-evaluate after start() so the actual bound ports are used for services.
+    const urls = this.endpointUrls
+    sessionSvc.updateEndpointUrls(urls)
+    discoverySvc.updateEndpointUrls(urls)
 
     this.running = true
-    this.logger.info(`OPC UA server started at ${url}`)
+    this.logger.info(`OPC UA server started at ${urls.join(' and ')}`)
+  }
+
+  private get listeners(): Listener[] {
+    return [this.webSocketListener, this.tcpListener].filter((listener) => listener !== undefined)
+  }
+
+  /** Starts all listeners, or none if one of them fails, e.g. because its port is in use. */
+  private async startListeners(): Promise<void> {
+    const results = await Promise.allSettled(this.listeners.map((listener) => listener.start()))
+    const failure = results.find((result) => result.status === 'rejected')
+    if (failure) {
+      const started = this.listeners.filter((_listener, index) => results[index].status === 'fulfilled')
+      this.webSocketListener = undefined
+      this.tcpListener = undefined
+      await Promise.all(started.map((listener) => listener.stop()))
+      throw failure.reason
+    }
   }
 
   /** Stops the server and releases all resources. */
@@ -187,8 +235,10 @@ export class OpcUaServer {
     this.sessionManager?.closeAllSessions()
     this.sessionManager = undefined
 
-    await this.listener?.stop()
-    this.listener = undefined
+    const { listeners } = this
+    this.webSocketListener = undefined
+    this.tcpListener = undefined
+    await Promise.all(listeners.map((listener) => listener.stop()))
 
     this.running = false
     this.logger.info('OPC UA server stopped')

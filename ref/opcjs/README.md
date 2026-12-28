@@ -31,19 +31,20 @@ subscribing clients observe changing values without needing to issue a Write the
 control commands (see [Control channel](../README.md#control-channel), HTTP port 62548) are served by
 `index.ts`; the address space is built in `addressSpace.ts`.
 
-`opcjs-server` only implements the WebSocket transport without TLS (see
+The server listens on `opc.tcp://localhost:62560/RefServer` and on a WebSocket.
+`opcjs-server` only implements WebSockets without TLS (see
 [`pkg/server/src/transport/webSocketListener.ts`](../../pkg/server/src/transport/webSocketListener.ts)),
-so its endpoint (`ws://localhost:62547/RefServer`) is unencrypted, unlike the
+so the latter endpoint (`ws://localhost:62547/RefServer`) is unencrypted, unlike the
 other two RefServers' `opc.wss://` endpoints. The clients' `downgradeWssToWs()`
 (`tests/platform.ts`) rewrites the `wss://` scheme `opcjs-client`
 always dials back down to `ws://` for this one test.
 
-- `index.ts` — starts the server on `ws://localhost:62547/RefServer` and
+- `index.ts` — starts the server on both addresses and
   prints "Server started." once ready.
 
 Clients are anonymous, or log in with a user that was created with the control command `CreateUser`.
 
-The same process runs a second, "strict" server on `ws://localhost:62550/RefServer`. It has no
+The same process runs a second, "strict" server on `ws://localhost:62550/RefServer` and `opc.tcp://localhost:62561/RefServer`. It has no
 custom nodes, refuses SecurityPolicy None, and only accepts clients that were added to its own trust
 list with the control command `TrustClient`.
 

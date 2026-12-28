@@ -34,9 +34,20 @@ Creates a new client instance. Does not connect until `connect()` is called.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `endpointUrl` | `string` | OPC UA server endpoint (e.g. `opc.tcp://host:4840`) |
+| `endpointUrl` | `string` | OPC UA server endpoint, see [Transports](#transports) (e.g. `opc.tcp://host:4840`) |
 | `identity` | `UserIdentity` | Credentials used for `ActivateSession` |
 | `configuration` | `ConfigurationClient` | Application description, encoder/decoder, and security settings |
+
+### Transports
+
+The scheme of the `endpointUrl` selects the transport:
+
+| URL | Transport | Runs in |
+|-----|-----------|---------|
+| `opc.tcp://` | TCP; the default port is 4840 | Node.js 20.16, 22.3 or later |
+| `opc.wss://`, `wss://` | WebSocket with TLS | Browsers, and Node.js with a global `WebSocket` |
+
+In a browser, connecting to an `opc.tcp://` URL fails, because browsers have no TCP sockets.
 
 ### `client.getEndpoints(): Promise<EndpointDescription[]>`
 
@@ -50,7 +61,7 @@ await client.connect(chosen)
 
 ### `client.connect(endpoint?: EndpointDescription): Promise<void>`
 
-Opens the WebSocket transport, establishes a TCP/SecureChannel, creates an OPC UA session, and starts the keep-alive timer.
+Opens the TCP connection or WebSocket, establishes a SecureChannel, creates an OPC UA session, and starts the keep-alive timer.
 
 When `endpoint` is provided (e.g. from `getEndpoints()` or a config file), its `endpointUrl` is used directly, bypassing the endpoint selection normally performed during connect. Omit it to use the `endpointUrl` passed to the `Client` constructor, as before.
 
@@ -66,7 +77,7 @@ Requests such as `read()` that are sent while `connect()` is under way wait for 
 
 ### Request timeout
 
-If the server does not answer a request within `configuration.requestTimeoutMs` (default: 60 000 ms), the request rejects with a `RequestTimeoutError` (`statusCode` = `BadRequestTimeout`, exported by `opcjs-base`). The same limit applies to `connect()` for each of its steps, including the answer to the Hello message, and to `getEndpoints()`. Only opening the WebSocket has a fixed limit of 10 seconds. The server receives it as `timeoutHint` of the request (OPC UA Part 4 §7.32).
+If the server does not answer a request within `configuration.requestTimeoutMs` (default: 60 000 ms), the request rejects with a `RequestTimeoutError` (`statusCode` = `BadRequestTimeout`, exported by `opcjs-base`). The same limit applies to `connect()` for each of its steps, including the answer to the Hello message, and to `getEndpoints()`. Only opening the connection has a fixed limit of 10 seconds. The server receives it as `timeoutHint` of the request (OPC UA Part 4 §7.32).
 
 ```ts
 const config = ConfigurationClient.getSimple('MyApp', 'MyCompany')
@@ -146,7 +157,7 @@ client.onPermanentShutdown = () => {
 
 ### `client.disconnect(options?: DisconnectOptions): Promise<void>`
 
-Ends any connection attempt still under way, sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and shuts down the WebSocket transport. If the server does not answer, it closes the connection after about 10 seconds at the latest.
+Ends any connection attempt still under way, sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and closes the connection. If the server does not answer, it closes the connection after about 10 seconds at the latest.
 
 If the connection is lost at that moment, the session cannot be closed and stays open on the server until it times out. The same applies to a session that the server refuses to reactivate after a reconnect.
 

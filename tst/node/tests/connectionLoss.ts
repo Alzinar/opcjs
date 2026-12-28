@@ -15,6 +15,8 @@ const KEEP_ALIVE_INTERVAL_MS = 200;
 const RECOVERY_TIMEOUT_MS = 5_000;
 /** WebSocket, Hello, OpenSecureChannel and ActivateSession: 4 messages, or up to 6 with TLS. */
 const MAX_LOGIN_MESSAGES = 6;
+/** Message of the error if the WebSocket or the TCP connection cannot be opened. */
+const NOT_CONNECTED = /^(WebSocket error during connect|Cannot connect to localhost:\d+: .*(ECONNREFUSED|ECONNRESET).*)$/;
 
 const integerNodeId = NodeId.newString(2, 'Integer');
 
@@ -165,7 +167,7 @@ export async function verifyConnectWithoutNetwork(
     await withClient(endpointUrl, proxyPort, control, async (client, proxy) => {
         await proxy('GoDown');
         try {
-            await expect(client.connect()).rejects.toThrow('WebSocket error during connect');
+            await expect(client.connect()).rejects.toThrow(NOT_CONNECTED);
         } finally {
             await proxy('GoUp');
         }
@@ -175,8 +177,8 @@ export async function verifyConnectWithoutNetwork(
             expect(error, `message ${message}`).toBeInstanceOf(Error);
             // Only one attempt was made.
             expect(await proxy('ConnectionCount')).toBe('0');
-            // After the WebSocket is open, it is the connection that was lost.
-            if ((error as Error).message !== 'WebSocket error during connect') {
+            // Once it is open, it is the connection that was lost.
+            if (!NOT_CONNECTED.test((error as Error).message)) {
                 expect(error).toBeInstanceOf(ChannelClosedError);
             }
         }

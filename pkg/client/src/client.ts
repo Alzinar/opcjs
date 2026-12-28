@@ -4,7 +4,6 @@ import {
   SecureChannelFacade,
   initLoggerProvider,
   getLogger,
-  WebSocketFascade,
   CallMethodRequest,
   Variant,
   BrowseDescription,
@@ -23,6 +22,7 @@ import {
   type ExtensionObject,
   findSecurityPolicy,
   MAX_TIMER_DELAY_MS,
+  type MessageTransport,
   StatusCode,
 } from 'opcjs-base'
 
@@ -113,7 +113,7 @@ export class Client {
   // Stored after connect() so that refreshSession() and disconnect() can use them.
   private secureChannel?: ISecureChannel
   private secureChannelFacade?: SecureChannelFacade
-  private ws?: WebSocketFascade
+  private transport?: MessageTransport
   private sessionHandler?: SessionHandler
   private keepAliveTimer?: ReturnType<typeof setInterval>
   // Resolved once on first connect() ("checked on startup") and reused across reconnects;
@@ -818,13 +818,13 @@ export class Client {
    */
   private establishSession(
     attempts: ConnectionAttempts,
-    { ws, sc }: TransportConnection,
+    { transport, sc }: TransportConnection,
     previous?: Session,
   ): Promise<void> {
     return this.trackSession(
       (async () => {
         // Without a channel, everything below fails at once instead of waiting for the server.
-        const ignoreAbort = attempts.onAbort(() => closeTransportConnection({ ws, sc }, attempts))
+        const ignoreAbort = attempts.onAbort(() => closeTransportConnection({ transport, sc }, attempts))
         try {
           const sessionHandler = new SessionHandler(
             sc,
@@ -838,14 +838,14 @@ export class Client {
           this.session = session
           this.secureChannel = sc
           this.secureChannelFacade = sc
-          this.ws = ws
+          this.transport = transport
           if (session.getAuthToken() !== previous?.getAuthToken()) {
             // The subscriptions belong to the previous Session, and the client cannot transfer them.
             this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
           }
         } catch (error) {
           // Do not keep a channel to a server whose identity could not be verified.
-          closeTransportConnection({ ws, sc }, attempts)
+          closeTransportConnection({ transport, sc }, attempts)
           throw error
         } finally {
           ignoreAbort()
@@ -1012,8 +1012,8 @@ export class Client {
   }
 
   /**
-   * Builds the full WebSocket → TCP → SecureChannel pipeline and returns the
-   * two objects needed to drive it: the raw WebSocket facade (for teardown)
+   * Builds the full transport → SecureChannel pipeline and returns the
+   * two objects needed to drive it: the transport (for teardown)
    * and the SecureChannelFacade (for service requests/session management).
    *
    * @param attempts - Limits the attempts if the server rejects the Hello message.
@@ -1023,7 +1023,7 @@ export class Client {
     attempts: ConnectionAttempts,
     security = ChannelSecurity.none,
   ): Promise<TransportConnection> {
-    const { ws, sc } = await attempts.run(() =>
+    const { transport, sc } = await attempts.run(() =>
       openTransportConnection(this.endpointUrl, this.configuration, security, attempts),
     )
 
@@ -1032,12 +1032,12 @@ export class Client {
       await attempts.waitFor(sc.openSecureChannel());
       attempts.throwIfStopped();
     } catch (error) {
-      closeTransportConnection({ ws, sc }, attempts);
+      closeTransportConnection({ transport, sc }, attempts);
       throw error;
     }
     this.logger.debug("Secure channel established.");
 
-    return { ws, sc };
+    return { transport, sc };
   }
 
   /**
@@ -1097,16 +1097,16 @@ export class Client {
   /**
    * Makes the client forget its channel.
    *
-   * @returns Closes the channel and the WebSocket, which may already be dead.
+   * @returns Closes the channel and the connection, which may already be dead.
    */
   private detachChannel(attempts: ConnectionAttempts): () => void {
-    const { secureChannelFacade: sc, ws } = this
+    const { secureChannelFacade: sc, transport } = this
     this.sessionHandler = undefined
     this.secureChannelFacade = undefined
     this.secureChannel = undefined
-    this.ws = undefined
+    this.transport = undefined
     return () => {
-      if (sc && ws) closeTransportConnection({ ws, sc }, attempts)
+      if (sc && transport) closeTransportConnection({ transport, sc }, attempts)
     }
   }
 
@@ -1116,7 +1116,7 @@ export class Client {
    * Sequence per OPC UA Part 4, Section 5.7.4:
    * 1. CloseSession (deleteSubscriptions=true) so the server frees all resources.
    * 2. Close the SecureChannel, which cancels the pending token-renewal timer.
-   * 3. Close the WebSocket transport.
+   * 3. Close the transport.
    *
    * CloseSession errors are swallowed so transport teardown always completes even
    * when the session has already expired on the server side.

@@ -20,7 +20,8 @@ import { type ChannelSettings, interoperableAesGcmPolicies, rsaPolicies, secured
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { redialsAfterTlsHello, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
+import { describeTcp } from './tcp.js';
+import { hasTcpSockets, redialsAfterTlsHello, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
 
 const endpointUrl = 'opc.wss://localhost:62557/RefServer/';
 // Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet2/RefServer).
@@ -96,7 +97,7 @@ describe.each(channels)('client certificate for %s', (_name, settings) => {
   it('is rejected until the server trusts it', async () => {
     await control('RequireTrustedClients on');
     try {
-      await verifyUntrustedClientRejected(endpointUrl, settings, control, { maxAttempts: 20 });
+      await verifyUntrustedClientRejected(endpointUrl, settings, control, { retryForMs: 10_000 });
     } finally {
       // The other tests use clients that the server does not know.
       await control('RequireTrustedClients off');
@@ -351,7 +352,7 @@ describe('publish', () => {
   });
 
   it('returns BadNoSubscription when publishing without a subscription', async () => {
-    await verifyPublishWithoutSubscription(endpointUrl);
+    await verifyPublishWithoutSubscription(endpointUrl, control);
   });
 
   it('delivers a keep-alive when no data changed', async () => {
@@ -470,3 +471,7 @@ describe('subscribeEvent', () => {
     await verifyConditionRefreshEvents(await createClient());
   }, 15_000);
 });
+
+if (hasTcpSockets) {
+  describeTcp({ endpointUrl: 'opc.tcp://localhost:62556/RefServer', control, policies: [...rsaPolicies, ...interoperableAesGcmPolicies], proxyPort: 62564 });
+}

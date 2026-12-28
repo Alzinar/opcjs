@@ -77,7 +77,7 @@ internal static class ControlServer
                 host.DropConnections();
                 return string.Empty;
             case "CloseSessions":
-                host.CloseSessions();
+                await host.CloseSessions();
                 return string.Empty;
             case "SessionCount":
                 return host.SessionCount.ToString();
