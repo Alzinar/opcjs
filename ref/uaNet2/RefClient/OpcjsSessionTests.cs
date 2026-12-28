@@ -16,6 +16,8 @@ namespace RefClient;
 [Collection(OpcjsServerCollection.Name)]
 public sealed class OpcjsSessionTests(OpcjsServerFixture server)
 {
+    private const uint TriangleHandle = 1;
+
     private static readonly TimeSpan timeout = TimeSpan.FromSeconds(15);
 
     [Fact]
@@ -273,6 +275,82 @@ public sealed class OpcjsSessionTests(OpcjsServerFixture server)
             Assert.Equal(StatusCodes.BadSubscriptionIdInvalid, monitor.StatusCode);
 
             await session.Close();
+        }
+        finally
+        {
+            await owner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// Changes up to the deadband are not reported (OPC 10000-4 §7.22.2). A deadband in percent needs an
+    /// EURange (OPC 10000-8 §7.2).
+    /// </summary>
+    [Fact]
+    public async Task HoldsBackSmallChanges()
+    {
+        using ISession owner = await server.Connect();
+        try
+        {
+            ushort ns = NamespaceIndex(owner);
+            RawSession session = await RawSession.Open(owner, server);
+            CreateSubscriptionResponse subscription = await session.Client.CreateSubscriptionAsync(
+                session.Header, 100, 1000, 100, 0, true, 0, CancellationToken.None);
+
+            CreateMonitoredItemsResponse created = await session.Client.CreateMonitoredItemsAsync(
+                session.Header,
+                subscription.SubscriptionId,
+                TimestampsToReturn.Both,
+                [
+                    CreateItem("Triangle", DeadbandType.Absolute, 4.5),
+                    CreateItem("Temperature", DeadbandType.Percent, 10),
+                    CreateItem("Triangle", DeadbandType.Percent, 10),
+                    CreateItem("Triangle", DeadbandType.Absolute, -1),
+                ],
+                CancellationToken.None);
+            Assert.Equal(
+                new StatusCode[]
+                {
+                    StatusCodes.Good, StatusCodes.Good,
+                    StatusCodes.BadMonitoredItemFilterUnsupported, StatusCodes.BadDeadbandFilterInvalid,
+                },
+                created.Results.ToArray()!.Select(result => result.StatusCode));
+
+            var values = new List<double>();
+            while (values.Count < 4)
+            {
+                PublishResponse response = await session.Client.PublishAsync(session.Header, [], CancellationToken.None);
+                foreach (ExtensionObject data in response.NotificationMessage.NotificationData)
+                {
+                    Assert.True(data.TryGetValue(out DataChangeNotification? changes));
+                    foreach (MonitoredItemNotification item in changes!.MonitoredItems)
+                    {
+                        if (item.ClientHandle == TriangleHandle)
+                        {
+                            values.Add(item.Value.WrappedValue.GetDouble());
+                        }
+                    }
+                }
+            }
+            // The value changes by 1 every 200 ms.
+            Assert.All(values.Zip(values.Skip(1)), pair => Assert.True(Math.Abs(pair.Second - pair.First) > 4.5));
+            await session.Close();
+
+            MonitoredItemCreateRequest CreateItem(string name, DeadbandType type, double deadband) => new()
+            {
+                ItemToMonitor = new ReadValueId { NodeId = new NodeId(name, ns), AttributeId = Attributes.Value },
+                MonitoringMode = MonitoringMode.Reporting,
+                RequestedParameters = new MonitoringParameters
+                {
+                    ClientHandle = name == "Triangle" ? TriangleHandle : 2,
+                    QueueSize = 10,
+                    DiscardOldest = true,
+                    Filter = new ExtensionObject(new DataChangeFilter
+                    {
+                        Trigger = DataChangeTrigger.StatusValue, DeadbandType = (uint)type, DeadbandValue = deadband,
+                    }),
+                },
+            };
         }
         finally
         {

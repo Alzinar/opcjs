@@ -1,6 +1,7 @@
 import {
   CreateMonitoredItemsRequest,
   CreateMonitoredItemsResponse,
+  DataChangeFilter,
   DeleteMonitoredItemsRequest,
   DeleteMonitoredItemsResponse,
   DiagnosticInfo,
@@ -25,6 +26,7 @@ import {
 
 import { AttributeId, EventNotifierFlags } from '../addressSpace/node.js'
 import { EventFilterEvaluator } from '../events/eventFilterEvaluator.js'
+import { DataChangeDetector } from '../subscription/dataChangeDetector.js'
 import { EventMonitoredItem } from '../subscription/eventMonitoredItem.js'
 import type { Subscription } from '../subscription/subscription.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
@@ -88,8 +90,9 @@ export class MonitoredItemService {
       if (itemToMonitor.attributeId === AttributeId.EventNotifier) {
         return this.createEventMonitoredItem(sub, itc)
       }
-      if (params?.filter?.data instanceof EventFilter) {
-        return makeFailedResult(StatusCode.BadFilterNotAllowed)
+      const detector = this.createDetector(itemToMonitor.nodeId, itemToMonitor.attributeId, params)
+      if (!(detector instanceof DataChangeDetector)) {
+        return makeFailedResult(detector)
       }
 
       const monitoringMode = itc.monitoringMode ?? MonitoringModeEnum.Reporting
@@ -102,6 +105,7 @@ export class MonitoredItemService {
         queueSize,
         monitoringMode,
         indexRange,
+        detector,
       })
 
       const result = new MonitoredItemCreateResult()
@@ -128,7 +132,7 @@ export class MonitoredItemService {
 
   /**
    * Handles `ModifyMonitoredItemsRequest` → `ModifyMonitoredItemsResponse`
-   * (Part 4 §5.13.3). Only `queueSize` is revisable in this implementation —
+   * (Part 4 §5.13.3). Only `queueSize` and the filter are revisable in this implementation —
    * `samplingInterval` always mirrors the owning Subscription's
    * `publishingInterval` (Base Info Fixed SamplingInterval CU).
    */
@@ -160,12 +164,7 @@ export class MonitoredItemService {
         MAX_MONITORED_ITEMS_QUEUE_SIZE,
         Math.max(1, itm.requestedParameters?.queueSize ?? 1),
       )
-      const isRefused =
-        hasUnknownFilter(itm.requestedParameters) &&
-        sub.getMonitoredItem(itm.monitoredItemId) !== undefined
-      const statusCode = isRefused
-        ? StatusCode.BadMonitoredItemFilterUnsupported
-        : sub.modifyMonitoredItem(itm.monitoredItemId, queueSize)
+      const statusCode = this.modifyDataMonitoredItem(sub, itm, queueSize)
       const mi = statusCode === StatusCode.Good ? sub.getMonitoredItem(itm.monitoredItemId) : undefined
 
       result.statusCode = statusCode
@@ -179,6 +178,44 @@ export class MonitoredItemService {
     response.results = results
     response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
     return response
+  }
+
+  // ── Data changes ───────────────────────────────────────────────────────
+
+  private modifyDataMonitoredItem(
+    sub: Subscription,
+    { monitoredItemId, requestedParameters }: MonitoredItemModifyRequest,
+    queueSize: number,
+  ): StatusCode {
+    const item = sub.getMonitoredItem(monitoredItemId)
+    if (item === undefined) {
+      return StatusCode.BadMonitoredItemIdInvalid
+    }
+    if (hasUnknownFilter(requestedParameters)) {
+      return StatusCode.BadMonitoredItemFilterUnsupported
+    }
+    const detector = this.createDetector(item.nodeId, item.attributeId, requestedParameters)
+    return detector instanceof DataChangeDetector
+      ? sub.modifyMonitoredItem(monitoredItemId, queueSize, detector)
+      : detector
+  }
+
+  /** Checks the filter for data changes. Returns the StatusCode for the client if it is refused. */
+  private createDetector(
+    nodeId: NodeId,
+    attributeId: number,
+    parameters: MonitoringParameters | undefined,
+  ): DataChangeDetector | StatusCode {
+    const filter = parameters?.filter?.data
+    if (filter === undefined) {
+      return DataChangeDetector.default
+    }
+    if (filter instanceof DataChangeFilter) {
+      return DataChangeDetector.create(this.subscriptionManager.addressSpace, nodeId, attributeId, filter)
+    }
+    return filter instanceof EventFilter
+      ? StatusCode.BadFilterNotAllowed
+      : StatusCode.BadMonitoredItemFilterUnsupported
   }
 
   // ── Events ─────────────────────────────────────────────────────────────

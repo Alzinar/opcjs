@@ -22,6 +22,7 @@ import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import type { EventFilterEvaluator } from '../events/eventFilterEvaluator.js'
 import type { ServerEvent } from '../events/serverEvent.js'
 import { makeResponseHeader } from '../services/responseHeader.js'
+import type { DataChangeDetector } from './dataChangeDetector.js'
 import { EventMonitoredItem, type EventMonitoredItemArgs } from './eventMonitoredItem.js'
 import { MonitoredItem } from './monitoredItem.js'
 import type { PublishRequestQueue } from './publishRequestQueue.js'
@@ -182,6 +183,7 @@ export class Subscription {
       item.queueSize,
       item.monitoringMode,
       item.indexRange,
+      item.detector,
     )
     this.monitoredItems.set(id, mi)
     // Sample once immediately so the first publish always carries the initial value.
@@ -223,11 +225,11 @@ export class Subscription {
     return this.monitoredItems.get(monitoredItemId)
   }
 
-  /** Revises the queue size of an existing monitored item (`ModifyMonitoredItems`, Part 4 §5.13.3). */
-  modifyMonitoredItem(monitoredItemId: number, queueSize: number): StatusCode {
+  /** Revises the queue size and the filter of an existing monitored item (`ModifyMonitoredItems`, Part 4 §5.13.3). */
+  modifyMonitoredItem(monitoredItemId: number, queueSize: number, detector?: DataChangeDetector): StatusCode {
     const mi = this.monitoredItems.get(monitoredItemId)
     if (!(mi instanceof MonitoredItem)) return StatusCode.BadMonitoredItemIdInvalid
-    mi.modify(queueSize)
+    mi.modify(queueSize, detector)
     return StatusCode.Good
   }
 
@@ -506,6 +508,8 @@ export type MonitoredItemArgs = {
   monitoringMode: import('opcjs-base').MonitoringModeEnum
   /** `IndexRange` (Part 4 §7.27) selecting a subset of the sampled value, or `undefined` for the whole value. */
   indexRange?: string
+  /** Decides which samples are reported; every change of the value or its status by default. */
+  detector?: DataChangeDetector
 }
 
 /** Result of {@link reviseSubscriptionParameters}. */

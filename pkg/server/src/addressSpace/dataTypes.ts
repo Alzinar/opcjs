@@ -32,6 +32,11 @@ const NULLABLE_TYPES: ReadonlySet<BuiltInType> = new Set([
   BuiltInType.ExtensionObject,
 ])
 
+/** Whether values of a built-in type are numbers. */
+export function isNumericType(type: BuiltInType): boolean {
+  return NUMBERS.includes(type)
+}
+
 /** DataType and ValueRank of a value, as in the Attributes of a Variable. */
 export type ValueType = {
   readonly dataType: NodeId

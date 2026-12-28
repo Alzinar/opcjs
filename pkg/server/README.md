@@ -13,7 +13,7 @@ OPC UA 1.05 server library for Node.js.
   - **Attribute**: `Read` (with `TimestampsToReturn`, `IndexRange`, `maxAge`), `Write` (with `IndexRange`, `AccessLevelEx.WriteFullArrayOnly` enforcement, and conditional StatusCode/Timestamp write-through). A value that contains a DiagnosticInfo is not allowed in a Variant (OPC UA Part 6 §5.1.9): `Read` and subscriptions report `Bad_EncodingError` for it, `Write` refuses it with `Bad_TypeMismatch`
   - **View**: `Browse`, `BrowseNext` (with continuation points), `TranslateBrowsePathsToNodeIds`, `RegisterNodes`, `UnregisterNodes`
   - **Subscription**: `CreateSubscription`, `ModifySubscription`, `DeleteSubscriptions`, `SetPublishingMode`, `Publish`, `Republish`
-  - **MonitoredItem**: `CreateMonitoredItems`, `ModifyMonitoredItems`, `DeleteMonitoredItems`, `SetMonitoringMode`, for values and for [events](#events)
+  - **MonitoredItem**: `CreateMonitoredItems`, `ModifyMonitoredItems`, `DeleteMonitoredItems`, `SetMonitoringMode`, for values (with trigger, absolute and percent deadband of a `DataChangeFilter`) and for [events](#events)
   - **Method**: `Call` (see [Methods](#methods))
 
 ## Quick start

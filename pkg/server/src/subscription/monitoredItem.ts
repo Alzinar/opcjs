@@ -9,6 +9,7 @@ import {
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import { refuseDiagnosticInfo } from '../services/diagnosticInfoValue.js'
 import { applyIndexRange } from '../services/indexRangeUtil.js'
+import { DataChangeDetector } from './dataChangeDetector.js'
 
 /** Bit 14 of a StatusCode: the semantics (engineering unit, definition, ...) of the variable changed (OPC UA Part 4 §7.39). */
 const SEMANTICS_CHANGED_BIT = 0x4000
@@ -28,7 +29,8 @@ export const MAX_MONITORED_ITEMS_QUEUE_SIZE = 100
  * tick (sampling interval is revised to the subscription's publishing interval
  * in this simplified implementation, OPC UA Part 4 §5.13).
  *
- * When the sampled `DataValue` differs from the previously-reported value the
+ * When the sampled `DataValue` differs from the previously-reported value, as
+ * defined by the filter of the client ({@link DataChangeDetector}), the
  * new value is queued for the next `PublishResponse` as a
  * {@link MonitoredItemNotification}.
  *
@@ -56,10 +58,13 @@ export class MonitoredItem {
     public monitoringMode: MonitoringModeEnum,
     /** `IndexRange` (Part 4 §7.27) selecting a subset of the sampled value, or `undefined` for the whole value. */
     public readonly indexRange?: string,
+    /** Decides which samples are reported. Mutable via {@link modify}. */
+    private detector: DataChangeDetector = DataChangeDetector.default,
   ) {}
 
-  /** Revises `revisedQueueSize` in response to a `ModifyMonitoredItems` request. */
-  modify(queueSize: number): void {
+  /** Revises `revisedQueueSize` and replaces the filter in response to a `ModifyMonitoredItems` request. */
+  modify(queueSize: number, detector: DataChangeDetector = DataChangeDetector.default): void {
+    this.detector = detector
     this.revisedQueueSize = queueSize
     // Trim the existing queue if it now exceeds the new (smaller) size.
     while (this.queue.length > this.revisedQueueSize) {
@@ -97,7 +102,7 @@ export class MonitoredItem {
     )
 
     const semanticsChanged = this.semanticsChangedPending
-    if (!this.hasChanged(dataValue) && !semanticsChanged) {
+    if (!this.detector.hasChanged(this.lastReportedValue, dataValue) && !semanticsChanged) {
       return false
     }
 
@@ -139,21 +144,5 @@ export class MonitoredItem {
   /** True if at least one notification is queued for reporting. */
   hasPendingNotifications(): boolean {
     return this.queue.length > 0
-  }
-
-  private hasChanged(next: DataValue): boolean {
-    const prev = this.lastReportedValue
-    if (prev === undefined) {
-      return true
-    }
-    if ((prev.statusCode ?? StatusCode.Good) !== (next.statusCode ?? StatusCode.Good)) {
-      return true
-    }
-    // Variant.equals uses JSON comparison; sufficient for primitive and array values.
-    const prevVar = prev.value
-    const nextVar = next.value
-    if (prevVar === undefined && nextVar === undefined) return false
-    if (prevVar === undefined || nextVar === undefined) return true
-    return !prevVar.equals(nextVar)
   }
 }

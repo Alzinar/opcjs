@@ -87,6 +87,11 @@ function inferBuiltInType(element: unknown): { type: BuiltInType; rawValue: unkn
   throw new Error(`newFrom: unhandled array element: ${JSON.stringify(element)}`)
 }
 
+/** JSON has no 64 bit integers, and represents NaN and the infinities as null. */
+function replaceSpecialNumbers(_key: string, value: unknown): unknown {
+  return typeof value === 'bigint' || (typeof value === 'number' && !Number.isFinite(value)) ? String(value) : value;
+}
+
 /**
  * Represents an OPC UA Variant value with runtime type information.
  * 
@@ -192,7 +197,7 @@ export class Variant {
 
     // For simple comparison, convert to string representation
     // A full implementation would need type-specific comparison logic
-    return JSON.stringify(this.value) === JSON.stringify(other.value);
+    return JSON.stringify(this.value, replaceSpecialNumbers) === JSON.stringify(other.value, replaceSpecialNumbers);
   }
 
   /**
