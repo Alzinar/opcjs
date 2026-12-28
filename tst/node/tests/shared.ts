@@ -869,6 +869,54 @@ export async function verifyPublishWithoutSubscription(endpointUrl: string, cont
     });
 }
 
+/** The first message tells the client that the subscription works, long before a keep-alive is due (§5.14.1.1). */
+export async function verifyFirstMessage(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const subscriptionId = await client.createSubscription({
+            requestedPublishingInterval: 100,
+            requestedMaxKeepAliveCount: 1_000,
+            requestedLifetimeCount: 3_000,
+        });
+        const response = await client.publish();
+        expect(response.subscriptionId).toBe(subscriptionId);
+        expect(response.notificationMessage.sequenceNumber).toBe(1);
+        expect(response.notificationMessage.notificationData ?? []).toHaveLength(0);
+        await client.deleteSubscriptions([subscriptionId]);
+    });
+}
+
+/** Every acknowledgement has its own result (§5.14.5.4). */
+export async function verifyAcknowledgementResults(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const subscriptionId = await client.createSubscription({
+            requestedPublishingInterval: 100,
+            requestedMaxKeepAliveCount: 2,
+            requestedLifetimeCount: 100,
+        });
+        const { results } = await client.publish([
+            { subscriptionId, sequenceNumber: 4711 },
+            { subscriptionId: 99999, sequenceNumber: 1 },
+        ]);
+        expect(results).toEqual([StatusCode.BadSequenceNumberUnknown, StatusCode.BadSubscriptionIdInvalid]);
+        await client.deleteSubscriptions([subscriptionId]);
+    });
+}
+
+/** Subscriptions without notifications do not expire while the client sends Publish requests (§5.14.1.1). */
+export async function verifyIdleSubscriptionsKept(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const settings = { requestedPublishingInterval: 50, requestedMaxKeepAliveCount: 5, requestedLifetimeCount: 15 };
+        const subscriptionIds = [await client.createSubscription(settings), await client.createSubscription(settings)];
+        // Several times the lifetime.
+        const end = performance.now() + 3_000;
+        while (performance.now() < end) {
+            await Promise.all([client.publish(), client.publish()]);
+        }
+        const { results } = await client.deleteSubscriptions(subscriptionIds);
+        expect(results).toEqual([StatusCode.Good, StatusCode.Good]);
+    });
+}
+
 /** A subscription without monitored items delivers a keep-alive (an empty NotificationMessage). */
 export async function verifyKeepAlive(endpointUrl: string): Promise<void> {
     await withRawClient(endpointUrl, async (client) => {

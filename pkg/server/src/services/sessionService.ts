@@ -190,6 +190,7 @@ export class SessionService {
         security,
         clientAddress,
       )
+      this.subscriptionManager?.onChannelChanged(authToken, channelId)
       session.ephemeralKey = newKey?.keyPair ?? session.ephemeralKey
 
       const response = new ActivateSessionResponse()
@@ -225,9 +226,7 @@ export class SessionService {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const authToken = request.requestHeader?.authenticationToken ?? new NodeId()
 
-    if (request.deleteSubscriptions) {
-      this.subscriptionManager?.deleteSubscriptionsOfSession(authToken)
-    }
+    this.subscriptionManager?.endSession(authToken, { deleteSubscriptions: request.deleteSubscriptions })
     this.sessionManager.closeSession(authToken)
 
     const response = new CloseSessionResponse()

@@ -8,6 +8,7 @@ import {
     getLogger,
     MAX_TIMER_DELAY_MS,
     NodeId,
+    NotificationMessage,
     PublishResponse,
     ServiceError,
     StatusChangeNotification,
@@ -26,6 +27,7 @@ import { MonitoredItemService } from '../services/monitoredItemService'
 import { SubscriptionService } from '../services/subscriptionService'
 import type { Subscription } from './subscription.js'
 import type { EventSubscriptionOptions, SubscriptionOptions } from './subscriptionOptions.js'
+import { getMissedCount, getNextSequenceNumber } from './sequenceNumber.js'
 import { SubscriptionHandlerEntry, type EventSubscriptionCallback, type ValueSubscriptionCallback } from './subscriptionHandlerEntry.js'
 
 // OPC UA Part 4, §5.14 — Subscriptions and Monitored Items
@@ -51,6 +53,10 @@ export class SubscriptionHandler {
      * keep-alive message (OPC UA Part 4, §5.14.1.1).
      */
     private keepAliveIntervals = new Map<number, number>()
+    /** Sequence number that the next message of each subscription must have. */
+    private expectedSequenceNumbers = new Map<number, number>()
+    /** Whether messages may have been lost together with a connection. */
+    private hasToRepublish = false
     /** Expires if the server does not answer Publish requests any more, see {@link watchPublishing}. */
     private watchdog?: ReturnType<typeof setTimeout>
     private nextHandle = 0
@@ -158,6 +164,8 @@ export class SubscriptionHandler {
         this.generation++
         this.subscriptions.clear()
         this.keepAliveIntervals.clear()
+        this.expectedSequenceNumbers.clear()
+        this.hasToRepublish = false
         clearTimeout(this.watchdog)
         this.acknowledgementQueue = []
     }
@@ -171,17 +179,75 @@ export class SubscriptionHandler {
         this.subscriptionService = subscriptionService
         this.monitoredItemService = monitoredItemService
         this.methodService = methodService
+        this.hasToRepublish = true
     }
 
     /**
      * Restarts the publish pipeline if there are entries and it is not already running.
      * Call this after `updateServices()` to resume notifications on a re-established channel
-     * where the server-side subscriptions are still alive (session reactivation path).
+     * where the server-side subscriptions are still alive (session reactivation path). It first
+     * requests the messages that were lost together with the previous channel.
      */
     restartPublishLoop(): void {
         if (this.isRunning || !this.hasEntries()) return
         this.isRunning = true
+        if (this.hasToRepublish) {
+            void this.resumePublishing(++this.generation)
+        } else {
+            this.startPublishPipeline()
+        }
+    }
+
+    /**
+     * Requests lost messages before any new ones, which could otherwise make the server discard them
+     * (OPC UA Part 4, §6.7).
+     */
+    private async resumePublishing(myGeneration: number): Promise<void> {
+        for (const subscriptionId of [...this.subscriptions.keys()]) {
+            try {
+                await this.republishLostMessages(subscriptionId, myGeneration)
+            } catch (error) {
+                if (this.generation !== myGeneration) return
+                if (isConnectionLost(error) || isTemporary(error)) {
+                    this.stopPublishing(error as Error)
+                    return
+                }
+                this.handleRepublishError(subscriptionId, error as Error)
+            }
+            // The loop may have been stopped, or restarted for another subscription in the meantime.
+            if (this.generation !== myGeneration) return
+        }
+        this.hasToRepublish = false
         this.startPublishPipeline()
+    }
+
+    /** Requests one message after the other, until the server has no more of them. */
+    private async republishLostMessages(subscriptionId: number, myGeneration: number): Promise<void> {
+        while (this.generation === myGeneration && this.subscriptions.has(subscriptionId)) {
+            const sequenceNumber = this.getExpectedSequenceNumber(subscriptionId)
+            const message = await this.subscriptionService.republish(subscriptionId, sequenceNumber)
+            if (this.generation !== myGeneration) return
+            if (message.sequenceNumber !== sequenceNumber) {
+                throw new Error(`The server sent message ${message.sequenceNumber} instead of ${sequenceNumber}`)
+            }
+            this.logger.info(`Received lost message ${sequenceNumber} of subscription ${subscriptionId}`)
+            this.handleMessage(subscriptionId, message, [sequenceNumber])
+        }
+    }
+
+    private handleRepublishError(subscriptionId: number, error: Error): void {
+        const statusCode = getStatusCode(error)
+        if (statusCode === StatusCode.BadSubscriptionIdInvalid) {
+            this.removeSubscription(subscriptionId)
+            this.onSubscriptionsLost?.([subscriptionId], error)
+        } else if (statusCode !== StatusCode.BadMessageNotAvailable) {
+            // Publishing works without it. The server need not support the service.
+            this.logger.warn(`Lost messages of subscription ${subscriptionId} cannot be requested: ${error}`)
+        }
+    }
+
+    private getExpectedSequenceNumber(subscriptionId: number): number {
+        return this.expectedSequenceNumbers.get(subscriptionId) ?? 1
     }
 
     /**
@@ -289,10 +355,12 @@ export class SubscriptionHandler {
     private removeSubscription(subscriptionId: number): void {
         this.subscriptions.delete(subscriptionId)
         this.keepAliveIntervals.delete(subscriptionId)
+        this.expectedSequenceNumbers.delete(subscriptionId)
         this.acknowledgementQueue = this.acknowledgementQueue.filter(ack => ack.subscriptionId !== subscriptionId)
         if (!this.hasEntries()) {
             this.isRunning = false
             this.generation++
+            this.hasToRepublish = false
         }
         this.watchPublishing()
     }
@@ -351,6 +419,9 @@ export class SubscriptionHandler {
             try {
                 response = await this.subscriptionService.publish(acknowledgements)
             } catch (error) {
+                if (isConnectionLost(error)) {
+                    this.returnAcknowledgements(acknowledgements)
+                }
                 // Only the first worker to observe the failure reports it; guard against
                 // duplicate onPublishError calls when multiple pipeline slots fail together.
                 if (!this.isRunning || this.generation !== myGeneration) return
@@ -364,6 +435,13 @@ export class SubscriptionHandler {
         }
     }
 
+    /** Lets the next Publish request send acknowledgements that the server may not have received. */
+    private returnAcknowledgements(acknowledgements: SubscriptionAcknowledgement[]): void {
+        this.acknowledgementQueue.unshift(
+            ...acknowledgements.filter(({ subscriptionId }) => this.subscriptions.has(subscriptionId)),
+        )
+    }
+
     /** Decides how to go on after a worker of the current generation has ended with `error`. */
     private handlePublishError(error: Error, acknowledgements: SubscriptionAcknowledgement[]): void {
         const statusCode = getStatusCode(error)
@@ -371,7 +449,7 @@ export class SubscriptionHandler {
             // The server accepts fewer requests at a time. The client must not send another one
             // before it has answered one of the others (OPC UA Part 4, §5.14.5.3).
             this.workerCount--
-            this.acknowledgementQueue.unshift(...acknowledgements)
+            this.returnAcknowledgements(acknowledgements)
             this.logger.info(`Continuing with ${this.workerCount} Publish requests at a time`)
             return
         }
@@ -383,6 +461,11 @@ export class SubscriptionHandler {
             this.abandonSubscriptions(error)
             return
         }
+        this.stopPublishing(error)
+    }
+
+    /** Stops the loop until there is a new connection. */
+    private stopPublishing(error: Error): void {
         // A closed channel isn't a real failure — it's expected on disconnect or
         // reconnect, so it doesn't warrant an error-level log, unless an error closed it.
         if (error instanceof ChannelClosedError && error.cause === undefined) {
@@ -398,16 +481,33 @@ export class SubscriptionHandler {
     // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.5
     private handlePublishResponse(response: PublishResponse): void {
         const { subscriptionId, availableSequenceNumbers, notificationMessage } = response
+        if (!this.subscriptions.has(subscriptionId) || !notificationMessage) return
+        const { sequenceNumber } = notificationMessage
+        const missedCount = getMissedCount(this.getExpectedSequenceNumber(subscriptionId), sequenceNumber)
+        if (missedCount > 0) {
+            this.logger.warn(`${missedCount} message(s) of subscription ${subscriptionId} before ${sequenceNumber} are lost`)
+        }
+        this.handleMessage(subscriptionId, notificationMessage, availableSequenceNumbers)
+    }
+
+    /** Delivers a message to the application, and prepares its acknowledgement. */
+    private handleMessage(
+        subscriptionId: number,
+        notificationMessage: NotificationMessage,
+        availableSequenceNumbers: number[] | undefined,
+    ): void {
         const entries = this.subscriptions.get(subscriptionId)
         if (!entries) return
-        const notificationDatas = notificationMessage?.notificationData ?? []
-        const seqNumber = notificationMessage?.sequenceNumber
+        const notificationDatas = notificationMessage.notificationData ?? []
+        const seqNumber = notificationMessage.sequenceNumber
 
         // Per spec: only acknowledge sequence numbers that are in availableSequenceNumbers
         // and only for real notification messages (not keep-alive, which have empty notificationData).
         const isKeepAlive = notificationDatas.length === 0
+        // A keep-alive message contains the number of the next message.
+        this.expectedSequenceNumbers.set(subscriptionId, isKeepAlive ? seqNumber : getNextSequenceNumber(seqNumber))
 
-        if (!isKeepAlive && seqNumber !== undefined) {
+        if (!isKeepAlive) {
             // Acknowledge only if the server still lists this sequence number as available.
             const isAvailable = !availableSequenceNumbers || availableSequenceNumbers.includes(seqNumber)
             if (isAvailable) {
@@ -431,7 +531,11 @@ export class SubscriptionHandler {
                     const entry = entries.find(e => !e.isEvent && e.handle === item.clientHandle)
                     if (entry) {
                         const callback = entry.callback as ValueSubscriptionCallback
-                        callback([{ id: entry.id, value: item.value.value?.value }])
+                        try {
+                            callback([{ id: entry.id, value: item.value.value?.value }])
+                        } catch (error) {
+                            this.logger.error(`Subscription callback failed: ${error}`)
+                        }
                     }
                 }
             } else if (typeNodeId.namespace === 0 && (

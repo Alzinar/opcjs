@@ -111,7 +111,7 @@ describe('SubscriptionManager.createSubscription', () => {
   })
 })
 
-describe('SubscriptionManager.deleteSubscriptionsOfSession', () => {
+describe('SubscriptionManager.endSession', () => {
   it('deletes only the subscriptions of the given session', () => {
     const { manager } = makeStack()
     const auth1 = makeAuthToken()
@@ -137,9 +137,9 @@ describe('SubscriptionManager.deleteSubscriptionsOfSession', () => {
     })
 
     expect(manager.count).toBe(2)
-    manager.deleteSubscriptionsOfSession(auth1)
+    manager.endSession(auth1, { deleteSubscriptions: true })
     expect(manager.count).toBe(1)
-    manager.deleteSubscriptionsOfSession(auth2)
+    manager.endSession(auth2, { deleteSubscriptions: true })
     expect(manager.count).toBe(0)
   })
 })

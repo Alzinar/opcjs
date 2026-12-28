@@ -100,7 +100,7 @@ export class OpcUaServer {
   /** Closes every session (and its subscriptions) without notifying the clients. */
   closeAllSessions(): void {
     for (const token of this.sessionManager?.getAuthenticationTokens() ?? []) {
-      this.subscriptionManager?.deleteSubscriptionsOfSession(token)
+      this.subscriptionManager?.endSession(token, { deleteSubscriptions: true })
       this.sessionManager?.closeSession(token)
     }
   }
@@ -148,6 +148,8 @@ export class OpcUaServer {
     this.sessionManager = sessionManager
     const subscriptionManager = new SubscriptionManager(this.addressSpace)
     this.subscriptionManager = subscriptionManager
+    sessionManager.onSessionExpired = (authToken) =>
+      subscriptionManager.endSession(authToken, { deleteSubscriptions: false })
     const subscriptionSvc = new SubscriptionService(subscriptionManager)
     const monitoredItemSvc = new MonitoredItemService(subscriptionManager)
     const sessionSvc = new SessionService(
@@ -178,8 +180,13 @@ export class OpcUaServer {
     )
 
     const accept = (transport: MessageTransport, endpointUrl: string, clientAddress?: string): void => {
-      new ConnectionHandler(transport, endpointUrl, this.config, (req, channelId, security) =>
-        dispatcher.dispatch(req, channelId, security, clientAddress))
+      new ConnectionHandler(
+        transport,
+        endpointUrl,
+        this.config,
+        (req, channelId, security) => dispatcher.dispatch(req, channelId, security, clientAddress),
+        (channelId) => subscriptionManager.onChannelClosed(channelId),
+      )
     }
     // The URLs are read when a client connects, as the listeners only know their ports then.
     if (this.config.allowWebSocket) {

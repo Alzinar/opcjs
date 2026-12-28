@@ -44,6 +44,8 @@ export class ConnectionHandler {
     endpointUrl: string,
     configuration: ConfigurationServer,
     serviceHandler: ServerServiceHandler,
+    /** Called when the secure channel has ended, if there was one. */
+    onChannelClosed?: (channelId: number) => void,
   ) {
     this.logger.info('New connection handler created')
 
@@ -106,7 +108,7 @@ export class ConnectionHandler {
     scChunkReader.readable.pipeTo(scTypeDecoder.writable).catch(onPipelineClosed)
 
     // ── SecureChannelServer drives the request/response loop ───────────────
-    new SecureChannelServer(scContext, scTypeDecoder, scTypeEncoder, serviceHandler)
+    new SecureChannelServer(scContext, scTypeDecoder, scTypeEncoder, serviceHandler, onChannelClosed)
 
     this.logger.debug('Connection pipeline established')
   }

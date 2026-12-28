@@ -249,9 +249,9 @@ Documented values for the Core 2022 Server Facet's "Documentation – Core Capac
 | Concurrent Sessions | 100 (`ServerCapabilities.MaxSessions`) |
 | Browse/BrowseNext continuation points per session | Unbounded in practice; advertised as 10 (`ServerCapabilities.MaxBrowseContinuationPoints`) |
 | Concurrent Subscriptions | Unbounded (no configured cap yet) |
-| Concurrent Publish requests | Unbounded (no configured cap yet) |
+| Concurrent Publish requests per Session | 10, or two per Subscription if that is more |
 | MonitoredItems per Subscription | Unbounded (no configured cap yet) |
-| Retransmission queue size | Unbounded (no configured cap yet) |
+| Retransmission queue size per Subscription | Twice the number of concurrent Publish requests |
 | Sampled MonitoredItem queue size | 100 (`ServerCapabilities.MaxMonitoredItemsQueueSize`) |
 | Event queue size per MonitoredItem | 1000 |
 | Methods per Call request | 1000 (`OperationLimits.MaxNodesPerMethodCall`) |

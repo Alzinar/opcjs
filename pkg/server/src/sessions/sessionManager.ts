@@ -68,6 +68,8 @@ export class SessionManager {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly logger: ILogger
   private readonly userAuthenticator: SessionUserAuthenticator
+  /** Called when a session ends because its client has not sent anything for too long. */
+  onSessionExpired?: (authToken: NodeId) => void
 
   constructor(private readonly config: ConfigurationServer) {
     this.userAuthenticator = new SessionUserAuthenticator(config)
@@ -336,6 +338,7 @@ export class SessionManager {
       this.sessions.delete(key)
       this.timers.delete(key)
       this.logger.debug(`Session timed out and removed: ${session.sessionId.toString()}`)
+      this.onSessionExpired?.(session.authenticationToken)
     }, session.revisedTimeoutMs)
     this.timers.set(key, timer)
   }

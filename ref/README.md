@@ -138,7 +138,7 @@ no manual server setup is required.
 | lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and does not reconnect again because of the lost subscriptions; it can subscribe again |
 | forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two through the relay `busyEndpoint.ts`) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
 | attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
-| publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
+| publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyFirstMessage`, `verifyAcknowledgementResults`, `verifyIdleSubscriptionsKept`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
 | subscribe | `verifySubscribeChangingNumber` | Data-change subscription on `Integer` |
 | detect shutdown | `verifyDetectShutdown` | ServerStatus shutdown announcement and reconnect |

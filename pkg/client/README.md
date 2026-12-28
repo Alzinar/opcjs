@@ -322,6 +322,7 @@ be retried.
 ### Subscription limits
 
 - Subscriptions survive a reconnect as long as the server still has the session. If the client has to create a new session, or if the server reports that it has no subscription any more, they are lost: the client logs an error, and their callbacks are not called any more. Call `subscribe()` again.
+- After such a reconnect, the client first requests the notifications that were lost with the connection (`Republish`, OPC UA Part 4 §6.7), so none are missing unless the queues of the server overflow meanwhile. If some are lost for good, it logs a warning.
 - A subscription is created for the batch of NodeIds supplied to either method.
 - Value and event monitoring are mutually exclusive on the same subscription.
 - The client currently does not expose modify, transfer, or republish.

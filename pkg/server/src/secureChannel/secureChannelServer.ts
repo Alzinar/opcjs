@@ -65,6 +65,8 @@ export class SecureChannelServer {
   private lastClientNonce?: Uint8Array
   /** Negotiates the keys of all tokens; created with the first one. */
   private keyAgreement?: KeyAgreement
+  /** Whether the channel has ended, so that nobody would receive a response. */
+  private isClosed = false
 
   /** Process incoming decoded message frames until the stream closes. */
   private async processRequests(): Promise<void> {
@@ -91,6 +93,11 @@ export class SecureChannelServer {
       this.context.onReceiveError?.(err)
       // Closes the connection, as nobody would answer further requests.
       await this.reader.cancel(err).catch(() => undefined)
+    } finally {
+      this.isClosed = true
+      if (this.context.channelId !== 0) {
+        this.onClosed?.(this.context.channelId)
+      }
     }
   }
 
@@ -239,6 +246,11 @@ export class SecureChannelServer {
       return
     }
 
+    if (this.isClosed) {
+      this.logger.debug('Response not sent, as the channel has been closed')
+      return
+    }
+
     const responseMsg = new MsgSymmetric(
       new ScMsgHeader(MsgTypeFinal, 0, this.context.channelId),
       // Token and sequence number are assigned by SecureChannelMessageEncoder.
@@ -269,6 +281,8 @@ export class SecureChannelServer {
     writerTransform: SecureChannelTypeEncoder,
     /** Called for every MSG service request after the secure channel is established. */
     private readonly serviceHandler: ServerServiceHandler,
+    /** Called when the channel has ended, if it was open. */
+    private readonly onClosed?: (channelId: number) => void,
   ) {
     this.reader = readerTransform.readable.getReader() as ReadableStreamDefaultReader<ScMsgBase>
     this.writer = writerTransform.writable.getWriter() as WritableStreamDefaultWriter<ScMsgBase>

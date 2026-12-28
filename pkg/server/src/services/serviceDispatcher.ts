@@ -183,7 +183,7 @@ export class ServiceDispatcher {
       return this.subscriptionSvc.setPublishingMode(request, authToken)
     }
     if (request instanceof PublishRequest) {
-      return this.subscriptionSvc.publish(request, authToken)
+      return this.subscriptionSvc.publish(request, authToken, channelId)
     }
     if (request instanceof RepublishRequest) {
       return this.subscriptionSvc.republish(request, authToken)

@@ -10,10 +10,8 @@ import {
   type MonitoredItemNotification,
   NotificationMessage,
   PublishResponse,
-  ResponseHeader,
   StatusChangeNotification,
   StatusCode,
-  StatusCodeToString,
   getLogger,
 } from 'opcjs-base'
 
@@ -25,7 +23,7 @@ import { makeResponseHeader } from '../services/responseHeader.js'
 import type { DataChangeDetector } from './dataChangeDetector.js'
 import { EventMonitoredItem, type EventMonitoredItemArgs } from './eventMonitoredItem.js'
 import { MonitoredItem } from './monitoredItem.js'
-import type { PublishRequestQueue } from './publishRequestQueue.js'
+import { answer, type PendingPublishRequest, type Publisher, type PublishRequestQueue } from './publishRequestQueue.js'
 
 /** Default revision bounds for `requestedPublishingInterval` (ms). OPC UA Part 4 §5.14.2. */
 const MIN_PUBLISHING_INTERVAL_MS = 50
@@ -33,53 +31,46 @@ const MAX_PUBLISHING_INTERVAL_MS = 3_600_000
 
 /** Default bounds for the subscription lifetime counter. */
 const MIN_KEEP_ALIVE_COUNT = 1
-const MAX_KEEP_ALIVE_COUNT = 0x7fff_ffff
 const MIN_LIFETIME_COUNT = 3
 const MAX_LIFETIME_COUNT = 0x7fff_ffff
+/** The lifetime has to be at least three times as long (Part 4 §5.14.2.2). */
+const MAX_KEEP_ALIVE_COUNT = Math.floor(MAX_LIFETIME_COUNT / 3)
 
-/** Maximum NotificationMessages retained for republish (Part 4 §5.14.5). */
-const MAX_RETAINED_NOTIFICATIONS = 16
+/** NotificationMessages kept for Republish, per Publish request that can be queued (Part 4 §5.14.1.1). */
+const RETAINED_MESSAGES_PER_REQUEST = 2
 
-/**
- * Callback signature used by {@link Subscription} to deliver the response of a
- * waiting `PublishRequest`. The dispatcher returns the response through this
- * callback exactly once.
- */
-export type PublishCallback = (response: PublishResponse) => void
+const MAX_SEQUENCE_NUMBER = 0xffff_ffff
 
 /**
  * Server-side state for a single OPC UA Subscription.
  *
- * Implements a simplified — but spec-compliant — variant of the publishing
- * state machine described in Part 4 §5.14.1:
+ * Implements the state table of Part 4 §5.14.1.2. In every publishing cycle, it samples its items and
+ * sends a message if
+ *  - there are Notifications, unless publishing is disabled,
+ *  - it is the first cycle, so that the client knows that the Subscription works, or
+ *  - nothing was sent for `maxKeepAliveCount` cycles.
  *
- * ```
- *  every publishingInterval:
- *    sample all monitored items
- *    if notifications are queued AND a publish request is waiting:
- *       send NotificationMessage and reset keep-alive counter
- *    else if keep-alive counter >= maxKeepAliveCount AND a publish request is waiting:
- *       send empty keep-alive NotificationMessage and reset keep-alive counter
- *    else:
- *       increment keep-alive / lifetime counters
- *
- *  if lifetime counter >= lifetimeCount:
- *    fire onExpired() — the manager removes the subscription
- * ```
+ * Messages are responses to the Publish requests of the Session ({@link PublishRequestQueue}). If there
+ * is none, the Subscription is late and answers the next one at once. After `lifetimeCount` cycles
+ * without any request or other sign of the client, it ends.
  *
  * Sampling intervals are revised to `publishingInterval` to keep timer
  * bookkeeping minimal; this is permitted by the spec because the server
  * may revise any client request.
  */
-export class Subscription {
+export class Subscription implements Publisher {
   private readonly logger: ILogger
   private readonly monitoredItems = new Map<number, MonitoredItem | EventMonitoredItem>()
   /** Retained notification messages for potential Republish requests. */
   private readonly retained: NotificationMessage[] = []
-  /** Tick counter since the last NotificationMessage or keep-alive was sent. */
+  /** Cycles since the last message. */
   private keepAliveCounter = 0
-  /** Tick counter since the last interaction (PublishRequest or NotificationMessage sent). */
+  /** Cycles since the last sign of the client. */
   private lifetimeCounter = 0
+  /** Whether the client knows that the Subscription works. */
+  private hasSentMessage = false
+  /** Whether a message is due, but there was no Publish request for it. */
+  private isLate = false
   /** Next NotificationMessage sequence number to assign (starts at 1, Part 4 §7.32). */
   private nextSequenceNumber = 1
   /** Next monitored-item ID to assign within this subscription. */
@@ -97,10 +88,10 @@ export class Subscription {
     public revisedPublishingInterval: number,
     public revisedMaxKeepAliveCount: number,
     public revisedLifetimeCount: number,
-    public readonly maxNotificationsPerPublish: number,
-    public publishingEnabled: boolean,
-    public readonly priority: number,
-    /** Session-scoped queue of parked Publish requests, shared with sibling Subscriptions of the same session. */
+    public maxNotificationsPerPublish: number,
+    private publishingEnabled: boolean,
+    public priority: number,
+    /** Publish requests of the Session, shared with its other Subscriptions. */
     private readonly publishQueue: PublishRequestQueue,
     private readonly addressSpace: IAddressSpace,
     /** Invoked when the subscription lifetime expires; the manager removes us. */
@@ -132,19 +123,20 @@ export class Subscription {
   }
 
   /**
-   * Applies revised parameters from a ModifySubscription request and re-arms
-   * the publishing timer so the new `publishingInterval` takes effect
-   * immediately (Part 4 §5.14.3.1: "Changes to the Subscription settings
-   * shall be applied immediately"). The keep-alive and lifetime counters are
-   * reset since they are measured against the (possibly new) interval.
+   * Applies the parameters of a ModifySubscription request and re-arms the publishing timer, so that
+   * they take effect immediately (Part 4 §5.14.3.1).
    */
-  modify(revised: RevisedSubscriptionParameters): void {
+  modify(revised: RevisedSubscriptionParameters, maxNotificationsPerPublish: number, priority: number): void {
     if (this.disposed) return
     this.revisedPublishingInterval = revised.publishingInterval
     this.revisedMaxKeepAliveCount = revised.maxKeepAliveCount
     this.revisedLifetimeCount = revised.lifetimeCount
-    this.keepAliveCounter = 0
-    this.lifetimeCounter = 0
+    this.maxNotificationsPerPublish = maxNotificationsPerPublish
+    this.priority = priority
+    if (this.keepAliveCounter >= revised.maxKeepAliveCount) {
+      this.keepAliveCounter = 0
+    }
+    this.resetLifetime()
     this.stopTimer()
     this.start()
     this.logger.debug(
@@ -152,21 +144,31 @@ export class Subscription {
     )
   }
 
+  /** Enables or disables NotificationMessages. The items are sampled and keep-alives are sent in any case. */
+  setPublishingEnabled(isEnabled: boolean): void {
+    this.publishingEnabled = isEnabled
+    if (!this.isLate) {
+      // What did not fit into the last message is not sent before the next cycle (§5.14.1.2, row 19).
+      this.publishQueue.stopWaiting(this)
+    }
+  }
+
+  /** To be called for every sign of the client that concerns this Subscription (Part 4 §5.14.1.1). */
+  resetLifetime(): void {
+    this.lifetimeCounter = 0
+  }
+
   /**
    * Stops the publishing timer. Idempotent.
    *
-   * Does not touch the session-scoped {@link PublishRequestQueue}: sibling
-   * Subscriptions of the same session may still be able to serve parked
-   * Publish requests. `SubscriptionManager` drains the queue once the last
-   * Subscription of a session is removed.
+   * Leaves the Publish requests to the other Subscriptions of the Session. `SubscriptionManager`
+   * answers them once the last Subscription is removed.
    */
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    if (this.timer !== undefined) {
-      clearInterval(this.timer)
-      this.timer = undefined
-    }
+    this.stopTimer()
+    this.publishQueue.stopWaiting(this)
   }
 
   // ── Monitored item management ──────────────────────────────────────────
@@ -285,51 +287,26 @@ export class Subscription {
   // ── Publish request handling ──────────────────────────────────────────
 
   /**
-   * Enqueues a Publish request callback.  Acknowledgements are processed
-   * immediately to discard retained NotificationMessages.
-   *
-   * If there are queued notifications they are flushed to the callback
-   * synchronously; otherwise the callback is parked on the session-scoped
-   * {@link PublishRequestQueue} (Subscription Publish Basic /
-   * PublishRequest Queue Overflow CUs).
+   * Sends the next message in response to `request`, and more of them if there are more Notifications
+   * than fit into one, as long as there are requests (Part 4 §5.14.1.4, ReturnNotifications).
    */
-  enqueuePublishCallback(
-    requestHandle: number,
-    acknowledged: number[],
-    publishCallback: PublishCallback,
-  ): void {
-    if (this.disposed) {
-      publishCallback(this.buildStatusChangeResponse(requestHandle, StatusCode.BadSessionClosed))
-      return
+  publish(request: PendingPublishRequest): void {
+    this.isLate = false
+    let next: PendingPublishRequest | undefined = request
+    while (next !== undefined) {
+      answer(next, this.createNextMessage())
+      if (!this.hasPendingNotifications()) return
+      next = this.publishQueue.take()
     }
-    this.processAcknowledgements(acknowledged)
-    // Reset lifetime: client is alive.
-    this.lifetimeCounter = 0
-
-    // Wrap so we can re-use response building.
-    const wrapped: PublishCallback = (response) => {
-      // Always echo the originating requestHandle in the response header.
-      if (response.responseHeader !== undefined) {
-        response.responseHeader.requestHandle = requestHandle
-      }
-      publishCallback(response)
-    }
-
-    if (this.hasPendingNotifications()) {
-      this.sendNotificationMessage(wrapped)
-    } else {
-      this.publishQueue.enqueue(requestHandle, wrapped)
-    }
+    this.publishQueue.wait(this)
   }
 
-  /** Removes any retained NotificationMessage whose sequenceNumber the client has acknowledged. */
-  processAcknowledgements(acknowledged: number[]): void {
-    if (acknowledged.length === 0) return
-    for (let i = this.retained.length - 1; i >= 0; i--) {
-      if (acknowledged.includes(this.retained[i].sequenceNumber)) {
-        this.retained.splice(i, 1)
-      }
-    }
+  /** Forgets a NotificationMessage that the client has received. */
+  acknowledge(sequenceNumber: number): StatusCode {
+    const index = this.retained.findIndex(message => message.sequenceNumber === sequenceNumber)
+    if (index < 0) return StatusCode.BadSequenceNumberUnknown
+    this.retained.splice(index, 1)
+    return StatusCode.Good
   }
 
   /**
@@ -346,39 +323,37 @@ export class Subscription {
   private onPublishingTick(): void {
     if (this.disposed) return
 
-    if (this.publishingEnabled) {
-      for (const mi of this.monitoredItems.values()) {
-        if (mi instanceof MonitoredItem) mi.sample(this.addressSpace)
-      }
-      // Also true for Events, and for what did not fit into the last NotificationMessage.
-      if (this.hasPendingNotifications() && !this.publishQueue.isEmpty) {
-        const cb = this.publishQueue.dequeue()!
-        this.sendNotificationMessage(cb)
-        return
-      }
+    for (const mi of this.monitoredItems.values()) {
+      if (mi instanceof MonitoredItem) mi.sample(this.addressSpace)
+    }
+
+    this.lifetimeCounter = this.publishQueue.hasRequest() ? 0 : this.lifetimeCounter + 1
+    if (this.lifetimeCounter >= this.revisedLifetimeCount) {
+      this.expire()
+      return
     }
 
     this.keepAliveCounter += 1
-    this.lifetimeCounter += 1
+    const isMessageDue =
+      this.hasPendingNotifications() ||
+      !this.hasSentMessage ||
+      this.keepAliveCounter >= this.revisedMaxKeepAliveCount
+    if (!isMessageDue || this.isLate) return
 
-    // Send keep-alive when allowed AND a publish request is waiting.
-    if (this.keepAliveCounter >= this.revisedMaxKeepAliveCount && !this.publishQueue.isEmpty) {
-      const cb = this.publishQueue.dequeue()!
-      this.sendKeepAlive(cb)
-      this.keepAliveCounter = 0
+    const request = this.publishQueue.take()
+    if (request === undefined) {
+      this.isLate = true
+      this.publishQueue.wait(this)
+    } else {
+      this.publish(request)
     }
+  }
 
-    if (this.lifetimeCounter >= this.revisedLifetimeCount) {
-      this.logger.warn(
-        `Subscription ${this.subscriptionId} lifetime expired — sending StatusChangeNotification`,
-      )
-      // Notify any waiting client of the expiry, then ask the manager to drop us.
-      const cb = this.publishQueue.dequeue()
-      if (cb !== undefined) {
-        cb(this.buildStatusChangeResponse(0, StatusCode.BadTimeout))
-      }
-      this.onExpired(this.subscriptionId)
-    }
+  /** Ends the Subscription because the client seems to be gone, but tells it in case it is not. */
+  private expire(): void {
+    this.logger.warn(`Subscription ${this.subscriptionId} lifetime expired`)
+    this.publishQueue.sendStatusChange(this.createStatusChange(StatusCode.BadTimeout))
+    this.onExpired(this.subscriptionId)
   }
 
   // ── Response construction helpers ─────────────────────────────────────
@@ -391,7 +366,21 @@ export class Subscription {
     return false
   }
 
-  private sendNotificationMessage(publishCallback: PublishCallback): void {
+  /** Creates a NotificationMessage, or a keep-alive if there is nothing to report. */
+  private createNextMessage(): PublishResponse {
+    this.hasSentMessage = true
+    this.keepAliveCounter = 0
+    this.resetLifetime()
+    const message = this.hasPendingNotifications()
+      ? this.createNotificationMessage()
+      : this.createMessage(this.nextSequenceNumber, []) // Does not use up the number (Part 4 §5.14.1.1).
+    this.logger.debug(
+      `Sending message ${message.sequenceNumber} of subscription ${this.subscriptionId}`,
+    )
+    return this.buildPublishResponse(message)
+  }
+
+  private createNotificationMessage(): NotificationMessage {
     const changes: MonitoredItemNotification[] = []
     const events: EventFieldList[] = []
     let remaining = this.maxNotificationsPerPublish
@@ -408,29 +397,27 @@ export class Subscription {
       }
     }
 
-    const msg = new NotificationMessage()
-    msg.sequenceNumber = this.nextSequenceNumber++
-    msg.publishTime = new Date()
-    msg.notificationData = makeNotificationData(changes, events)
-
-    this.retainNotification(msg)
-    this.keepAliveCounter = 0
-    this.lifetimeCounter = 0
-
-    publishCallback(this.buildPublishResponse(msg))
-    this.logger.debug(
-      `Sent NotificationMessage seq=${msg.sequenceNumber} items=${changes.length + events.length}`,
-    )
+    const message = this.createMessage(this.takeSequenceNumber(), makeNotificationData(changes, events))
+    this.retained.push(message)
+    if (this.retained.length > RETAINED_MESSAGES_PER_REQUEST * this.publishQueue.capacity) {
+      this.retained.shift()
+    }
+    return message
   }
 
-  private sendKeepAlive(publishCallback: PublishCallback): void {
-    const msg = new NotificationMessage()
-    msg.sequenceNumber = this.nextSequenceNumber  // Keep-alive re-uses next seq (not yet assigned).
-    msg.publishTime = new Date()
-    msg.notificationData = []
-    // Keep-alive messages MUST NOT consume a sequence number and MUST NOT be retained.
-    publishCallback(this.buildPublishResponse(msg))
-    this.logger.debug(`Sent keep-alive on subscription ${this.subscriptionId}`)
+  private createMessage(sequenceNumber: number, notificationData: ExtensionObject[]): NotificationMessage {
+    const message = new NotificationMessage()
+    message.sequenceNumber = sequenceNumber
+    message.publishTime = new Date()
+    message.notificationData = notificationData
+    return message
+  }
+
+  private takeSequenceNumber(): number {
+    const sequenceNumber = this.nextSequenceNumber
+    // 0 is never used (Part 4 §5.14.1.1).
+    this.nextSequenceNumber = sequenceNumber === MAX_SEQUENCE_NUMBER ? 1 : sequenceNumber + 1
+    return sequenceNumber
   }
 
   private buildPublishResponse(message: NotificationMessage): PublishResponse {
@@ -445,39 +432,13 @@ export class Subscription {
     return response
   }
 
-  private buildStatusChangeResponse(
-    requestHandle: number,
-    status: StatusCode,
-  ): PublishResponse {
-    const scn = new StatusChangeNotification()
-    scn.status = status
-    scn.diagnosticInfo = new DiagnosticInfo()
-
-    const msg = new NotificationMessage()
-    msg.sequenceNumber = this.nextSequenceNumber++
-    msg.publishTime = new Date()
-    msg.notificationData = [ExtensionObject.newBinary(scn)]
-
-    const response = new PublishResponse()
-    const header: ResponseHeader = makeResponseHeader(requestHandle)
-    response.responseHeader = header
-    response.subscriptionId = this.subscriptionId
-    response.availableSequenceNumbers = []
-    response.moreNotifications = false
-    response.notificationMessage = msg
-    response.results = []
-    response.diagnosticInfos = []
-    this.logger.debug(
-      `Sent StatusChangeNotification ${StatusCodeToString(status)} on subscription ${this.subscriptionId}`,
+  private createStatusChange(status: StatusCode): PublishResponse {
+    const notification = new StatusChangeNotification()
+    notification.status = status
+    notification.diagnosticInfo = new DiagnosticInfo()
+    return this.buildPublishResponse(
+      this.createMessage(this.takeSequenceNumber(), [ExtensionObject.newBinary(notification)]),
     )
-    return response
-  }
-
-  private retainNotification(msg: NotificationMessage): void {
-    this.retained.push(msg)
-    if (this.retained.length > MAX_RETAINED_NOTIFICATIONS) {
-      this.retained.shift()
-    }
   }
 }
 
@@ -524,6 +485,7 @@ export type RevisedSubscriptionParameters = {
  * (Part 4 §5.14.2 — Server may revise any value the client requests).
  *
  * Rules:
+ *  - A publishingInterval or maxKeepAliveCount of 0 requests the smallest one.
  *  - Clamp publishingInterval into [{@link MIN_PUBLISHING_INTERVAL_MS}, {@link MAX_PUBLISHING_INTERVAL_MS}].
  *  - Clamp maxKeepAliveCount and lifetimeCount into safe positive bounds.
  *  - Ensure lifetimeCount >= 3 × maxKeepAliveCount (Part 4 §5.14.2.4).
@@ -534,17 +496,11 @@ export function reviseSubscriptionParameters(args: {
   lifetimeCount: number
 }): RevisedSubscriptionParameters {
   const publishingInterval = clamp(
-    isFinite(args.publishingInterval) && args.publishingInterval > 0
-      ? args.publishingInterval
-      : 1000,
+    Number.isNaN(args.publishingInterval) ? MIN_PUBLISHING_INTERVAL_MS : args.publishingInterval,
     MIN_PUBLISHING_INTERVAL_MS, // todo: should be passed by configuration
     MAX_PUBLISHING_INTERVAL_MS,
   )
-  const maxKeepAliveCount = clamp(
-    args.maxKeepAliveCount > 0 ? args.maxKeepAliveCount : 10,
-    MIN_KEEP_ALIVE_COUNT,
-    MAX_KEEP_ALIVE_COUNT,
-  )
+  const maxKeepAliveCount = clamp(args.maxKeepAliveCount, MIN_KEEP_ALIVE_COUNT, MAX_KEEP_ALIVE_COUNT)
   const minLifetime = 3 * maxKeepAliveCount
   const lifetimeCount = clamp(
     Math.max(args.lifetimeCount, minLifetime),

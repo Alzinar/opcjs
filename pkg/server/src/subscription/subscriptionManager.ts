@@ -9,8 +9,22 @@ import {
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import type { ServerEvent } from '../events/serverEvent.js'
-import { PublishRequestQueue } from './publishRequestQueue.js'
-import { Subscription, reviseSubscriptionParameters } from './subscription.js'
+import {
+  answer,
+  makePublishError,
+  type PendingPublishRequest,
+  PublishRequestQueue,
+} from './publishRequestQueue.js'
+import {
+  type RevisedSubscriptionParameters,
+  Subscription,
+  reviseSubscriptionParameters,
+} from './subscription.js'
+
+/** Limit for clients that do not set one. More Notifications are split into several messages. */
+const DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH = 1000
+
+const MAX_SUBSCRIPTION_ID = 0xffff_ffff
 
 /**
  * Owns all live {@link Subscription} instances of a server.
@@ -26,8 +40,11 @@ export class SubscriptionManager {
   private readonly bySession = new Map<string, Set<number>>()
   /** authToken.toString() → the session's shared Publish-request queue (Part 4 §5.14.5). */
   private readonly publishQueues = new Map<string, PublishRequestQueue>()
-  /** Monotonically increasing subscriptionId counter. */
-  private nextSubscriptionId = 1
+  /**
+   * Starts at a random ID, so that clients do not mistake a Subscription for one they had before the
+   * server was restarted (Part 4 §5.14.2.2).
+   */
+  private nextSubscriptionId = 1 + Math.floor(Math.random() * 0x7fff_ffff)
 
   constructor(public readonly addressSpace: IAddressSpace) {
     this.logger = getLogger('subscription.SubscriptionManager')
@@ -53,7 +70,7 @@ export class SubscriptionManager {
       lifetimeCount: args.requestedLifetimeCount,
     })
 
-    const subscriptionId = this.nextSubscriptionId++
+    const subscriptionId = this.takeSubscriptionId()
     const tokenKey = args.ownerAuthToken.toString()
 
     let publishQueue = this.publishQueues.get(tokenKey)
@@ -68,7 +85,7 @@ export class SubscriptionManager {
       revised.publishingInterval,
       revised.maxKeepAliveCount,
       revised.lifetimeCount,
-      args.maxNotificationsPerPublish > 0 ? args.maxNotificationsPerPublish : 1000,
+      args.maxNotificationsPerPublish || DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH,
       args.publishingEnabled,
       args.priority,
       publishQueue,
@@ -83,11 +100,64 @@ export class SubscriptionManager {
       this.bySession.set(tokenKey, owned)
     }
     owned.add(subscriptionId)
+    publishQueue.subscriptionCount = owned.size
 
     this.logger.debug(
       `Subscription ${subscriptionId} created (publishingInterval=${revised.publishingInterval}ms)`,
     )
     return subscription
+  }
+
+  /** Applies the parameters of a ModifySubscription request, and returns the revised ones. */
+  modifySubscription(
+    subscription: Subscription,
+    requested: RevisedSubscriptionParameters,
+    maxNotificationsPerPublish: number,
+    priority: number,
+  ): RevisedSubscriptionParameters {
+    const revised = reviseSubscriptionParameters(requested)
+    subscription.modify(
+      revised,
+      maxNotificationsPerPublish || DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH,
+      priority,
+    )
+    return revised
+  }
+
+  private takeSubscriptionId(): number {
+    let id = this.nextSubscriptionId
+    while (id === 0 || this.subscriptions.has(id)) {
+      id = id === MAX_SUBSCRIPTION_ID ? 1 : id + 1
+    }
+    this.nextSubscriptionId = id === MAX_SUBSCRIPTION_ID ? 1 : id + 1
+    return id
+  }
+
+  /**
+   * Answers a Publish request as soon as one of the Subscriptions of the Session has something to
+   * send, or at once with `Bad_NoSubscription` if there is none (Part 4 §5.14.5).
+   */
+  publish(authToken: NodeId, request: PendingPublishRequest): void {
+    const key = authToken.toString()
+    const queue = this.publishQueues.get(key)
+    if (queue === undefined) {
+      answer(request, makePublishError(StatusCode.BadNoSubscription))
+      return
+    }
+    queue.add(request)
+    this.removeUnusedQueue(key, queue)
+  }
+
+  /** To be called when a Session uses another channel, as the previous one cannot transport responses. */
+  onChannelChanged(authToken: NodeId, channelId: number): void {
+    this.publishQueues.get(authToken.toString())?.discard((id) => id !== channelId)
+  }
+
+  /** To be called when a channel has ended. Its Session may continue on another one. */
+  onChannelClosed(channelId: number): void {
+    for (const queue of this.publishQueues.values()) {
+      queue.discard((id) => id === channelId)
+    }
   }
 
   /** Returns the subscription, or undefined if not found. */
@@ -99,11 +169,15 @@ export class SubscriptionManager {
    * Returns the subscription if it exists and belongs to the given session.
    * Returns undefined otherwise (the caller must convert to the appropriate
    * service-result StatusCode).
+   *
+   * Only for service calls of the client: they prove that it still uses the Subscription, which
+   * therefore starts its lifetime again (Part 4 §5.14.1.1).
    */
   getOwned(subscriptionId: number, ownerAuthToken: NodeId): Subscription | undefined {
     const sub = this.subscriptions.get(subscriptionId)
     if (sub === undefined) return undefined
     if (sub.ownerAuthToken !== ownerAuthToken.toString()) return undefined
+    sub.resetLifetime()
     return sub
   }
 
@@ -121,10 +195,13 @@ export class SubscriptionManager {
     const owned = this.bySession.get(sub.ownerAuthToken)
     if (owned !== undefined) {
       owned.delete(subscriptionId)
+      const queue = this.publishQueues.get(sub.ownerAuthToken)
+      if (queue !== undefined) {
+        queue.subscriptionCount = owned.size
+        this.removeUnusedQueue(sub.ownerAuthToken, queue)
+      }
       if (owned.size === 0) {
         this.bySession.delete(sub.ownerAuthToken)
-        this.publishQueues.get(sub.ownerAuthToken)?.drain(StatusCode.BadNoSubscription)
-        this.publishQueues.delete(sub.ownerAuthToken)
       }
     }
     this.logger.debug(`Subscription ${subscriptionId} deleted`)
@@ -132,25 +209,27 @@ export class SubscriptionManager {
   }
 
   /**
-   * Deletes every subscription owned by the given session.  Invoked from the
-   * session-close path so terminated sessions don't leak subscriptions.
+   * To be called when a Session has ended. Its Publish requests are answered with
+   * `Bad_SessionClosed` (Part 4 §5.7.4.1). Subscriptions that are not deleted end with their lifetime.
    */
-  deleteSubscriptionsOfSession(authToken: NodeId): void {
-    const tokenKey = authToken.toString()
-    const owned = this.bySession.get(tokenKey)
-    if (owned === undefined) return
-    for (const id of [...owned]) {
-      this.deleteSubscription(id)
+  endSession(authToken: NodeId, { deleteSubscriptions }: { deleteSubscriptions: boolean }): void {
+    const key = authToken.toString()
+    const owned = this.bySession.get(key) ?? new Set()
+    this.publishQueues.get(key)?.drain(StatusCode.BadSessionClosed)
+    this.publishQueues.delete(key)
+    this.bySession.delete(key)
+    if (deleteSubscriptions) {
+      for (const id of owned) {
+        this.deleteSubscription(id)
+      }
     }
   }
 
-  /** Iterates every live subscription owned by the given session. */
-  forEachOwned(authToken: NodeId, cb: (sub: Subscription) => void): void {
-    const owned = this.bySession.get(authToken.toString())
-    if (owned === undefined) return
-    for (const id of owned) {
-      const sub = this.subscriptions.get(id)
-      if (sub !== undefined) cb(sub)
+  /** Removes the queue of a Session without Subscriptions, unless the client has yet to be told why. */
+  private removeUnusedQueue(key: string, queue: PublishRequestQueue): void {
+    if (queue.subscriptionCount === 0 && !queue.hasStatusChanges) {
+      queue.drain(StatusCode.BadNoSubscription)
+      this.publishQueues.delete(key)
     }
   }
 

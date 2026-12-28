@@ -96,7 +96,7 @@ export async function verifyConnectionReplaced(
     });
 }
 
-/** With a subscription, notifications arrive again after the loss. */
+/** With a subscription, notifications arrive again after the loss, and none of them is missing. */
 export async function verifySubscriptionResumed(
     endpointUrl: string,
     proxyPort: number,
@@ -104,13 +104,15 @@ export async function verifySubscriptionResumed(
     loseConnection: (proxy: SendCommand) => Promise<unknown>,
 ): Promise<void> {
     await withClient(endpointUrl, proxyPort, control, async (client, proxy) => {
-        let notificationCount = 0;
-        await client.subscribe([integerNodeId], () => { notificationCount++; }, {
+        const values: number[] = [];
+        await client.subscribe([integerNodeId], ([{ value }]) => { values.push(Number(value)); }, {
             requestedPublishingInterval: 100,
+            // Every change is reported, whenever it happens.
+            samplingInterval: 0,
         });
         const expectNotifications = async (): Promise<void> => {
-            const countBefore = notificationCount;
-            await vi.waitFor(() => expect(notificationCount).toBeGreaterThan(countBefore + 1), {
+            const countBefore = values.length;
+            await vi.waitFor(() => expect(values.length).toBeGreaterThan(countBefore + 1), {
                 timeout: RECOVERY_TIMEOUT_MS,
             });
         };
@@ -119,6 +121,8 @@ export async function verifySubscriptionResumed(
         await expectReplaced(client, proxy, control, () => loseConnection(proxy));
 
         await expectNotifications();
+        // The RefServers increment Integer by 1.
+        expect(values).toEqual(values.map((_value, index) => values[0] + index));
     });
 }
 
