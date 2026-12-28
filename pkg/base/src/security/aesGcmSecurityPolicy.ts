@@ -59,9 +59,12 @@ export function createAesGcmSecurityPolicy(
     createKeyAgreement: (role) => new EphemeralKeyAgreement(role, parameters),
 
     getSignatureLength: (local) => signature.getSignatureLength(local.signingKey),
+    getRemoteSignatureLength: async (certificate) =>
+      signature.getSignatureLength(await signature.importPublicKey(certificate)),
     sign: (local, data) => signature.sign(local.signingKey, data),
     verify: async (certificate, data, received) =>
       signature.verify(await signature.importPublicKey(certificate), data, received),
     encrypt: () => Promise.reject(new Error(`${name} does not encrypt with certificates.`)),
+    decrypt: () => Promise.reject(new Error(`${name} does not encrypt with certificates.`)),
   }
 }

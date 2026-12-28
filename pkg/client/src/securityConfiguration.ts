@@ -62,6 +62,18 @@ export type SecurityConfiguration = {
   allowSecurityPolicyNone?: boolean
 
   /**
+   * Send passwords and issued tokens in clear text, if the server demands it on a channel without
+   * security. Anyone who can read the network traffic can then read them as well, unless it is
+   * encrypted in another way, e.g. by TLS (`opc.wss://`).
+   *
+   * Clear text is always allowed with `SignAndEncrypt`, where the channel encrypts it, and never
+   * with `Sign`.
+   *
+   * Default: `false` (`connect()` throws instead).
+   */
+  allowUnencryptedUserTokens?: boolean
+
+  /**
    * Required `MessageSecurityMode` for the secure channel.
    *
    * `Sign` and `SignAndEncrypt` make `connect()` look for a matching endpoint, like

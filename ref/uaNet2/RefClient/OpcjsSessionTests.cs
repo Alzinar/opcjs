@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using Opc.Ua;
 using Opc.Ua.Client;
 using Opc.Ua.Client.Subscriptions;
@@ -173,6 +174,53 @@ public sealed class OpcjsSessionTests(OpcjsServerFixture server)
         {
             await session.CloseAsync(CancellationToken.None);
         }
+    }
+
+    /// <summary>
+    /// Users log in with a password, which the client encrypts as the server demands on every kind of
+    /// channel (OPC 10000-4 §7.40.2 and §7.41).
+    /// </summary>
+    /// <remarks>
+    /// The long password does not fit the legacy format, so the stack sends it as EncryptedSecret.
+    /// </remarks>
+    [Theory]
+    [InlineData(SecurityPolicies.None, MessageSecurityMode.None)]
+    [MemberData(nameof(SecuredChannels.All), MemberType = typeof(SecuredChannels))]
+    public async Task AcceptsUsersWithTheRightPassword(string securityPolicy, MessageSecurityMode mode)
+    {
+        foreach (int passwordLength in new[] { 20, 100 })
+        {
+            string password = await server.SendCommand($"CreateUser netUser {passwordLength}");
+            int sessionsBefore = await server.CountSessions();
+
+            var rejection = await Assert.ThrowsAsync<ServiceResultException>(() => Login($"{password}x"));
+            Assert.Equal(StatusCodes.BadUserAccessDenied, rejection.StatusCode);
+            Assert.Equal(sessionsBefore, await server.CountSessions());
+
+            using ISession session = await Login(password);
+            try
+            {
+                await ReadInteger(session);
+
+                // The same user moves the session to another channel, with the password encrypted again.
+                NodeId sessionId = session.SessionId;
+                await server.SendCommand("DropConnections");
+                await session.ReconnectAsync(null, null, CancellationToken.None);
+                await ReadInteger(session);
+                Assert.Equal(sessionId, session.SessionId);
+            }
+            finally
+            {
+                await session.CloseAsync(CancellationToken.None);
+            }
+        }
+
+        Task<ISession> Login(string password) => server.Connect(
+            server.Configuration,
+            server.EndpointUrl,
+            mode,
+            securityPolicy,
+            identity: new UserIdentity("netUser", Encoding.UTF8.GetBytes(password)));
     }
 
     /// <summary>A subscription without notifications sends keep-alive messages (OPC 10000-4 §5.14.1.1).</summary>

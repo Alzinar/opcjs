@@ -130,9 +130,10 @@ export {
   getRequestedKeyPolicyUri,
   readEphemeralKey,
 } from './security/sessionEphemeralKey.js';
-export { encryptEccSecret } from './security/eccEncryptedSecret.js';
-export { encryptRsaSecret } from './security/rsaEncryptedSecret.js';
-export { encryptTokenSecret, MAX_LEGACY_SECRET_LENGTH } from './security/tokenSecret.js';
+export { ECC_ENCRYPTED_SECRET_TYPE_ID, getEncryptedSecretTypeId, RSA_ENCRYPTED_SECRET_TYPE_ID } from './security/encryptedSecret.js';
+export { decryptEccSecret, encryptEccSecret } from './security/eccEncryptedSecret.js';
+export { decryptRsaSecret, encryptRsaSecret } from './security/rsaEncryptedSecret.js';
+export { decryptTokenSecret, encryptTokenSecret, MAX_LEGACY_SECRET_LENGTH } from './security/tokenSecret.js';
 export { InvalidPublicKeyError } from './cryption/keyExchange.js';
 export type { EphemeralKeyPair, KeyExchangeAlgorithm } from './cryption/keyExchange.js';
 export type { ChunkPosition, ChunkProtection } from './cryption/chunkProtection.js';

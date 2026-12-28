@@ -21,8 +21,14 @@ export type SymmetricAlgorithms = {
   /** Encrypts padded data with the SymmetricEncryptionAlgorithm. */
   encrypt(encryptingKey: Uint8Array, iv: Uint8Array, plainText: Uint8Array): Promise<Uint8Array>
 
+  /** Reverts {@link encrypt} and leaves the padding in place. */
+  decrypt(encryptingKey: Uint8Array, iv: Uint8Array, cipherText: Uint8Array): Promise<Uint8Array>
+
   /** Signs data with the SymmetricSignatureAlgorithm. */
   sign(signingKey: Uint8Array, data: Uint8Array): Promise<Uint8Array>
+
+  /** Verifies a signature created by {@link sign}. */
+  verify(signingKey: Uint8Array, data: Uint8Array, signature: Uint8Array): Promise<boolean>
 }
 
 /** Additions of the SecurityPolicies with SecureChannelEnhancements = TRUE. */
@@ -89,6 +95,9 @@ export type SecurityPolicy = {
   /** Length of the signatures of {@link sign}, in bytes. */
   getSignatureLength(local: ApplicationIdentity): number
 
+  /** Length of the signatures of the owner of `certificate`, in bytes. */
+  getRemoteSignatureLength(certificate: Uint8Array): Promise<number>
+
   /** Signs data with the AsymmetricSignatureAlgorithm. */
   sign(local: ApplicationIdentity, data: Uint8Array): Promise<Uint8Array>
 
@@ -101,4 +110,12 @@ export type SecurityPolicy = {
    * @throws If the policy has certificates, but no such algorithm.
    */
   encrypt(certificate: Uint8Array, plainText: Uint8Array): Promise<Uint8Array>
+
+  /**
+   * Decrypts data that was created by {@link encrypt} for the certificate of `local`.
+   *
+   * @throws {SecurityChecksFailedError} If the data cannot be decrypted.
+   * @throws If the policy has certificates, but no such algorithm.
+   */
+  decrypt(local: ApplicationIdentity, cipherText: Uint8Array): Promise<Uint8Array>
 }

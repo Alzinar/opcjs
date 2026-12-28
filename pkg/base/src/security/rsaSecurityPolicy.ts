@@ -140,7 +140,11 @@ function createSymmetricAlgorithms(encryptionKeyLength: number): SymmetricAlgori
     signatureLength: HMAC_SHA256_LENGTH,
     encrypt: async (encryptingKey, iv, plainText) =>
       encryptAesCbc(await importAesCbcKey(encryptingKey, encryptionKeyLength), iv, plainText),
+    decrypt: async (encryptingKey, iv, cipherText) =>
+      decryptAesCbc(await importAesCbcKey(encryptingKey, encryptionKeyLength), iv, cipherText),
     sign: async (signingKey, data) => signHmacSha256(await importHmacSha256Key(signingKey), data),
+    verify: async (signingKey, data, signature) =>
+      verifyHmacSha256(await importHmacSha256Key(signingKey), data, signature),
   }
 }
 
@@ -235,10 +239,13 @@ export function createRsaSecurityPolicy(
     }),
 
     getSignatureLength: (local) => signature.getSignatureLength(getSigningKey(local)),
+    getRemoteSignatureLength: async (certificate) =>
+      signature.getSignatureLength(await signature.importPublicKey(certificate)),
     sign: async (local, data) => signature.sign(getSigningKey(local), data),
     verify: async (certificate, data, received) =>
       signature.verify(await signature.importPublicKey(certificate), data, received),
     encrypt: async (certificate, plainText) =>
       encryption.encrypt(await encryption.importPublicKey(certificate), plainText),
+    decrypt: async (local, cipherText) => encryption.decrypt(getDecryptionKey(local), cipherText),
   }
 }

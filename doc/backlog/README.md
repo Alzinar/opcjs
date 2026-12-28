@@ -13,7 +13,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | [security-time-synchronization/](./security-time-synchronization/) | Security Time Synchronization | Client & Server Core dependency | 1 / 1 ✅ | 1 ✅ · 5 ❌ |
 | [user-token-anonymous-client/](./user-token-anonymous-client/) | User Token – Anonymous Client | Core 2022 Client Facet (dependency) | 1 / 1 ✅ | — |
 | [user-token-anonymous-server/](./user-token-anonymous-server/) | User Token – Anonymous Server | Core 2022 Server Facet (dependency) | 1 / 1 ✅ | — |
-| [user-token-user-name-password-server/](./user-token-user-name-password-server/) | User Token – User Name Password Server | Core 2022 Server Facet (dependency) | 0 / 2 ❌ | 1 ❌ |
+| [user-token-user-name-password-server/](./user-token-user-name-password-server/) | User Token – User Name Password Server | Core 2022 Server Facet (dependency) | 2 / 2 ✅ | 1 ✅ |
 | [minimum-ua-2025-client-facet/](./minimum-ua-2025-client-facet/) | Minimum UA 2025 Client Facet | Minimum UA Client 2025 Profile | 2 / 2 ✅ | 1 ✅ |
 | [base-client-behaviour-facet/](./base-client-behaviour-facet/) | Base Client Behaviour Facet | Standard UA Client Profiles | 7 / 7 ✅ | — |
 | [core-2022-server-facet/](./core-2022-server-facet/) | Core 2022 Server Facet | Nano/Standard UA Server Profiles | 15 / 15 ✅ | 18 ✅ · 4 ❌ |
@@ -178,14 +178,14 @@ Each facet has its own folder; each conformance unit has its own document.
 
 | Status | Conformance Unit |
 |--------|-----------------|
-| ❌ | [Security Invalid user token](./user-token-user-name-password-server/security-invalid-user-token.md) |
-| ❌ | [Security User Name Password 2](./user-token-user-name-password-server/security-user-name-password-2.md) |
+| ✅ | [Security Invalid user token](./user-token-user-name-password-server/security-invalid-user-token.md) |
+| ✅ | [Security User Name Password 2](./user-token-user-name-password-server/security-user-name-password-2.md) |
 
 #### User Token – User Name Password Server — Optional
 
 | Status | Conformance Unit |
 |--------|-----------------|
-| ❌ | [Security User Token Unencrypted](./user-token-user-name-password-server/security-user-token-unencrypted.md) |
+| ✅ | [Security User Token Unencrypted](./user-token-user-name-password-server/security-user-token-unencrypted.md) |
 
 #### Embedded DataChange Subscription 2022 Server Facet — Required
 

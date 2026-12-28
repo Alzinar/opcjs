@@ -2,7 +2,7 @@
 
 **Facet**: User Token – User Name Password Server Facet  
 **Type**: Optional  
-**Status**: ❌ Not Implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -20,3 +20,11 @@ The server supports transmitting user identity tokens without encryption. An une
 | OPC 10000-4 | §5.7.3 | ActivateSession Service |
 | OPC 10000-4 | §7.36.3 | UserNameIdentityToken |
 | profiles.opcfoundation.org | [CU 3645](https://profiles.opcfoundation.org/conformanceunit/3645) | Security User Token Unencrypted |
+
+## Implementation
+
+`allowUnencryptedPasswords` (default `false`) offers clear-text passwords on the endpoint without security, provided that the server has no RSA certificate; with one, passwords are always encrypted. The option is meant for connections that are encrypted outside of OPC UA, e.g. by a TLS proxy.
+
+Endpoints with `SignAndEncrypt` never accept clear text, although the specification permits it, because the password can always be encrypted there.
+
+**Files**: `pkg/server/src/security/userTokenPolicies.ts`. The client only sends clear text without channel security if `allowUnencryptedUserTokens` is set (`pkg/client/src/sessions/userTokenProtection.ts`).

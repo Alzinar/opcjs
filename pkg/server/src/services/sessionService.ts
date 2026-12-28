@@ -21,10 +21,11 @@ import {
   StatusCode,
   getLogger,
 } from 'opcjs-base'
-import type { ExtensionObject, ILogger, RequestHeader, ServiceFault } from 'opcjs-base'
+import type { EphemeralKeyPair, ExtensionObject, ILogger, RequestHeader, ServiceFault } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
+import { isUserNameToken } from '../security/userAuthenticator.js'
 import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
@@ -94,9 +95,12 @@ export class SessionService {
       serverNonce: createSessionNonce(),
     }
     const serverSignature = await createServerSignature(security, nonces)
-    const additionalHeader = !isKeyPolicyValid(request.requestHeader, security)
-      ? createEphemeralKeyError(StatusCode.BadSecurityPolicyRejected)
-      : await createRequestedKey(request.requestHeader, security)
+    const isKeyRequested = getRequestedKeyPolicyUri(request.requestHeader?.additionalHeader) !== undefined
+    const isKeyAllowed = isKeyPolicyValid(request.requestHeader, security)
+    const newKey = isKeyRequested && isKeyAllowed ? await createSignedKey(security) : undefined
+    const additionalHeader = isKeyAllowed
+      ? newKey?.additionalHeader
+      : createEphemeralKeyError(StatusCode.BadSecurityPolicyRejected)
     const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrl)
 
     // Created last, so that a failure above does not leave an unusable session behind.
@@ -106,6 +110,7 @@ export class SessionService {
       security,
       nonces,
     )
+    session.ephemeralKey = newKey?.keyPair
 
     const response = new CreateSessionResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
@@ -151,12 +156,14 @@ export class SessionService {
    * Bypasses full-activation check — the session must *exist* but need not be
    * activated yet (first ActivateSession after CreateSession).
    *
+   * @param clientAddress - network address of the client, if it is known
    * @see OPC UA Part 4 §5.6.3
    */
   async activateSession(
     request: ActivateSessionRequest,
     channelId: number,
     security = ChannelSecurity.none,
+    clientAddress?: string,
   ): Promise<ActivateSessionResponse | ServiceFault> {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const authToken = request.requestHeader?.authenticationToken ?? new NodeId()
@@ -170,20 +177,25 @@ export class SessionService {
         )
       }
       // Before the activation, so that a failure leaves the session unchanged.
-      const additionalHeader = await createRequestedKey(request.requestHeader, security)
-      const session = this.sessionManager.activateSession(
+      const isKeyRequested = getRequestedKeyPolicyUri(request.requestHeader?.additionalHeader) !== undefined
+      // A password uses up the last key, so the client needs another one (OPC UA Part 6 §6.8.2).
+      const newKey =
+        isKeyRequested || isUserNameToken(request.userIdentityToken)
+          ? await createSignedKey(security)
+          : undefined
+      const session = await this.sessionManager.activateSession(
         authToken,
         request.userIdentityToken,
         channelId,
         security,
+        clientAddress,
       )
-
-      // A nonce can only be used once (OPC UA Part 4 §5.7.3.1).
-      session.serverNonce = createSessionNonce()
+      session.ephemeralKey = newKey?.keyPair ?? session.ephemeralKey
 
       const response = new ActivateSessionResponse()
       response.responseHeader = makeResponseHeader(requestHandle)
-      response.responseHeader.additionalHeader = additionalHeader ?? response.responseHeader.additionalHeader
+      response.responseHeader.additionalHeader =
+        newKey?.additionalHeader ?? response.responseHeader.additionalHeader
       response.serverNonce = session.serverNonce
       response.results = []
       response.diagnosticInfos = []
@@ -192,6 +204,7 @@ export class SessionService {
       return response
     } catch (err) {
       if (!(err instanceof SessionError || err instanceof AuthenticationError)) {
+        this.logger.error(`Session not activated (channel=${channelId}):`, err)
         return makeServiceFault(requestHandle, StatusCode.BadUnexpectedError)
       }
       this.logger.warn(`Session not activated (channel=${channelId}): ${err.message}`)
@@ -262,22 +275,22 @@ function isKeyPolicyValid(header: RequestHeader | undefined, { policy }: Channel
   return !policy.enhancements || policyUri === undefined || policyUri === policy.uri
 }
 
+/** An ephemeral key, and the AdditionalHeader that sends it to the client. */
+type SignedKey = { keyPair: EphemeralKeyPair; additionalHeader: ExtensionObject }
+
 /**
- * Creates the ephemeral key that a client requests for the encryption of its next user token (OPC UA
- * Part 6 §6.8.2).
+ * Creates the ephemeral key that a client encrypts its next password with (OPC UA Part 6 §6.8.2).
  *
- * The private key is dropped: this server only supports anonymous users, whose tokens contain nothing
- * to decrypt. For the same reason, no key is ever used, so there is none to replace without a request.
+ * @returns `undefined` if the SecurityPolicy of the channel does not use such keys.
  */
-async function createRequestedKey(
-  header: RequestHeader | undefined,
-  { policy, certificates }: ChannelSecurity,
-): Promise<ExtensionObject | undefined> {
-  if (!policy.enhancements || !certificates || !getRequestedKeyPolicyUri(header?.additionalHeader)) {
-    return undefined
-  }
-  const { publicKey } = await policy.enhancements.keyExchange.generateKeyPair()
-  return createEphemeralKeyResponse(policy, certificates.local, publicKey)
+async function createSignedKey({
+  policy,
+  certificates,
+}: ChannelSecurity): Promise<SignedKey | undefined> {
+  if (!policy.enhancements || !certificates) return undefined
+  const keyPair = await policy.enhancements.keyExchange.generateKeyPair()
+  const additionalHeader = await createEphemeralKeyResponse(policy, certificates.local, keyPair.publicKey)
+  return { keyPair, additionalHeader }
 }
 
 /** Compares a received certificate, which may be followed by its issuers, with a leaf certificate. */

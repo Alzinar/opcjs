@@ -9,8 +9,6 @@ import {
   MessageSecurityModeEnum,
   SECURITY_POLICIES,
   SECURITY_POLICY_NONE_URI,
-  UserTokenPolicy,
-  UserTokenTypeEnum,
 } from 'opcjs-base'
 import type {
   ApplicationIdentity,
@@ -20,7 +18,7 @@ import type {
 } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
-import { ANONYMOUS_POLICY_ID } from '../security/anonymousAuthenticator.js'
+import { loadPasswordIdentity, makeUserTokenPolicies } from '../security/userTokenPolicies.js'
 import { TRANSPORT_PROFILE_WS } from './constants.js'
 
 /** Describes this server (OPC UA Part 4 §7.2). */
@@ -81,14 +79,16 @@ async function findSecuredPolicies(store: ICertificateStore): Promise<SecuredPol
   })
 }
 
-function makeAnonymousPolicy(): UserTokenPolicy {
-  const anonymousPolicy = new UserTokenPolicy()
-  anonymousPolicy.policyId = ANONYMOUS_POLICY_ID
-  anonymousPolicy.tokenType = UserTokenTypeEnum.Anonymous
-  anonymousPolicy.issuedTokenType = null
-  anonymousPolicy.issuerEndpointUrl = null
-  anonymousPolicy.securityPolicyUri = null
-  return anonymousPolicy
+/** Without a certificate that can be read, the endpoint without security only loses the user names. */
+async function tryLoadPasswordIdentity(
+  config: ConfigurationServer,
+): Promise<ApplicationIdentity | undefined> {
+  try {
+    return await loadPasswordIdentity(config, config.certificateStore)
+  } catch {
+    // Already logged by tryLoadIdentity.
+    return undefined
+  }
 }
 
 /**
@@ -99,6 +99,7 @@ export async function makeEndpointDescriptions(
   config: ConfigurationServer,
   endpointUrl: string,
 ): Promise<EndpointDescription[]> {
+  const passwordIdentity = await tryLoadPasswordIdentity(config)
   const makeEndpoint = (
     securityPolicyUri: string,
     securityMode: MessageSecurityModeEnum,
@@ -111,14 +112,26 @@ export async function makeEndpointDescriptions(
     endpoint.serverCertificate = serverCertificate
     endpoint.securityMode = securityMode
     endpoint.securityPolicyUri = securityPolicyUri
-    endpoint.userIdentityTokens = [makeAnonymousPolicy()]
+    endpoint.userIdentityTokens = makeUserTokenPolicies(
+      config,
+      { policyUri: securityPolicyUri, mode: securityMode },
+      passwordIdentity !== undefined,
+    )
     endpoint.transportProfileUri = TRANSPORT_PROFILE_WS
     endpoint.securityLevel = securityLevel
     return endpoint
   }
 
   const unsecured = config.allowSecurityPolicyNone
-    ? [makeEndpoint(SECURITY_POLICY_NONE_URI, MessageSecurityModeEnum.None, 0, null)]
+    ? [
+        makeEndpoint(
+          SECURITY_POLICY_NONE_URI,
+          MessageSecurityModeEnum.None,
+          0,
+          // Clients encrypt passwords for this certificate.
+          passwordIdentity?.certificate ?? null,
+        ),
+      ]
     : []
   const policies = config.certificateStore ? await findSecuredPolicies(config.certificateStore) : []
   const secured = policies.flatMap(({ policy, identity }) =>
@@ -128,5 +141,6 @@ export async function makeEndpointDescriptions(
       return makeEndpoint(policy.uri, mode, level, identity.certificate)
     }),
   )
-  return [...unsecured, ...secured]
+  // Nobody could log in on an endpoint without any UserTokenPolicy.
+  return [...unsecured, ...secured].filter(({ userIdentityTokens }) => userIdentityTokens.length > 0)
 }

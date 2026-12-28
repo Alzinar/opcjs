@@ -14,11 +14,11 @@ It is explicitly required by the Core 2022 Server Facet description which states
 
 | Status | Document | Conformance Unit |
 |--------|----------|-----------------|
-| ❌ | [security-invalid-user-token.md](./security-invalid-user-token.md) | Security Invalid user token |
-| ❌ | [security-user-name-password-2.md](./security-user-name-password-2.md) | Security User Name Password 2 |
+| ✅ | [security-invalid-user-token.md](./security-invalid-user-token.md) | Security Invalid user token |
+| ✅ | [security-user-name-password-2.md](./security-user-name-password-2.md) | Security User Name Password 2 |
 
 ## Optional Conformance Units
 
 | Status | Document | Conformance Unit |
 |--------|----------|-----------------|
-| ❌ | [security-user-token-unencrypted.md](./security-user-token-unencrypted.md) | Security User Token Unencrypted |
+| ✅ | [security-user-token-unencrypted.md](./security-user-token-unencrypted.md) | Security User Token Unencrypted |

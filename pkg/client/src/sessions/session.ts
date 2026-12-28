@@ -33,7 +33,11 @@ export class Session {
 
         const { serverNonce, serverEphemeralKey } = this.activationData;
         const secretFormat = await protectUserToken(
-            token, tokenPolicy, this.endpoint, serverNonce, this.sessionServices.getLocalIdentity(), serverEphemeralKey,
+            token, tokenPolicy, this.endpoint, serverNonce, {
+                sender: this.sessionServices.getLocalIdentity(),
+                serverEphemeralKey,
+                allowUnencryptedUserTokens: this.allowUnencryptedUserTokens,
+            },
         );
         try {
             await this.activate(token);
@@ -106,5 +110,6 @@ export class Session {
         private authToken: NodeId,
         private endpoint: EndpointDescription,
         private sessionServices: SessionService,
-        private activationData: ActivationData = {}) { }
+        private activationData: ActivationData = {},
+        private allowUnencryptedUserTokens = false) { }
 }

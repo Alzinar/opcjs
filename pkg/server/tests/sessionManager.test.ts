@@ -135,29 +135,29 @@ describe('SessionManager', () => {
     expect(() => mgr.createSession(1, 60_000)).toThrowError(/limit/)
   })
 
-  it('activateSession marks session as activated', () => {
+  it('activateSession marks session as activated', async () => {
     const mgr = new SessionManager(makeConfig())
     const s = mgr.createSession(1, 60_000)
 
-    const activated = mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
+    const activated = await mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
     expect(activated.isActivated).toBe(true)
   })
 
-  it('activateSession throws AuthenticationError for non-anonymous token', () => {
+  it('activateSession throws AuthenticationError for non-anonymous token', async () => {
     const mgr = new SessionManager(makeConfig())
     const s = mgr.createSession(1, 60_000)
 
     const badToken = makeUserNameToken('username')
 
-    expect(() => mgr.activateSession(s.authenticationToken, badToken, 1)).toThrow(
+    await expect(mgr.activateSession(s.authenticationToken, badToken, 1)).rejects.toThrow(
       AuthenticationError,
     )
   })
 
-  it('validateSession returns session after activation', () => {
+  it('validateSession returns session after activation', async () => {
     const mgr = new SessionManager(makeConfig())
     const s = mgr.createSession(1, 60_000)
-    mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
+    await mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
 
     const validated = mgr.validateSession(s.authenticationToken)
     expect(validated.sessionId.toString()).toBe(s.sessionId.toString())
@@ -175,10 +175,10 @@ describe('SessionManager', () => {
     expect(() => mgr.validateSession(s.authenticationToken)).toThrow(SessionError)
   })
 
-  it('closeSession removes the session', () => {
+  it('closeSession removes the session', async () => {
     const mgr = new SessionManager(makeConfig())
     const s = mgr.createSession(1, 60_000)
-    mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
+    await mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
 
     mgr.closeSession(s.authenticationToken)
 
@@ -194,7 +194,7 @@ describe('SessionManager', () => {
     vi.useFakeTimers()
     const mgr = new SessionManager(makeConfig())
     const s = mgr.createSession(1, 60_000)
-    mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
+    await mgr.activateSession(s.authenticationToken, makeAnonToken(), 1)
 
     const before = s.lastActivityAt
 
@@ -241,9 +241,9 @@ describe('authenticationToken', () => {
     }
   })
 
-  it('does not give access to a session with a guessed or slightly different token', () => {
+  it('does not give access to a session with a guessed or slightly different token', async () => {
     const mgr = new SessionManager(makeConfig())
-    const { sessionId, authenticationToken } = activatedSession(mgr)
+    const { sessionId, authenticationToken } = await activatedSession(mgr)
     const almost = Uint8Array.from(authenticationToken.identifier as Uint8Array)
     almost[31] ^= 1
     const guesses = [

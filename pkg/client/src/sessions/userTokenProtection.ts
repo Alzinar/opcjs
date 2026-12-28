@@ -28,6 +28,16 @@ import type {
  */
 export type SecretFormat = 'clearText' | 'legacy' | 'rsaEncryptedSecret' | 'eccEncryptedSecret'
 
+/** What {@link protectUserToken} needs or allows beyond the usual. */
+export type TokenProtectionOptions = {
+  /** Identity of this client on the channel; needed for the EccEncryptedSecret format. */
+  sender?: ApplicationIdentity
+  /** Last verified ephemeral key of the server; needed for the same format. */
+  serverEphemeralKey?: Uint8Array
+  /** Whether to send clear text on channels without security. Default: `false`. */
+  allowUnencryptedUserTokens?: boolean
+}
+
 /** The policy of the channel applies if the token policy names none (OPC 10000-4 §7.41). */
 function getTokenPolicyUri(tokenPolicy: UserTokenPolicy, endpoint: EndpointDescription): string {
   return tokenPolicy.securityPolicyUri || endpoint.securityPolicyUri || SECURITY_POLICY_NONE_URI
@@ -73,8 +83,6 @@ export function selectTokenPolicy(
  * @param tokenPolicy - Policy selected from `endpoint.userIdentityTokens`.
  * @param endpoint - Endpoint of the Session. Its certificate must have been validated.
  * @param serverNonce - Last nonce returned by CreateSession or ActivateSession.
- * @param sender - Identity of this client on the channel; needed for the EccEncryptedSecret format.
- * @param serverEphemeralKey - Last verified ephemeral key of the server; needed for the same format.
  * @returns The format of the secret, or `undefined` if the token has none.
  * @throws If the secret cannot be protected as demanded.
  */
@@ -83,8 +91,7 @@ export async function protectUserToken(
   tokenPolicy: UserTokenPolicy,
   endpoint: EndpointDescription,
   serverNonce: Uint8Array | null | undefined,
-  sender?: ApplicationIdentity,
-  serverEphemeralKey?: Uint8Array,
+  { sender, serverEphemeralKey, allowUnencryptedUserTokens = false }: TokenProtectionOptions = {},
 ): Promise<SecretFormat | undefined> {
   if (!(token instanceof UserNameIdentityToken) && !(token instanceof IssuedIdentityToken)) {
     return undefined
@@ -94,6 +101,12 @@ export async function protectUserToken(
   if (policyUri === SECURITY_POLICY_NONE_URI) {
     if (endpoint.securityMode === MessageSecurityModeEnum.Sign) {
       throw new Error('The server demands an unencrypted secret on a channel that only signs.')
+    }
+    if (endpoint.securityMode !== MessageSecurityModeEnum.SignAndEncrypt && !allowUnencryptedUserTokens) {
+      throw new Error(
+        'The server demands an unencrypted secret on a channel without security. ' +
+          'Set allowUnencryptedUserTokens in the security configuration to send it anyway.',
+      )
     }
     token.encryptionAlgorithm = null
     return 'clearText'

@@ -24,7 +24,8 @@ import { WebSocketListener } from './transport/webSocketListener.js'
  * {@link ServerOptions} bag which is converted via
  * {@link ConfigurationServer.fromOptions}.
  *
- * Uses WebSocket transport with anonymous authentication. Offers SecurityPolicy
+ * Uses WebSocket transport. Users are anonymous or, with
+ * {@link ServerOptions.authenticateUser}, log in with a password. Offers SecurityPolicy
  * None and, when a certificate store is configured, those that its certificates
  * allow.  Start with {@link start} and stop cleanly with {@link stop}.
  *
@@ -93,6 +94,9 @@ export class OpcUaServer {
     if (this.running) {
       return
     }
+    if (!this.config.allowAnonymous && !this.config.authenticateUser) {
+      throw new Error('Nobody could log in: allow anonymous users, or set authenticateUser.')
+    }
     this.logger.info(
       `Starting OPC UA server "${this.config.productName}" (${this.config.applicationUri})`,
     )
@@ -125,11 +129,12 @@ export class OpcUaServer {
       viewSvc,
     )
 
-    this.listener = new WebSocketListener(this.config.port, this.config.endpointPath, ws => {
+    this.listener = new WebSocketListener(this.config.port, this.config.endpointPath, (ws, clientAddress) => {
       // endpointUrl is evaluated lazily here — the listener is already bound so
       // this.listener.boundPort returns the actual OS-assigned port.
       const url = this.endpointUrl
-      new ConnectionHandler(ws, url, this.config, (req, channelId, security) => dispatcher.dispatch(req, channelId, security))
+      new ConnectionHandler(ws, url, this.config, (req, channelId, security) =>
+        dispatcher.dispatch(req, channelId, security, clientAddress))
     })
 
     await this.listener.start()

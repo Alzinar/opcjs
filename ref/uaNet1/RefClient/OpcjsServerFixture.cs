@@ -132,15 +132,17 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         ConnectAsync(Configuration, EndpointUrl, mode, securityPolicy, tokenLifetimeMs);
 
     /// <summary>
-    /// Opens an anonymous session to the server behind one of the proxies. The client renews its security
-    /// token before <paramref name="tokenLifetimeMs"/> is over, or else after the default time of the stack.
+    /// Opens a session to the server behind one of the proxies, which is anonymous without
+    /// <paramref name="identity"/>. The client renews its security token before
+    /// <paramref name="tokenLifetimeMs"/> is over, or else after the default time of the stack.
     /// </summary>
     public async Task<ISession> ConnectAsync(
         ApplicationConfiguration configuration,
         string endpointUrl,
         MessageSecurityMode mode,
         string securityPolicy = SecurityPolicies.Basic256Sha256,
-        int? tokenLifetimeMs = null)
+        int? tokenLifetimeMs = null,
+        IUserIdentity? identity = null)
     {
         EndpointDescription description = (await GetEndpointsAsync(configuration, endpointUrl, CancellationToken.None))
             .First(e => e.SecurityMode == mode &&
@@ -152,7 +154,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         channelSettings.SecurityTokenLifetime = tokenLifetimeMs ?? channelSettings.SecurityTokenLifetime;
         var endpoint = new ConfiguredEndpoint(null, description, channelSettings);
         return await new DefaultSessionFactory(Telemetry).CreateAsync(
-            configuration, endpoint, false, "RefClient", 60_000, new UserIdentity(), null, CancellationToken.None);
+            configuration, endpoint, false, "RefClient", 60_000, identity ?? new UserIdentity(), null, CancellationToken.None);
     }
 
     /// <summary>Adds the client certificate of a configuration to the trust list of the strict server.</summary>

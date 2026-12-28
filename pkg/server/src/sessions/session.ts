@@ -1,4 +1,4 @@
-import type { ChannelSecurity, NodeId } from 'opcjs-base'
+import type { ChannelSecurity, EphemeralKeyPair, NodeId } from 'opcjs-base'
 
 import type { ContinuationPointEntry } from '../services/viewService.js'
 
@@ -24,6 +24,13 @@ export type Session = {
   readonly clientNonce: Uint8Array
   /** Random nonce last sent to the client in a CreateSession or ActivateSession response. */
   serverNonce: Uint8Array
+  /**
+   * Last ephemeral key sent to the client, which encrypts its next password with it (OPC UA Part 6
+   * §6.8.2). It is replaced after a successful login.
+   */
+  ephemeralKey?: EphemeralKeyPair
+  /** Name of the user; undefined if the user is anonymous or has not logged in yet. */
+  userName?: string
   /** Policy, mode and certificates of the secure channel that created this session. */
   readonly security: ChannelSecurity
   /** Negotiated session timeout in milliseconds. */

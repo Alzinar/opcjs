@@ -16,12 +16,15 @@
  * A second, "strict" server listens on port 62550. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
+ * Users log in anonymously, or with a name that was created with the control command `CreateUser`.
+ *
  * Also exposes a minimal, localhost-only HTTP control endpoint (see
  * `startControlServer`) that RefClient's ref-test suite uses to simulate a
  * server shutdown, drop connections, close sessions, add a namespace, etc. against
  * this shared instance — not part of the OPC UA protocol itself.
  */
 
+import { randomBytes } from 'node:crypto';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +41,8 @@ const controlPort = 62548;
 const strictPort = 62550;
 /** Lowered from the 10 s default so tests can exercise session expiry quickly. */
 const minSessionTimeoutMs = 1000;
+/** Raised from the default of 5, because all tests together fail to log in more often than that. */
+const maxFailedLogins = 1_000_000;
 
 type RefServer = {
   server: OpcUaServer;
@@ -45,6 +50,8 @@ type RefServer = {
   addressSpace: AddressSpace;
   /** How often a client has written an attribute. */
   getWriteCount: () => number;
+  /** Passwords by user name. Kept in clear text for tests only; store a hash in production. */
+  users: Map<string, string>;
   /** Whether every login is refused. */
   areLoginsRefused: boolean;
 };
@@ -84,6 +91,22 @@ async function executeCommand(
       if (args[0] !== 'on' && args[0] !== 'off') throw new Error('RefuseLogins needs on or off');
       refServer.areLoginsRefused = args[0] === 'on';
       return '';
+    case 'CreateUser': {
+      const [name, length] = [args[0], Number(args[1])];
+      if (!name || !Number.isInteger(length) || length < 1) throw new Error('CreateUser needs a name and a positive length');
+      const password = randomBytes(length).toString('hex').slice(0, length);
+      refServer.users.set(name, password);
+      return password;
+    }
+    case 'SetLoginLockout': {
+      const [failures, durationMs] = args.map(Number);
+      if (!Number.isInteger(failures) || failures < 1 || !(durationMs >= 0)) {
+        throw new Error('SetLoginLockout needs a positive number of failures and a duration');
+      }
+      configuration.maxFailedLogins = failures;
+      configuration.loginLockoutMs = durationMs;
+      return '';
+    }
     case 'AddNamespace': {
       if (args.length !== 1) throw new Error('AddNamespace needs exactly one URI');
       return String(addressSpace.addNamespace(args[0]));
@@ -166,6 +189,7 @@ async function openCertificateStore(
 }
 
 export async function createServer(): Promise<RefServer> {
+  const users = new Map<string, string>();
   const configuration = ConfigurationServer.fromOptions({
     productName: 'RefServer',
     company: 'opcjs',
@@ -174,6 +198,8 @@ export async function createServer(): Promise<RefServer> {
     certificateStore: await openCertificateStore('pki', 'trust'),
     port,
     endpointPath,
+    authenticateUser: ({ userName, password }) => users.get(userName) === password,
+    maxFailedLogins,
   });
   configuration.minSessionTimeoutMs = minSessionTimeoutMs;
 
@@ -197,7 +223,7 @@ export async function createServer(): Promise<RefServer> {
   }, 200);
   changeTimer.unref();
 
-  return { server, configuration, addressSpace, getWriteCount, areLoginsRefused: false };
+  return { server, configuration, addressSpace, getWriteCount, users, areLoginsRefused: false };
 }
 
 /** Counts the calls of `write()`, which the server makes once per written attribute. */
@@ -212,13 +238,13 @@ function countWrites(addressSpace: AddressSpace): () => number {
 }
 
 /**
- * Makes a running server reject every ActivateSession request while `areLoginsRefused` is set.
- * `opcjs-server` accepts every anonymous user and has no hook to change that.
+ * Makes a running server reject every ActivateSession request while `areLoginsRefused` is set,
+ * including those of anonymous users, which `opcjs-server` has no hook for.
  */
 function refuseLoginsOnDemand(refServer: RefServer): void {
   const { sessionManager } = refServer.server as unknown as { sessionManager: SessionManager };
   const activateSession = sessionManager.activateSession.bind(sessionManager);
-  sessionManager.activateSession = (...args) => {
+  sessionManager.activateSession = async (...args) => {
     if (refServer.areLoginsRefused) {
       throw new AuthenticationError('Logins are refused', StatusCode.BadIdentityTokenRejected);
     }

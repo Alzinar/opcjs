@@ -16,6 +16,8 @@ import {
   X509IdentityToken,
 } from 'opcjs-base'
 
+import type { UserAuthenticator } from '../security/userNameAuthentication.js'
+
 /**
  * All options accepted by {@link OpcUaServer}.
  *
@@ -59,6 +61,33 @@ export type ServerOptions = {
    * security. Default: `true`.
    */
   allowSecurityPolicyNone?: boolean
+  /**
+   * Checks user names and passwords. When omitted, clients cannot log in with a user name.
+   *
+   * On an endpoint without security, passwords are encrypted for the RSA certificate of the
+   * server. Without such a certificate, user names are not offered there, see
+   * {@link allowUnencryptedPasswords}.
+   */
+  authenticateUser?: UserAuthenticator
+  /** Whether users may stay anonymous. Default: `true`. */
+  allowAnonymous?: boolean
+  /**
+   * Whether clients may send passwords in clear text, if a channel has no security and the server
+   * has no RSA certificate to encrypt them for. Only allow this if the network traffic is encrypted
+   * in another way, e.g. by a TLS proxy. Default: `false`.
+   */
+  allowUnencryptedPasswords?: boolean
+  /**
+   * Number of failed logins with a user name after which a client is locked out. Clients are
+   * identified by their certificate, or by their network address on a channel without security. All
+   * clients behind the same proxy share its address. Default: 5.
+   */
+  maxFailedLogins?: number
+  /**
+   * How long a client is locked out, and how long a failed login counts, in milliseconds.
+   * Default: 60 000 (1 minute).
+   */
+  loginLockoutMs?: number
 }
 
 /** User identity tokens a client can log in with (OPC UA Part 4 §7.40). */
@@ -105,6 +134,21 @@ export class ConfigurationServer extends Configuration {
   /** Whether Sessions may be created with SecurityPolicy None. Default: `true`. */
   public allowSecurityPolicyNone = true
 
+  /** Checks user names and passwords. When unset, clients cannot log in with a user name. */
+  public authenticateUser?: UserAuthenticator
+
+  /** Whether users may stay anonymous. Default: `true`. */
+  public allowAnonymous = true
+
+  /** Whether clients may send passwords in clear text, see {@link ServerOptions}. Default: `false`. */
+  public allowUnencryptedPasswords = false
+
+  /** Number of failed logins after which a client is locked out. Default: 5. */
+  public maxFailedLogins = 5
+
+  /** How long a client is locked out, in milliseconds. Default: 60 000 (1 minute). */
+  public loginLockoutMs = 60_000
+
   /** Creates a {@link ConfigurationServer} from a plain {@link ServerOptions} bag. */
   public static fromOptions(options: ServerOptions): ConfigurationServer {
     const company = options.company ?? 'opcua'
@@ -119,6 +163,13 @@ export class ConfigurationServer extends Configuration {
     if (options.allowSecurityPolicyNone !== undefined) {
       cfg.allowSecurityPolicyNone = options.allowSecurityPolicyNone
     }
+    if (options.authenticateUser !== undefined) cfg.authenticateUser = options.authenticateUser
+    if (options.allowAnonymous !== undefined) cfg.allowAnonymous = options.allowAnonymous
+    if (options.allowUnencryptedPasswords !== undefined) {
+      cfg.allowUnencryptedPasswords = options.allowUnencryptedPasswords
+    }
+    if (options.maxFailedLogins !== undefined) cfg.maxFailedLogins = options.maxFailedLogins
+    if (options.loginLockoutMs !== undefined) cfg.loginLockoutMs = options.loginLockoutMs
     return cfg
   }
 

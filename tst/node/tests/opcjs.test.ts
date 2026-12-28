@@ -11,10 +11,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { isBusyCommand } from './busyCommands.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { unsecuredChannel, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
-import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
+import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { verifyLoginLockout } from './loginLockout.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
@@ -83,6 +85,11 @@ describe.each(channels)('%s', (_name, settings) => {
     it('reconnects after the connection was dropped', async () => {
         await verifySecuredReconnect(endpointUrl, settings, control);
     }, 20_000);
+
+    it('accepts a user name and password', async () => {
+        const password = await control('CreateUser refUser 20');
+        await verifySecuredUserName(endpointUrl, settings, 'refUser', password);
+    });
 });
 
 describe('secured channel', () => {
@@ -99,6 +106,18 @@ describe.each(channels)('client certificate for %s', (_name, settings) => {
     it('is rejected until the server trusts it', async () => {
         await verifyUntrustedClientRejected(strictEndpointUrl, settings, control);
     }, 20_000);
+});
+
+describe.each([['no security', unsecuredChannel] as const, ...channels])('encrypted user token with %s', (_name, settings) => {
+    it('accepts a password of more than 64 bytes', async () => {
+        await verifyLongPassword(endpointUrl, settings, control);
+    }, 20_000);
+});
+
+describe('failed logins', () => {
+    it('lock out the client for a while, but no other one', async () => {
+        await verifyLoginLockout(endpointUrl, control);
+    }, 30_000);
 });
 
 describe('getEndpoints', () => {
@@ -120,11 +139,9 @@ describe('getEndpoints', () => {
     });
 });
 
-// opcjs-server has no user authentication, so this test is skipped.
-
-describe.skip('impersonate', () => {
+describe('impersonate', () => {
     it('rejects bad credentials and reconnects with the configured identity', async () => {
-        await verifyImpersonate(await createClient(), 'user', 'password');
+        await verifyImpersonate(await createClient(), 'refUser', await control('CreateUser refUser 20'));
     });
 });
 
@@ -150,9 +167,8 @@ describe('session', () => {
     }, 20_000);
 
     it('is closed when the login is rejected', async () => {
-        // The client notices on its own that the server does not support user names.
         await verifySessionClosedAfterRejectedLogin(endpointUrl, control, {
-            message: expect.stringContaining('not supported by server'),
+            statusCode: StatusCode.BadUserAccessDenied,
         });
     });
 

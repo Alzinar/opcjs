@@ -1,3 +1,5 @@
+import type { IncomingMessage } from 'node:http'
+
 import { getLogger } from 'opcjs-base'
 import { WebSocketServer } from 'ws'
 import type { WebSocket as WsWebSocket, AddressInfo } from 'ws'
@@ -7,7 +9,8 @@ import type { WebSocket as WsWebSocket, AddressInfo } from 'ws'
  *
  * Uses the `ws` npm package to create a WebSocket server bound to the given
  * port. For each accepted connection, the {@link onConnection} callback is
- * invoked with the raw `ws.WebSocket` instance; the caller is responsible for
+ * invoked with the raw `ws.WebSocket` instance and the network address of the
+ * client; the caller is responsible for
  * creating a {@link ConnectionHandler} from it.
  */
 export class WebSocketListener {
@@ -32,9 +35,9 @@ export class WebSocketListener {
     return new Promise<void>((resolve, reject) => {
       this.server = new WebSocketServer({ port: this.port, path: this.path })
 
-      this.server.on('connection', (ws: WsWebSocket) => {
+      this.server.on('connection', (ws: WsWebSocket, request: IncomingMessage) => {
         this.logger.info(`Accepted WebSocket connection`)
-        this.onConnection(ws)
+        this.onConnection(ws, request.socket.remoteAddress)
       })
 
       this.server.on('error', (err: Error) => {
@@ -84,6 +87,6 @@ export class WebSocketListener {
   constructor(
     private readonly port: number,
     private readonly path: string,
-    private readonly onConnection: (ws: WsWebSocket) => void,
+    private readonly onConnection: (ws: WsWebSocket, clientAddress?: string) => void,
   ) {}
 }

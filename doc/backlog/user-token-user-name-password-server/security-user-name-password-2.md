@@ -2,7 +2,7 @@
 
 **Facet**: User Token – User Name Password Server Facet  
 **Type**: Required  
-**Status**: ❌ Not Implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -28,3 +28,13 @@ The server must support username/password combinations as user identity tokens. 
 | OPC 10000-4 | §5.7.3 | ActivateSession Service |
 | OPC 10000-4 | §7.36.3 | UserNameIdentityToken |
 | profiles.opcfoundation.org | [CU 3536](https://profiles.opcfoundation.org/conformanceunit/3536) | Security User Name Password 2 |
+
+## Implementation
+
+**Files**:
+- `pkg/server/src/configuration/configurationServer.ts` — `authenticateUser` checks the credentials, `allowAnonymous: false` requires a login.
+- `pkg/server/src/security/userTokenPolicies.ts` — the `UserTokenPolicy` of each endpoint. Endpoints without security use Basic256Sha256 and announce the RSA certificate of the server.
+- `pkg/server/src/security/userNameAuthentication.ts` — decrypts the password with `opcjs-base`: legacy format, `RsaEncryptedSecret` and `EccEncryptedSecret`.
+- `pkg/server/src/sessions/sessionManager.ts` — keeps the user of the session, and only lets the same user move it to another channel.
+
+**Tests**: `pkg/base/tests/security/decryptSecrets.test.ts`, `pkg/server/tests/userNameLogin.test.ts`, `tst/node/tests/opcjs.test.ts`, and `OpcjsSessionTests.cs` with both versions of UA-.NETStandard.

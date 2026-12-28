@@ -1,14 +1,22 @@
+import { splitCertificateChain } from '../certificates/certificateCrypto.js'
 import { BinaryWriter } from '../codecs/binary/binaryWriter.js'
 import { AES_GCM_TAG_LENGTH } from '../cryption/aesGcmKey.js'
-import { concatBytes } from '../utils/bytes.js'
+import type { EphemeralKeyPair } from '../cryption/keyExchange.js'
+import { SecurityChecksFailedError } from '../cryption/securityChecksFailedError.js'
+import { areBytesEqual, concatBytes } from '../utils/bytes.js'
 
 import type { ApplicationIdentity } from './applicationIdentity.js'
-import { encodeSecretHeader, encodeSecretPayload } from './encryptedSecret.js'
+import {
+  decodeKeyData,
+  decodeSecretHeader,
+  decodeSecretPayload,
+  ECC_ENCRYPTED_SECRET_TYPE_ID,
+  encodeSecretHeader,
+  encodeSecretPayload,
+  hideFailureReason,
+} from './encryptedSecret.js'
 import { deriveAesGcmKey } from './ephemeralKeyAgreement.js'
 import type { SecurityPolicy } from './securityPolicy.js'
-
-/** Identifier of the EccEncryptedSecret DataType in namespace 0 (OPC 10000-6 A.3). */
-const ECC_ENCRYPTED_SECRET_TYPE_ID = 17546
 
 /** Block size that OPC 10000-6 §6.8.3 demands for AuthenticatedEncryption. */
 const PADDING_BLOCK_SIZE = 16
@@ -63,4 +71,69 @@ export async function encryptEccSecret(
   // All fields in front of the payload are authenticated; the signature covers everything.
   const signedData = concatBytes(header, await encryptingKey.seal(header, payload, ONLY_USE))
   return concatBytes(signedData, await policy.sign(sender, signedData))
+}
+
+/**
+ * Decrypts a secret created by {@link encryptEccSecret}.
+ *
+ * @param policy - SecurityPolicy with SecureChannelEnhancements, selected by the UserTokenPolicy.
+ * @param senderCertificate - Validated certificate of the client on the SecureChannel, without
+ *   issuers. The secret has to be signed with it.
+ * @param receiver - Ephemeral key that was sent to the client. Do not use it again once the secret
+ *   was accepted.
+ * @param serverNonce - Last nonce sent in a CreateSession or ActivateSession response.
+ * @returns The secret, e.g. the UTF-8 encoded password.
+ * @throws {SecurityChecksFailedError} If the secret is invalid. The reason is not disclosed.
+ */
+export async function decryptEccSecret(
+  policy: SecurityPolicy,
+  senderCertificate: Uint8Array,
+  receiver: EphemeralKeyPair,
+  encrypted: Uint8Array,
+  serverNonce: Uint8Array,
+): Promise<Uint8Array> {
+  const { enhancements } = policy
+  if (!enhancements) {
+    throw new Error(`The SecurityPolicy ${policy.uri} has no ephemeral keys.`)
+  }
+  return hideFailureReason(async () => {
+    const header = decodeSecretHeader(encrypted, {
+      typeId: ECC_ENCRYPTED_SECRET_TYPE_ID,
+      securityPolicyUri: policy.uri,
+    })
+    // The certificate may be omitted, as the server knows it already (OPC 10000-4 Table 186).
+    const isFromSender =
+      header.certificate.length === 0 ||
+      areBytesEqual(splitCertificateChain(header.certificate)[0], senderCertificate)
+    const [senderPublicKey, receiverPublicKey] = decodeKeyData(header.keyData, 2)
+    if (!isFromSender || !areBytesEqual(receiverPublicKey, receiver.publicKey)) {
+      throw new SecurityChecksFailedError()
+    }
+
+    const signatureOffset = encrypted.length - (await policy.getRemoteSignatureLength(senderCertificate))
+    const isSigned =
+      signatureOffset >= header.payloadOffset &&
+      (await policy.verify(
+        senderCertificate,
+        encrypted.subarray(0, signatureOffset),
+        encrypted.subarray(signatureOffset),
+      ))
+    if (!isSigned) {
+      throw new SecurityChecksFailedError()
+    }
+
+    const decryptingKey = await deriveAesGcmKey(
+      enhancements,
+      'opcua-secret',
+      await receiver.deriveSharedSecret(senderPublicKey),
+      senderPublicKey,
+      receiverPublicKey,
+    )
+    const payload = await decryptingKey.open(
+      encrypted.subarray(0, header.payloadOffset),
+      encrypted.subarray(header.payloadOffset, signatureOffset),
+      ONLY_USE,
+    )
+    return decodeSecretPayload(payload, serverNonce)
+  })
 }

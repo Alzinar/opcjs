@@ -72,14 +72,16 @@ export class ServiceDispatcher {
    * @param request - Fully-decoded OPC UA request object
    * @param channelId - Secure-channel ID the request arrived on
    * @param security - Policy, mode and certificates of that channel
+   * @param clientAddress - Network address of the client, if it is known
    */
   async dispatch(
     request: IOpcType,
     channelId: number,
     security = ChannelSecurity.none,
+    clientAddress?: string,
   ): Promise<IOpcType> {
     try {
-      return await this.route(request, channelId, security)
+      return await this.route(request, channelId, security, clientAddress)
     } catch (err) {
       if (err instanceof SessionError) {
         return makeServiceFault(extractRequestHandle(request), err.statusCode)
@@ -92,6 +94,7 @@ export class ServiceDispatcher {
     request: IOpcType,
     channelId: number,
     security: ChannelSecurity,
+    clientAddress: string | undefined,
   ): Promise<IOpcType> {
     // Session-less discovery and session-creation paths.
     if (request instanceof GetEndpointsRequest) {
@@ -105,7 +108,7 @@ export class ServiceDispatcher {
     }
     // ActivateSession: session must exist but need not be activated yet.
     if (request instanceof ActivateSessionRequest) {
-      return await this.sessionSvc.activateSession(request, channelId, security)
+      return await this.sessionSvc.activateSession(request, channelId, security, clientAddress)
     }
 
     // All remaining services require a valid session.

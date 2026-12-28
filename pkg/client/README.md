@@ -350,6 +350,7 @@ config.securityConfiguration = {
 |-------|---------|-------------|
 | `allowedUserTokenTypes` | all types | Token types the client will accept |
 | `allowSecurityPolicyNone` | `true` | Allow unencrypted SecurityPolicy None channels. When `false`, `connect()` uses the most secure endpoint offered |
+| `allowUnencryptedUserTokens` | `false` | Send passwords and issued tokens in clear text, if the server demands it on a channel without security. Otherwise `connect()` throws |
 | `messageSecurityMode` | any | Required `MessageSecurityMode`. `Sign` and `SignAndEncrypt` also select a matching endpoint automatically |
 | `applicationInstanceCertificate` | — | DER-encoded site-specific ApplicationInstanceCertificate (Security Certificate Administration conformance unit). Sent proactively as `clientCertificate` on every `CreateSession`; also used as the OPC UA 1.0 fallback when a server rejects an uncertified session. |
 | `privateKey` | — | DER-encoded PKCS#8 private key matching `applicationInstanceCertificate`. Both are used for secured channels instead of the own certificate of the store |
@@ -384,7 +385,7 @@ await client.connect(endpoint)
 
 The key exchange of RSA_DH_AesGcm is calculated with BigInt, because Web Crypto does not offer it. Its duration is not independent of the ephemeral private key, so prefer one of the ECC policies where an attacker could measure it.
 
-Both applications have to trust each other's certificate: add the server certificate with `certificateStore.addTrusted()`, otherwise `connect()` throws `ServerCertificateRejectedError` before a channel is opened, and make the client certificate known to the server. Passwords and issued tokens are encrypted as demanded by the server, also on channels without security. If they cannot be protected as demanded, `connect()` throws instead of sending them.
+Both applications have to trust each other's certificate: add the server certificate with `certificateStore.addTrusted()`, otherwise `connect()` throws `ServerCertificateRejectedError` before a channel is opened, and make the client certificate known to the server. Passwords and issued tokens are encrypted as demanded by the server, also on channels without security. If they cannot be protected as demanded, `connect()` throws instead of sending them. The same applies if the server demands clear text on a channel without security, unless you set `allowUnencryptedUserTokens`.
 
 With the policies whose name ends with `AesGcm`, passwords and issued tokens are sent as `EccEncryptedSecret` (OPC UA Part 4, §7.40.2.5). With the others, issued tokens and passwords of more than 64 bytes are sent as `RsaEncryptedSecret` (OPC UA Part 4, §7.40.2.4), which not every server can decrypt: UA-.NETStandard supports it since version 2.0. That stack deviates from the specification by expecting no `encryptionAlgorithm` for such passwords. If a server answers `BadIdentityTokenInvalid`, the client therefore repeats the login once without the algorithm. The password remains encrypted.
 

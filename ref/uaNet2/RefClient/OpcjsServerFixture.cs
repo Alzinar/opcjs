@@ -130,9 +130,10 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         Connect(Configuration, EndpointUrl, mode, securityPolicy);
 
     /// <summary>
-    /// Opens an anonymous session, on a channel of its own, to the server behind one of the proxies. The
-    /// client renews its security token before <paramref name="tokenLifetimeMs"/> is over, or else after the
-    /// default time of the stack, and tells <paramref name="onToken"/> about each renewal.
+    /// Opens a session, on a channel of its own, to the server behind one of the proxies. It is anonymous
+    /// without <paramref name="identity"/>. The client renews its security token before
+    /// <paramref name="tokenLifetimeMs"/> is over, or else after the default time of the stack, and tells
+    /// <paramref name="onToken"/> about each renewal.
     /// </summary>
     public async Task<ISession> Connect(
         ApplicationConfiguration client,
@@ -140,7 +141,8 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         MessageSecurityMode mode,
         string securityPolicy = SecurityPolicies.Basic256Sha256,
         int? tokenLifetimeMs = null,
-        Action<TransportChannelDiagnostic>? onToken = null)
+        Action<TransportChannelDiagnostic>? onToken = null,
+        IUserIdentity? identity = null)
     {
         // Sessions of the same manager would share a channel.
         ClientChannelManager channels = CreateChannelManager(client);
@@ -162,7 +164,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
             updateBeforeConnect: false,
             sessionName: "RefClient",
             sessionTimeout: 60_000,
-            new UserIdentity(),
+            identity ?? new UserIdentity(),
             preferredLocales: default);
     }
 

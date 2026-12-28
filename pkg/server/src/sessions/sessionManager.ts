@@ -12,7 +12,8 @@ import type { ExtensionObject, ILogger, SessionNonces, SignatureData } from 'opc
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
-import { validateAnonymousToken } from '../security/anonymousAuthenticator.js'
+import { SessionUserAuthenticator } from '../security/userAuthenticator.js'
+import type { AuthenticatedUser } from '../security/userAuthenticator.js'
 import type { Session } from './session.js'
 
 /**
@@ -53,7 +54,7 @@ function createAuthenticationToken(): NodeId {
  * Responsibilities:
  * - Allocate a unique `sessionId` and a secret, random `authenticationToken`
  * - Generate 32-byte server nonces
- * - Validate identity tokens on activation (anonymous only)
+ * - Validate identity tokens on activation
  * - Enforce `maxSessions` limit
  * - Clean up expired sessions via a timer
  *
@@ -66,8 +67,10 @@ export class SessionManager {
   private readonly sessions = new Map<string, Session>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly logger: ILogger
+  private readonly userAuthenticator: SessionUserAuthenticator
 
   constructor(private readonly config: ConfigurationServer) {
+    this.userAuthenticator = new SessionUserAuthenticator(config)
     this.logger = getLogger('sessions.SessionManager')
   }
 
@@ -157,29 +160,51 @@ export class SessionManager {
    * Activates a previously created session.
    *
    * Validates the `authenticationToken`, checks the secure-channel binding,
-   * and validates the `userIdentityToken` as anonymous.
+   * and validates the `userIdentityToken`. If that fails, the session stays as it was.
+   * Otherwise, it gets a new `serverNonce`.
    *
    * Throws {@link SessionError} for invalid/expired session tokens.
-   * Throws {@link AuthenticationError} for unsupported identity tokens.
+   * Throws {@link AuthenticationError} for identity tokens that are not acceptable.
    *
    * @param authToken - authenticationToken from the `ActivateSessionRequest` header
    * @param userIdentityToken - identity token extension object from the request
    * @param channelId - channelId of the secure channel sending the request
    * @param security - security of that channel
+   * @param clientAddress - network address of the client, if it is known
    */
-  activateSession(
+  async activateSession(
     authToken: NodeId,
     userIdentityToken: ExtensionObject | null | undefined,
     channelId: number,
     security = ChannelSecurity.none,
-  ): Session {
+    clientAddress?: string,
+  ): Promise<Session> {
     const session = this.findSession(authToken)
     if (session.boundChannelId !== channelId) {
       verifyChannelChange(session, security)
     }
 
-    validateAnonymousToken(userIdentityToken)
+    const { serverNonce } = session
+    const user = await this.userAuthenticator.authenticate(userIdentityToken, session, {
+      security,
+      clientAddress,
+    })
 
+    // Other requests may have been processed in the meantime, which may have ended the session.
+    this.findSession(authToken)
+    if (session.serverNonce !== serverNonce) {
+      throw new SessionError(
+        'Another activation has used the server nonce in the meantime',
+        StatusCode.BadNonceInvalid,
+      )
+    }
+    if (session.boundChannelId !== channelId) {
+      verifyUserOnNewChannel(session, user, security)
+    }
+
+    // A nonce can only be used once (OPC UA Part 4 §5.7.3.1).
+    session.serverNonce = createSessionNonce()
+    session.userName = user.userName
     session.boundChannelId = channelId
     session.isActivated = true
     session.lastActivityAt = new Date()
@@ -354,9 +379,27 @@ function verifyChannelChange(session: Session, security: ChannelSecurity): void 
       StatusCode.BadSecurityChecksFailed,
     )
   }
-  // Only anonymous users are supported. Without encryption their session could be taken over by
+}
+
+/**
+ * Checks whether the user may move a session to another secure channel (OPC UA Part 4 §5.7.3.1).
+ *
+ * Throws {@link SessionError} if not.
+ */
+function verifyUserOnNewChannel(
+  session: Session,
+  { userName }: AuthenticatedUser,
+  security: ChannelSecurity,
+): void {
+  if (userName !== session.userName) {
+    throw new SessionError(
+      'The user of a session cannot change together with the secure channel',
+      StatusCode.BadIdentityChangeNotSupported,
+    )
+  }
+  // Nothing proves who an anonymous user is. Without encryption, the session could be taken over by
   // anyone who read the authenticationToken from the network.
-  if (security.mode === MessageSecurityModeEnum.Sign) {
+  if (userName === undefined && security.mode === MessageSecurityModeEnum.Sign) {
     throw new SessionError(
       'Anonymous sessions cannot change a secure channel that only signs',
       StatusCode.BadIdentityTokenRejected,

@@ -25,7 +25,9 @@ export const securityPolicyNone: SecurityPolicy = {
       }),
   }),
   getSignatureLength: () => 0,
+  getRemoteSignatureLength: () => Promise.resolve(0),
   sign: () => Promise.resolve(new Uint8Array(0)),
   verify: () => Promise.resolve(true),
   encrypt: (_certificate, plainText) => Promise.resolve(plainText),
+  decrypt: (_local, cipherText) => Promise.resolve(cipherText),
 }

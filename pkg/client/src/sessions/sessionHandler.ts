@@ -52,7 +52,7 @@ export class SessionHandler {
 
         const previousServices = this.sessionServices
         this.sessionServices = previousServices.recreate(sessionResult.authToken)
-        const session = new Session(sessionResult.sessionId, sessionResult.authToken, sessionResult.endpoint, this.sessionServices, sessionResult.activationData);
+        const session = this.createSession(sessionResult.sessionId, sessionResult.authToken, sessionResult.endpoint, sessionResult.activationData);
         try {
             await this.verifyAndActivate(session, sessionResult, identity)
             return session;
@@ -61,6 +61,13 @@ export class SessionHandler {
             this.sessionServices = previousServices
             throw error
         }
+    }
+
+    private createSession(sessionId: number, authToken: NodeId, endpoint: EndpointDescription, activationData: ActivationData): Session {
+        return new Session(
+            sessionId, authToken, endpoint, this.sessionServices, activationData,
+            this.configuration.securityConfiguration?.allowUnencryptedUserTokens,
+        )
     }
 
     /** Without security the certificate is only informative, so a failure must not prevent the Session. */
@@ -132,7 +139,7 @@ export class SessionHandler {
         const previousServices = this.sessionServices
         this.sessionServices = previousServices.recreate(existingAuthToken)
         try {
-            const session = new Session(existingSessionId, existingAuthToken, existingEndpoint, this.sessionServices, activationData)
+            const session = this.createSession(existingSessionId, existingAuthToken, existingEndpoint, activationData)
             await session.activateSession(identity)
             return session
         } catch (err) {

@@ -13,6 +13,7 @@ export type { ServerServiceHandler } from './secureChannel/secureChannelServer.j
 export type { Session } from './sessions/session.js'
 export { SessionManager, SessionError } from './sessions/sessionManager.js'
 export { validateAnonymousToken, AuthenticationError } from './security/anonymousAuthenticator.js'
+export type { UserAuthenticator, UserCredentials } from './security/userNameAuthentication.js'
 export type { IAddressSpace } from './addressSpace/iAddressSpace.js'
 export { StubAddressSpace } from './addressSpace/stubAddressSpace.js'
 export { AddressSpace } from './addressSpace/addressSpace.js'

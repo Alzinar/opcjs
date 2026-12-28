@@ -16,7 +16,7 @@ Reference implementations used for cross-SDK OPC UA interoperability testing.
   `tst/node`, but inside a headless Chromium (Vitest browser mode + Playwright).
 - [`uaNet1/RefClient`](uaNet1/README.md#refclient) and [`uaNet2/RefClient`](uaNet2/README.md#refclient) —
   UA-.NETStandard (xUnit) clients of version 1.5 and 2.0 against `opcjs/RefServer`: discovery, secured channels and token renewal,
-  sessions and their limits, reading, writing, browsing, subscriptions, reconnecting and shutdown detection.
+  sessions and their limits, logins with a password, reading, writing, browsing, subscriptions, reconnecting and shutdown detection.
 
 ## Security policies
 
@@ -72,7 +72,8 @@ tests manipulate the running server. The protocol is one command line per reques
 | `uaNet2/RefServer` | raw TCP | 62558 |
 
 `uaNet2/RefServer` knows all commands, `uaNet1/RefServer` all except `CreateUser` and `IssueToken`, and
-`opcjs/RefServer` all except `RequireTrustedClients`, `CreateUser`, `IssueToken` and `CallCount`.
+`opcjs/RefServer` all except `RequireTrustedClients`, `IssueToken` and `CallCount`. Only `opcjs/RefServer` knows
+`SetLoginLockout`.
 
 | Command | Effect | Reply payload |
 |---------|--------|---------------|
@@ -89,6 +90,7 @@ tests manipulate the running server. The protocol is one command line per reques
 | `RequireTrustedClients <on\|off>` | Reject clients whose certificate is not in the trust list, or accept every client again (the default) | — |
 | `TrustClient <certificate>` | Add a base64 encoded DER certificate to the trust list (`opcjs/RefServer`: of its second endpoint) | — |
 | `CreateUser <name> <length>` | Create or replace a user with a random password | the password |
+| `SetLoginLockout <n> <ms>` | Lock out clients for this time after `n` failed logins (default 1 000 000, i.e. never) | — |
 | `IssueToken` | Create the only JSON Web Token that is accepted from now on | the token |
 
 `DropConnections` also severs connections that earlier tests of the same file left open, so its test
@@ -120,11 +122,12 @@ no manual server setup is required.
 | Suite | Helper(s) | Covers |
 |---|---|---|
 | drop connections | `verifyDropConnections` | `DropConnections` control command severs open connections |
-| each [security policy](#security-policies) of the server (with `Sign` and `SignAndEncrypt`), secured channel | `verifySecuredRead`, `verifySecuredChunks`, `verifyTokenRenewal`, `verifySecuredReconnect`, `verifySecuredUserName` (needs credentials; not opcjs), `verifyAutomaticEndpointSelection`, `verifyUntrustedServerRejected` in `securedChannels.ts` | Secured channels: single and multi-chunk messages, new SecurityToken with an active subscription, reconnect, encrypted password, endpoint selection, untrusted server certificate |
+| each [security policy](#security-policies) of the server (with `Sign` and `SignAndEncrypt`), secured channel | `verifySecuredRead`, `verifySecuredChunks`, `verifyTokenRenewal`, `verifySecuredReconnect`, `verifySecuredUserName` (needs credentials, except for opcjs), `verifyAutomaticEndpointSelection`, `verifyUntrustedServerRejected` in `securedChannels.ts` | Secured channels: single and multi-chunk messages, new SecurityToken with an active subscription, reconnect, encrypted password, endpoint selection, untrusted server certificate |
 | client certificate (for each security policy, with `Sign` and `SignAndEncrypt`) | `verifyUntrustedClientRejected` in `clientTrust.ts` | Untrusted client rejected with `BadSecurityChecksFailed`, accepted once trusted. `uaNet1/RefServer` loses most of its Error messages, so there the client only has to be refused |
-| encrypted user token (with SecurityPolicy None, and for each security policy with `Sign` and `SignAndEncrypt`) | `verifyLongPassword`, `verifyIssuedToken` in `encryptedSecrets.ts` | Password of more than 64 bytes and issued token as `RsaEncryptedSecret` or, for the policies with `AesGcm`, `EccEncryptedSecret`, wrong ones rejected, reconnect (uaNet2 only: `opcjs-server` has no user authentication, and version 1.5 of UA-.NETStandard cannot decrypt the format) |
+| encrypted user token (with SecurityPolicy None, and for each security policy with `Sign` and `SignAndEncrypt`) | `verifyLongPassword`, `verifyIssuedToken` in `encryptedSecrets.ts` | Password of more than 64 bytes and issued token as `RsaEncryptedSecret` or, for the policies with `AesGcm`, `EccEncryptedSecret`, wrong ones rejected, reconnect (uaNet2, and passwords for opcjs: `opcjs-server` does not support issued tokens, and version 1.5 of UA-.NETStandard cannot decrypt the format) |
+| failed logins | `verifyLoginLockout` in `loginLockout.ts` | Client locked out for a while after repeated failures, even with the right password; other clients are not affected (opcjs only) |
 | getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
-| impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`; not opcjs) |
+| impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`, except for opcjs) |
 | session | `verifySessionLifecycle`, `verifyIndependentSessions`, `verifySecretAuthenticationTokens` | Create/activate/close a session, concurrent sessions, random authentication tokens |
 | session | `verifySessionClosedAfterReconnect`, `verifySingleSessionOfOverlappingCalls`, `verifySessionClosedAfterRejectedLogin`, `verifyCloseUnactivatedSession`, `verifyInvalidUserTokens` in `sessionClosing.ts` | No session stays open after a reconnect, overlapping calls or a rejected login, closing a session before its activation, user identity tokens that are not supported or cannot be decoded |
 | rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections`, `verifyUnknownEndpointUrl` (`uaNet1/RefServer` accepts every URL, but then the client finds no matching endpoint) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers. The connections lead through `busyEndpoint.ts` (port 62553 for opcjs, 62551 for uaNet1, 62552 for uaNet2), a relay that can reject them or stop answering |
@@ -158,7 +161,7 @@ Skipped suites:
 
 | Suite | uaNet1, uaNet2 | opcjs |
 |---|---|---|
-| impersonate | runs if credentials are set | `describe.skip`: `opcjs-server` has no user authentication |
+| impersonate | runs if credentials are set | runs |
 | callMethod | runs | `describe.skip`: `opcjs-server` has no Call service |
 | subscribeEvent | runs | `describe.skip`: `opcjs-server` has no event support |
 

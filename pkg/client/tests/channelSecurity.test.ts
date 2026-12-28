@@ -44,6 +44,7 @@ import { ServerCertificateRejectedError } from '../src/sessions/serverCertificat
 import { Session } from '../src/sessions/session.js'
 import { SessionHandler } from '../src/sessions/sessionHandler.js'
 import { protectUserToken } from '../src/sessions/userTokenProtection.js'
+import type { TokenProtectionOptions } from '../src/sessions/userTokenProtection.js'
 import { UserIdentity } from '../src/userIdentity.js'
 
 const { None, Sign, SignAndEncrypt } = MessageSecurityModeEnum
@@ -404,13 +405,14 @@ describe('protectUserToken (OPC 10000-4 Table 189)', () => {
     endpoint: EndpointDescription,
     tokenPolicyUri: string | null,
     password = 'secret',
+    options?: TokenProtectionOptions,
   ): Promise<{ encryptionAlgorithm: string | null; isClearText: boolean }> {
     const token = new UserNameIdentityToken()
     token.userName = 'user'
     token.password = new TextEncoder().encode(password)
     const tokenPolicy = new UserTokenPolicy()
     tokenPolicy.securityPolicyUri = tokenPolicyUri
-    await protectUserToken(token, tokenPolicy, endpoint, nonce)
+    await protectUserToken(token, tokenPolicy, endpoint, nonce, options)
     return {
       encryptionAlgorithm: token.encryptionAlgorithm ?? null,
       isClearText: new TextDecoder().decode(token.password!) === password,
@@ -431,10 +433,22 @@ describe('protectUserToken (OPC 10000-4 Table 189)', () => {
   })
 
   it('sends clear text only as far as the policies allow', async () => {
-    expect(await protect(makeEndpoint(None, SECURITY_POLICY_NONE_URI), null)).toEqual(clearText)
     expect(await protect(makeEndpoint(SignAndEncrypt), SECURITY_POLICY_NONE_URI)).toEqual(clearText)
     await expect(protect(makeEndpoint(Sign), SECURITY_POLICY_NONE_URI)).rejects.toThrow('only signs')
+    await expect(
+      protect(makeEndpoint(Sign), SECURITY_POLICY_NONE_URI, 'secret', { allowUnencryptedUserTokens: true }),
+    ).rejects.toThrow('only signs')
     await expect(protect(makeEndpoint(Sign), BASIC256)).rejects.toThrow('unsupported SecurityPolicy')
+  })
+
+  it('sends clear text without channel security only if this is allowed', async () => {
+    const unsecured = makeEndpoint(None, SECURITY_POLICY_NONE_URI)
+
+    for (const tokenPolicyUri of [null, SECURITY_POLICY_NONE_URI]) {
+      await expect(protect(unsecured, tokenPolicyUri)).rejects.toThrow('allowUnencryptedUserTokens')
+      const options = { allowUnencryptedUserTokens: true }
+      expect(await protect(unsecured, tokenPolicyUri, 'secret', options)).toEqual(clearText)
+    }
   })
 
   /** An RsaEncryptedSecret starts with the NodeId of its DataType, i=17545, and EncodingMask 1. */
@@ -445,12 +459,13 @@ describe('protectUserToken (OPC 10000-4 Table 189)', () => {
     endpoint: EndpointDescription,
     tokenPolicyUri: string | null,
     serverNonce: Uint8Array | null = nonce,
+    options?: TokenProtectionOptions,
   ): Promise<IssuedIdentityToken> {
     const token = new IssuedIdentityToken()
     token.tokenData = new TextEncoder().encode('jwt')
     const tokenPolicy = new UserTokenPolicy()
     tokenPolicy.securityPolicyUri = tokenPolicyUri
-    await protectUserToken(token, tokenPolicy, endpoint, serverNonce)
+    await protectUserToken(token, tokenPolicy, endpoint, serverNonce, options)
     return token
   }
 
@@ -471,7 +486,9 @@ describe('protectUserToken (OPC 10000-4 Table 189)', () => {
 
   it('sends issued tokens in clear text only as far as the policies allow', async () => {
     const unsecured = makeEndpoint(None, SECURITY_POLICY_NONE_URI)
-    const token = await protectIssuedToken(unsecured, null)
+    await expect(protectIssuedToken(unsecured, null)).rejects.toThrow('allowUnencryptedUserTokens')
+    const options = { allowUnencryptedUserTokens: true }
+    const token = await protectIssuedToken(unsecured, null, nonce, options)
 
     expect(new TextDecoder().decode(token.tokenData!)).toBe('jwt')
     await expect(
