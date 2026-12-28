@@ -10,8 +10,13 @@ import {
   validateCertificateChain,
 } from './certificateCrypto.js'
 import type { CertificateKeyType } from './certificateKeyType.js'
+import { withFileLock } from './fileLock.js'
 import type { CertificateSubject, CertificateValidationResult, ICertificateStore, OwnCertificate } from './iCertificateStore.js'
-import { importOwnCertificate } from './ownCertificate.js'
+import { importOwnCertificate, isMatchingKeyPair } from './ownCertificate.js'
+
+/** How often a certificate and its key are read if another process is replacing them. */
+const MAX_READ_ATTEMPTS = 10
+const READ_RETRY_DELAY_MS = 20
 
 /** Name of the files with an own certificate and its key, without extension. */
 function getOwnFileName(keyType: CertificateKeyType): string {
@@ -31,6 +36,8 @@ function getOwnFileName(keyType: CertificateKeyType): string {
  *
  * One DER file per certificate/CRL; the own private keys are stored as PKCS#8 DER. There is one
  * own certificate per kind of key: `own.der` for RSA, `own-nistP256.der` etc. for the others.
+ * Several processes may use the same directory.
+ *
  * Only usable in Node.js (relies on `node:fs/promises`) — use
  * `createDefaultCertificateStore()` to pick this implementation automatically.
  */
@@ -110,6 +117,20 @@ export class FileSystemCertificateStore implements ICertificateStore {
   }
 
   async getOwn(keyType: CertificateKeyType = 'rsa'): Promise<OwnCertificate | null> {
+    for (let attempt = 1; attempt <= MAX_READ_ATTEMPTS; attempt++) {
+      const own = await this.readOwn(keyType)
+      if (!own || (await isMatchingKeyPair(own))) {
+        return own
+      }
+      // Another process may have replaced one of the two files, but not yet the other one.
+      await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS))
+    }
+    throw new Error(
+      `The own certificate and the private key '${getOwnFileName(keyType)}' in ${this.baseDir} do not belong together.`,
+    )
+  }
+
+  private async readOwn(keyType: CertificateKeyType): Promise<OwnCertificate | null> {
     const fileName = getOwnFileName(keyType)
     let certificate: Uint8Array
     try {
@@ -126,8 +147,18 @@ export class FileSystemCertificateStore implements ICertificateStore {
     const fileName = getOwnFileName(keyType)
     const { certificateDer, keyPair } = await generateSelfSignedCertificate(subject, keyType)
     const keyDer = await exportPrivateKeyPkcs8(keyPair.privateKey)
-    await fsp.writeFile(pathMod.join(this.ownCertsDir, `${fileName}.der`), certificateDer)
-    await fsp.writeFile(pathMod.join(this.ownPrivateDir, `${fileName}.key`), keyDer)
+    await withFileLock(pathMod.join(this.ownPrivateDir, `${fileName}.lock`), async () => {
+      // The key comes first, so that a certificate never exists without one.
+      await this.replaceFile(pathMod.join(this.ownPrivateDir, `${fileName}.key`), keyDer)
+      await this.replaceFile(pathMod.join(this.ownCertsDir, `${fileName}.der`), certificateDer)
+    })
+  }
+
+  /** Replaces a file at once, so that nobody reads a part of it. The caller holds the lock. */
+  private async replaceFile(filePath: string, content: Uint8Array): Promise<void> {
+    const temporaryPath = `${filePath}.tmp`
+    await fsp.writeFile(temporaryPath, content)
+    await fsp.rename(temporaryPath, filePath)
   }
 
   async renewOwn(validityDays?: number): Promise<void> {
