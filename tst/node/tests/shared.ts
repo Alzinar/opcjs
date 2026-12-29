@@ -209,6 +209,42 @@ export async function verifyDetectShutdown(
         await client.disconnect();
     }
 }
+/**
+ * After a shutdown announcement, the client reconnects on its own: at the `Server/EstimatedReturnTime`, or
+ * after `shutdownReconnectDelayMs` if the server knows no estimate (OPC 10000-5 §6.3.1 and §9.4).
+ */
+export async function verifyReconnectAfterShutdown(
+    endpointUrl: string,
+    setServerState: (state: ServerState, estimatedReturnTime?: number) => Promise<void>,
+    { hasEstimate }: { hasEstimate: boolean },
+): Promise<void> {
+    const delayMs = 1_500;
+    const client = await createClientFor(endpointUrl, (configuration) => {
+        configuration.keepAliveIntervalMs = 200;
+        // Must not matter if there is an estimate.
+        configuration.shutdownReconnectDelayMs = hasEstimate ? 1_000_000 : delayMs;
+    });
+    const onServerShutdown = vi.fn();
+    const onRecoveryFailed = vi.fn();
+    Object.assign(client, { onServerShutdown, onRecoveryFailed });
+    try {
+        await client.connect();
+        const session = client.getSession();
+        const start = Date.now();
+        await setServerState('Shutdown', hasEstimate ? start + delayMs : undefined);
+        await vi.waitFor(() => expect(onServerShutdown).toHaveBeenCalledOnce(), { timeout: 5_000 });
+
+        // Activating the session on another channel creates another object.
+        await vi.waitFor(() => expect(client.getSession()).not.toBe(session), { timeout: 5_000 });
+
+        expect(Date.now() - start).toBeGreaterThanOrEqual(delayMs - 50);
+        expect(onRecoveryFailed).not.toHaveBeenCalled();
+    } finally {
+        await setServerState('Running');
+        await client.disconnect();
+    }
+}
+
 /** Sends one line of the RefServers' control protocol (see "Control channel" in ref/README.md). */
 export type ControlCommand = (line: string) => Promise<string>;
 
@@ -655,6 +691,7 @@ const UNKNOWN_NODE = NodeId.newString(2, 'DoesNotExist');
 const SERVER_ARRAY = NodeId.newNumeric(0, 2254);
 const NAMESPACE_ARRAY = NodeId.newNumeric(0, 2255);
 const CURRENT_TIME = NodeId.newNumeric(0, 2258);
+const ESTIMATED_RETURN_TIME = NodeId.newNumeric(0, 12885);
 
 /** Runs `action` with a connected {@link RawClient} and disconnects it afterwards. */
 export async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
@@ -765,6 +802,15 @@ export async function verifyReadCurrentTime(endpointUrl: string): Promise<void> 
         expect(Math.abs(first - Date.now())).toBeLessThan(5_000);
         // The .NET servers may update the value only once per second.
         await vi.waitFor(async () => expect(await readTime()).toBeGreaterThan(first), { timeout: 5_000, interval: 100 });
+    });
+}
+
+/** While the server is running, `Server/EstimatedReturnTime` has the null value `MinDateTime` (OPC 10000-5 §9.4). */
+export async function verifyReadEstimatedReturnTime(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [result] = await client.read([ESTIMATED_RETURN_TIME]);
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.value?.value).toEqual(new Date('1601-01-01T00:00:00Z'));
     });
 }
 

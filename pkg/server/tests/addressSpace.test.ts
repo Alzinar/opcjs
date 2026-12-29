@@ -86,6 +86,33 @@ describe('AddressSpace – pre-populated nodes', () => {
   })
 })
 
+describe('AddressSpace – Server/EstimatedReturnTime (i=12885)', () => {
+  const estimatedReturnTimeId = NodeId.newNumeric(0, 12885)
+  const noEstimate = new Date('1601-01-01T00:00:00Z')
+
+  it('is a property of the Server object without an estimate', () => {
+    const as = new AddressSpace()
+    const reference = as.getNode(NodeId.newNumeric(0, 2253))?.getReferences()
+      .find(({ targetNodeId }) => targetNodeId.toString() === estimatedReturnTimeId.toString())
+    expect(reference?.referenceTypeId).toEqual(NodeId.newNumeric(0, 46)) // HasProperty
+    expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(noEstimate)
+  })
+
+  it('has the estimate until the server is running again', () => {
+    const as = new AddressSpace()
+    const returnTime = new Date('2030-01-01T00:00:00Z')
+    as.setServerState(ServerStateEnum.Shutdown, returnTime)
+    expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(returnTime)
+
+    as.setServerState(ServerStateEnum.Running)
+    expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(noEstimate)
+  })
+
+  it('does not use the ID of ServerStatus/SecondsTillShutdown', () => {
+    expect(new AddressSpace().getNode(NodeId.newNumeric(0, 2992))).toBeUndefined()
+  })
+})
+
 // ── addNamespace ──────────────────────────────────────────────────────────────
 
 describe('AddressSpace – addNamespace', () => {

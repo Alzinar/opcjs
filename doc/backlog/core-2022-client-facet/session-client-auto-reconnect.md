@@ -104,7 +104,6 @@ If that fails, `handleFailedReconnect()` either plans the next attempt or gives 
 | Session or channel not valid (any more), e.g. `Bad_SessionClosed`, `Bad_TcpSecureChannelUnknown` | retried |
 | Everything else: login refused, certificate rejected, `Bad_SecurityChecksFailed`, endpoints changed, `Bad_InternalError`, errors of the client itself | gives up |
 | Hello message rejected 10 times in a row | gives up, until `connect()` is called |
-| Server announces that it will not restart | gives up |
 
 Retries begin after `minReconnectDelayMs`; the delay doubles up to `maxReconnectDelayMs` (§6.7: "delay the retry for a configurable time"). It starts over once a connection has lasted at least as long as the last delay. When the client gives up, it calls `onRecoveryFailed` once. A request of the application still tries to connect, and the client continues if that succeeds.
 

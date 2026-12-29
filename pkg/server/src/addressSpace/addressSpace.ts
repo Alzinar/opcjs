@@ -45,6 +45,8 @@ import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeId
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE, MIN_SAMPLING_INTERVAL_MS } from '../subscription/monitoredItem.js'
 
 // Authoritative server identity strings used in standard address-space nodes.
+/** OPC UA `MinDateTime`, which stands for a time that is not known. */
+const MIN_DATE_TIME = new Date(-11_644_473_600_000)
 const SERVER_URI = 'urn:opcjs-server:default-instance'
 const OPCUA_NAMESPACE_URI = 'http://opcfoundation.org/UA/'
 const SERVER_NAMESPACE_URI = 'urn:opcjs-server:default-namespace'
@@ -89,8 +91,8 @@ export class AddressSpace implements IAddressSpace {
   private namespaceArray!: VariableNode
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
   private serverState: ServerStateEnum = ServerStateEnum.Running
-  /** `Server/ServerStatus/EstimatedReturnTime` (ns=0;i=2992) node \u2014 written to by {@link setServerState}. */
-  private serverStatusEstimatedReturnTime!: VariableNode
+  /** `Server/EstimatedReturnTime`, written to by {@link setServerState}. */
+  private estimatedReturnTime!: VariableNode
 
   constructor() {
     this.populateReferenceTypes()
@@ -163,17 +165,21 @@ export class AddressSpace implements IAddressSpace {
   }
 
   /**
-   * Sets `Server/ServerStatus/State` (and, optionally, `EstimatedReturnTime`), letting tests
+   * Sets `Server/ServerStatus/State` (and, optionally, `Server/EstimatedReturnTime`), letting tests
    * simulate a server shutdown announcement (Session Client Detect Shutdown conformance unit).
    * Clients observe the change on their next keep-alive read of `Server_ServerStatus`
    * (ns=0;i=2256) or, once supported, a `StatusChangeNotification`.
+   *
+   * @param estimatedReturnTime - When the server expects to be running again. Without it, the
+   *   property stays as it is, unless the server is running: then there is none (Part 5 §9.4).
    *
    * @see OPC UA Part 5 \u00a712.6
    */
   setServerState(state: ServerStateEnum, estimatedReturnTime?: Date): void {
     this.serverState = state
-    if (estimatedReturnTime !== undefined) {
-      this.serverStatusEstimatedReturnTime.setValue(Variant.newFrom(estimatedReturnTime))
+    const returnTime = state === ServerStateEnum.Running ? MIN_DATE_TIME : estimatedReturnTime
+    if (returnTime !== undefined) {
+      this.estimatedReturnTime.setValue(Variant.newFrom(returnTime))
     }
   }
 
@@ -1058,7 +1064,6 @@ export class AddressSpace implements IAddressSpace {
     const localizedTextTypeId = NodeIdClass.newNumeric(0, DataTypeIds.LocalizedText)
 
     const serverId = NodeIdClass.newNumeric(0, ObjectIds.Server)
-    const serverStatusId = NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus)
     const objectsId = NodeIdClass.newNumeric(0, ObjectIds.ObjectsFolder)
     const typesId = NodeIdClass.newNumeric(0, ObjectIds.TypesFolder)
     const serverCapabilitiesTypeId = NodeIdClass.newNumeric(0, ObjectTypeIds.ServerCapabilitiesType)
@@ -1066,19 +1071,19 @@ export class AddressSpace implements IAddressSpace {
     const baseVariableTypeId = NodeIdClass.newNumeric(0, VariableTypeIds.BaseVariableType)
     const baseDataTypeId = NodeIdClass.newNumeric(0, DataTypeIds.BaseDataType)
 
-    // ── Base Info Estimated Return Time (ns=0;i=2992): EstimatedReturnTime
-    //    component of ServerStatus. `MinDateTime` = "no planned shutdown".
+    // ── Base Info Estimated Return Time (ns=0;i=12885): EstimatedReturnTime
+    //    property of Server. `MinDateTime` = no estimate known.
     const estimatedReturnTime = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus_EstimatedReturnTime),
+      NodeIdClass.newNumeric(0, ObjectIds.Server_EstimatedReturnTime),
       'EstimatedReturnTime',
       dateTimeTypeId,
-      Variant.newFrom(new Date(-11_644_473_600_000)),
+      Variant.newFrom(MIN_DATE_TIME),
       -1,
       undefined,
       AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
     )
-    this.serverStatusEstimatedReturnTime = estimatedReturnTime
-    this.addReference(serverStatusId, hasComponent, estimatedReturnTime.nodeId)
+    this.estimatedReturnTime = estimatedReturnTime
+    this.addReference(serverId, hasProperty, estimatedReturnTime.nodeId)
 
     // Register the ExtensionObject-encoded DataTypes used below as proper
     // DataType nodes (subtypes of Structure, organized under DataTypes).

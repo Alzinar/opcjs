@@ -149,14 +149,12 @@ as an open item in the [auto-reconnect backlog doc](../backlog/core-2022-client-
 ### 3.2 Server shutdown delay calculation
 
 [`computeReconnectDelayMs()`](../../pkg/client/src/client.ts#L379) reads
-`Server/ServerStatus/EstimatedReturnTime` (`ns=0;i=2992`) to decide how long to wait:
+`Server/EstimatedReturnTime` (`ns=0;i=12885`) to decide how long to wait:
 
 - Valid future `DateTime` → wait `estimatedReturnTime - now`.
 - Past `DateTime` → reconnect after `configuration.minReconnectDelayMs` (default `1000` ms).
-- OPC UA `MinDateTime` (server says it isn't restarting) → returns `null`; the client fires
-  `onPermanentShutdown()` instead of reconnecting.
-- Read fails / unavailable → falls back to `configuration.shutdownReconnectDelayMs` (default
-  `5000` ms).
+- OPC UA `MinDateTime` (the server knows no estimate), or the read fails → falls back to
+  `configuration.shutdownReconnectDelayMs` (default `5000` ms).
 
 ## 4. Keep-alive
 

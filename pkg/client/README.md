@@ -99,7 +99,7 @@ The client reconnects on its own and activates its session again (OPC UA Part 4 
 
 If the reconnect fails because the server cannot be reached or refuses the client only temporarily, for example with `BadTooManySessions`, `BadServerTooBusy`, `BadResourceUnavailable` or `BadShutdown`, the client repeats it until it succeeds: after `minReconnectDelayMs` (default: 1 000 ms), and then with a delay that doubles with each failure up to `maxReconnectDelayMs` (default: 30 000 ms). The same goes for a connection that is lost again and again. A request always tries to reconnect at once.
 
-The client stops reconnecting on its own if repeating it would be pointless: the server refuses the login or the certificate, its endpoints have changed, it answers with any other error that is not known to be temporary, it rejects the connection 10 times in a row, or it announces that it will not restart. It then calls `onRecoveryFailed`.
+The client stops reconnecting on its own if repeating it would be pointless: the server refuses the login or the certificate, its endpoints have changed, it answers with any other error that is not known to be temporary, or it rejects the connection 10 times in a row. It then calls `onRecoveryFailed`.
 
 #### `client.onRecoveryFailed?: (failure: RecoveryFailure) => void`
 
@@ -144,14 +144,11 @@ The first `connect()` is not repeated: it rejects at once if there is no connect
 
 ### Server shutdown detection
 
-The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/ServerStatus/EstimatedReturnTime` and schedules a reconnect — or fires `onPermanentShutdown` when the server sends `MinDateTime` (Base Info Client Estimated Return Time). Until the scheduled time, only a request makes the client connect. After `onPermanentShutdown`, the client no longer reconnects on its own, only with the next request or `connect()`; it also calls [`onRecoveryFailed`](#lost-connections), unless `connect()` was called in the meantime.
+The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/EstimatedReturnTime` and reconnects at that time (Base Info Client Estimated Return Time, OPC UA Part 5 §6.3.1). If the server knows no estimate (`MinDateTime`), or the time cannot be read, the client waits for `shutdownReconnectDelayMs` instead (default: 5 000 ms). Until then, only a request makes it connect.
 
 ```ts
 client.onServerShutdown = () => {
   console.warn('Server is shutting down; a reconnect will be attempted automatically.')
-}
-client.onPermanentShutdown = () => {
-  console.warn('Server will not restart — closing client.')
 }
 ```
 

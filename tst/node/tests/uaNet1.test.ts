@@ -20,7 +20,7 @@ import { rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifyS
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifySubscriptionTransferred, verifyTransferRefused } from './transferSubscriptions.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadCurrentTime, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadCurrentTime, verifyReadEstimatedReturnTime, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { describeTcp } from './tcp.js';
 import { hasTcpSockets, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
 
@@ -329,6 +329,10 @@ describe('attribute read', () => {
     await verifyReadCurrentTime(endpointUrl);
   });
 
+  it('reads EstimatedReturnTime', async () => {
+    await verifyReadEstimatedReturnTime(endpointUrl);
+  });
+
   it('reads ServerArray', async () => {
     await verifyReadServerArray(endpointUrl);
   });
@@ -427,10 +431,9 @@ describe('detect shutdown', () => {
   it('detects a server shutdown announcement and reconnects afterwards', async () => {
     const client = await createClientFor(endpointUrl, (configuration) => {
       // Poll far faster than the 25 s production default so the test doesn't have to
-      // wait that long for the keep-alive read to observe the shutdown. uaNet1 doesn't
-      // report a real EstimatedReturnTime (that field is nonstandard — opcjs-only, see
-      // ServerStatusDataType, OPC UA Part 5 §12.10), so the reconnect falls back to
-      // shutdownReconnectDelayMs; shrink that too.
+      // wait that long for the keep-alive read to observe the shutdown. uaNet1
+      // rejects every request while it shuts down, so the client cannot read the
+      // EstimatedReturnTime and falls back to shutdownReconnectDelayMs; shrink that too.
       configuration.keepAliveIntervalMs = 200;
       configuration.minReconnectDelayMs = 100;
       configuration.shutdownReconnectDelayMs = 200;

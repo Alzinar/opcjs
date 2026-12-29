@@ -20,7 +20,7 @@ import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionCl
 import { verifyLoginLockout } from './loginLockout.js';
 import { verifySubscriptionTransferred, verifyTransferRefused } from './transferSubscriptions.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadCurrentTime, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReconnectAfterShutdown, verifyReadCurrentTime, verifyReadEstimatedReturnTime, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { describeTcp, describeTcpRejections } from './tcp.js';
 import { hasTcpSockets, downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
 import { Client } from 'opcjs-client';
@@ -326,6 +326,10 @@ describe('attribute read', () => {
         await verifyReadCurrentTime(endpointUrl);
     });
 
+    it('reads EstimatedReturnTime', async () => {
+        await verifyReadEstimatedReturnTime(endpointUrl);
+    });
+
     it('reads ServerArray', async () => {
         await verifyReadServerArray(endpointUrl);
     });
@@ -430,6 +434,14 @@ describe('detect shutdown', () => {
         });
 
         await verifyDetectShutdown(client, setServerState);
+    }, 20_000);
+
+    it('reconnects at the estimated return time', async () => {
+        await verifyReconnectAfterShutdown(endpointUrl, setServerState, { hasEstimate: true });
+    }, 20_000);
+
+    it('reconnects after the configured delay if the server knows no return time', async () => {
+        await verifyReconnectAfterShutdown(endpointUrl, setServerState, { hasEstimate: false });
     }, 20_000);
 });
 

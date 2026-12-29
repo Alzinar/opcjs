@@ -52,7 +52,7 @@ export const ObjectIds = {
   Server_ServerCapabilities: 2268,
   Server_VendorServerInfo: 2295,
   Server_ServerRedundancy: 2296,
-  Server_ServerStatus_EstimatedReturnTime: 2992,
+  Server_EstimatedReturnTime: 12885,
   Server_LocalTime: 3711,
   ServerCapabilities_ServerProfileArray: 2269,
   ServerCapabilities_LocaleIdArray: 2271,

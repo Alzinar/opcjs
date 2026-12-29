@@ -366,42 +366,8 @@ describe('a server that shuts down', () => {
   const internals = () =>
     client as unknown as {
       handleServerShutdownDetected(): void
-      computeReconnectDelayMs(): Promise<number | null>
+      computeReconnectDelayMs(): Promise<number>
     }
-
-  it('is reported if it will not come back', async () => {
-    const order: string[] = []
-    client.onPermanentShutdown = () => order.push('onPermanentShutdown')
-    onRecoveryFailed.mockImplementation(() => order.push('onRecoveryFailed'))
-    internals().computeReconnectDelayMs = async () => null
-
-    internals().handleServerShutdownDetected()
-    await vi.advanceTimersByTimeAsync(10)
-    await loseConnection()
-    await vi.advanceTimersByTimeAsync(100_000)
-
-    expect(order).toEqual(['onPermanentShutdown', 'onRecoveryFailed'])
-    expect(onRecoveryFailed).toHaveBeenCalledWith({
-      affected: 'connection',
-      error: expect.any(Error) as Error,
-    })
-    expect(attemptTimes).toEqual([])
-  })
-
-  it('is not reported if onPermanentShutdown connects again', async () => {
-    let connected: Promise<void> | undefined
-    client.onPermanentShutdown = () => {
-      connected = client.connect()
-    }
-    internals().computeReconnectDelayMs = async () => null
-
-    internals().handleServerShutdownDetected()
-    await vi.advanceTimersByTimeAsync(6_000)
-    await connected
-
-    expect(connected).toBeDefined()
-    expect(onRecoveryFailed).not.toHaveBeenCalled()
-  })
 
   it('is not contacted before the time it announced, and then until it is back', async () => {
     internals().computeReconnectDelayMs = async () => 10_000

@@ -88,13 +88,13 @@ import { isRemoteNode } from './remoteNode.js'
 const SERVER_STATUS_NODE_ID = NodeId.newNumeric(0, 2256)
 /** NodeId of Server.NamespaceArray (ns=0, i=2255) — tracked to implement Session Client Renew NodeIds. */
 const NAMESPACE_ARRAY_NODE_ID = NodeId.newNumeric(0, 2255)
-/** NodeId of Server/ServerStatus/EstimatedReturnTime (ns=0, i=2992). */
-const ESTIMATED_RETURN_TIME_NODE_ID = NodeId.newNumeric(0, 2992)
+/** NodeId of Server/EstimatedReturnTime. */
+const ESTIMATED_RETURN_TIME_NODE_ID = NodeId.newNumeric(0, 12885)
 /** OPC UA HasProperty reference type (ns=0, i=46). Used to find property nodes. */
 const HAS_PROPERTY_REF_TYPE_ID = NodeId.newNumeric(0, 46)
 /**
  * OPC UA MinDateTime decoded as a JS Date timestamp (ms since Unix epoch).
- * A server that sends MinDateTime for EstimatedReturnTime does not expect to restart.
+ * As EstimatedReturnTime, it means that the server knows no estimate (OPC UA Part 5, Section 9.4).
  */
 const OPC_UA_MIN_DATE_TIME_MS = -11_644_473_600_000
 /** How long closing a connection may wait for the server, in milliseconds. */
@@ -175,31 +175,13 @@ export class Client {
   onNamespaceTableChanged?: (oldTable: NamespaceTable, newTable: NamespaceTable) => void
 
   /**
-   * Called when the server sends `EstimatedReturnTime = MinDateTime`, indicating it does not
-   * expect to restart (OPC UA Part 5, Section 12.6 — Base Info Client Estimated Return Time
-   * conformance unit).
-   *
-   * When this fires, the client no longer reconnects on its own. It only tries again when the
-   * application calls `connect()` or sends a request, and resumes its work if that succeeds.
-   *
-   * @example
-   * ```ts
-   * client.onPermanentShutdown = () => {
-   *   console.warn('Server will not restart — closing client.')
-   * }
-   * ```
-   */
-  onPermanentShutdown?: () => void
-
-  /**
    * Called as soon as a server shutdown announcement is detected — via the keep-alive read
    * seeing `ServerStatus/State = Shutdown` or a subscription `StatusChangeNotification` with
    * `BadShutdown` / `BadServerHalted` (OPC UA Part 4, §5.13.6.2 — Session Client Detect
    * Shutdown conformance unit).
    *
    * Fires once per shutdown announcement, before `EstimatedReturnTime` is read and a
-   * reconnect is scheduled. Use `onPermanentShutdown` instead to detect the specific case
-   * where the server does not expect to restart.
+   * reconnect is scheduled.
    *
    * @example
    * ```ts
@@ -214,10 +196,9 @@ export class Client {
    * Called when something is lost that the client does not restore on its own:
    *
    * - `affected: 'connection'`: the client has stopped reconnecting, because the server refused it
-   *   for good (e.g. the login or the certificate), rejected the connection 10 times in a row, or
-   *   announced that it will not restart (after `onPermanentShutdown`). Refusals that may be
-   *   temporary, e.g. `BadTooManySessions`, do not end the reconnects. Called once each time the
-   *   client stops; the next request still tries to connect once.
+   *   for good (e.g. the login or the certificate), or rejected the connection 10 times in a row.
+   *   Refusals that may be temporary, e.g. `BadTooManySessions`, do not end the reconnects. Called
+   *   once each time the client stops; the next request still tries to connect once.
    * - `affected: 'subscriptions'`: the server does not have these subscriptions any more, did not
    *   transfer them to a new Session of the client, or does not report anything for them. The
    *   connection itself works, or is being restored.
@@ -536,11 +517,8 @@ export class Client {
    * returning `ServerStateEnum.Shutdown` or via a subscription `StatusChangeNotification`
    * with status `BadShutdown` / `BadServerHalted`.
    *
-   * Reads `Server/ServerStatus/EstimatedReturnTime` (ns=0, i=2992) to decide how long to
-   * wait before reconnecting (Base Info Client Estimated Return Time conformance unit).
-   * Falls back to `configuration.shutdownReconnectDelayMs` when the read fails or the
-   * attributed service is not yet available.  Fires `onPermanentShutdown` and suppresses the
-   * reconnect when the server sends `MinDateTime`.
+   * Reads `Server/EstimatedReturnTime` to decide how long to wait before reconnecting (Base Info
+   * Client Estimated Return Time conformance unit), see {@link computeReconnectDelayMs}.
    *
    * Until then, the client only connects if the application sends a request (OPC UA Part 5,
    * Section 12.6). A second detection while the reconnect is pending is silently ignored —
@@ -559,15 +537,6 @@ export class Client {
       // In the meantime, disconnect() or connect() may have been called, or a request may have
       // restored the connection.
       if (attempts.stopReason || !this.shutdownReconnectPending) return
-      if (delayMs === null) {
-        this.logger.warn(
-          'Server indicated it will not restart (MinDateTime). Firing onPermanentShutdown.',
-        )
-        this.giveUp(new Error('The server announced that it will not restart'))
-        // Called last, since it may call connect().
-        callApplication('onPermanentShutdown', () => this.onPermanentShutdown?.())
-        return
-      }
       this.logger.warn(`Scheduling reconnect in ${delayMs} ms...`)
       this.scheduleReconnect(delayMs)
     })
@@ -672,16 +641,15 @@ export class Client {
   }
 
   /**
-   * Reads `Server/ServerStatus/EstimatedReturnTime` (ns=0, i=2992) and returns the reconnect
-   * delay in milliseconds (Base Info Client Estimated Return Time — OPC UA Part 5, §12.6):
+   * Reads `Server/EstimatedReturnTime` and returns the reconnect delay in milliseconds (Base Info
+   * Client Estimated Return Time — OPC UA Part 5, §6.3.1):
    *
-   * - Valid future `DateTime` → delay = `estimatedReturnTime − now`, clamped to at least
-   *   `MIN_RECONNECT_DELAY_MS`.
-   * - Past `DateTime` (server should already be available) → `MIN_RECONNECT_DELAY_MS`.
-   * - OPC UA `MinDateTime` (server will not restart) → `null`.
-   * - Unreadable / unavailable → falls back to `configuration.shutdownReconnectDelayMs`.
+   * - Future time → the time until then.
+   * - Past time (the server should already be available) → `configuration.minReconnectDelayMs`.
+   * - `MinDateTime` (the server knows no estimate, §9.4), or the property cannot be read →
+   *   `configuration.shutdownReconnectDelayMs`.
    */
-  private async computeReconnectDelayMs(): Promise<number | null> {
+  private async computeReconnectDelayMs(): Promise<number> {
     if (!this.attributeService) {
       return this.configuration.shutdownReconnectDelayMs
     }
@@ -692,8 +660,7 @@ export class Client {
       const estimatedReturnTime = variant?.value
       if (estimatedReturnTime instanceof Date && !isNaN(estimatedReturnTime.getTime())) {
         if (estimatedReturnTime.getTime() <= OPC_UA_MIN_DATE_TIME_MS) {
-          // MinDateTime: server will not restart.
-          return null
+          return this.configuration.shutdownReconnectDelayMs
         }
         const delayMs = estimatedReturnTime.getTime() - Date.now()
         if (delayMs > 0) {
