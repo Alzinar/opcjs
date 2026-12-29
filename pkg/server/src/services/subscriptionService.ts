@@ -52,6 +52,15 @@ export class SubscriptionService {
     session: Session,
   ): CreateSubscriptionResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
+    if (!this.subscriptionManager.canCreateSubscription(session.authenticationToken)) {
+      const refusal = new CreateSubscriptionResponse()
+      refusal.responseHeader = makeResponseHeader(requestHandle, StatusCode.BadTooManySubscriptions)
+      refusal.subscriptionId = 0
+      refusal.revisedPublishingInterval = 0
+      refusal.revisedLifetimeCount = 0
+      refusal.revisedMaxKeepAliveCount = 0
+      return refusal
+    }
     const subscription = this.subscriptionManager.createSubscription({
       owner: session,
       requestedPublishingInterval: request.requestedPublishingInterval,

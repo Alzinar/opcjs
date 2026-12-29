@@ -10,6 +10,7 @@ import {
 } from 'opcjs-base'
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
 import type { ServerEvent } from '../events/serverEvent.js'
 import {
   answer,
@@ -49,12 +50,35 @@ export class SubscriptionManager {
    */
   private nextSubscriptionId = 1 + Math.floor(Math.random() * 0x7fff_ffff)
 
-  constructor(public readonly addressSpace: IAddressSpace) {
+  constructor(
+    public readonly addressSpace: IAddressSpace,
+    private readonly limits: Readonly<ServerLimits> = DEFAULT_SERVER_LIMITS,
+  ) {
     this.logger = getLogger('subscription.SubscriptionManager')
   }
 
+  /** Whether the server and the Session may have another Subscription. */
+  canCreateSubscription(authToken: NodeId): boolean {
+    return this.subscriptions.size < this.limits.maxSubscriptions && this.hasRoomForSubscription(authToken)
+  }
+
+  private hasRoomForSubscription(authToken: NodeId): boolean {
+    return (this.bySession.get(authToken.toString())?.size ?? 0) < this.limits.maxSubscriptionsPerSession
+  }
+
+  /** Number of monitored items that can be added to the Subscription. */
+  getFreeMonitoredItems(subscription: Subscription): number {
+    let total = 0
+    for (const { monitoredItemCount } of this.subscriptions.values()) {
+      total += monitoredItemCount
+    }
+    const { maxMonitoredItems, maxMonitoredItemsPerSubscription } = this.limits
+    return Math.min(maxMonitoredItems - total, maxMonitoredItemsPerSubscription - subscription.monitoredItemCount)
+  }
+
   /**
-   * Creates a new subscription owned by the given session.
+   * Creates a new subscription owned by the given session. The limits are not checked, see
+   * {@link canCreateSubscription}.
    *
    * The requested parameters are revised by {@link reviseSubscriptionParameters}.
    */
@@ -192,6 +216,9 @@ export class SubscriptionManager {
     }
     if (!isSameClient(subscription.owner, owner)) {
       return makeTransferResult(StatusCode.BadUserAccessDenied)
+    }
+    if (!this.hasRoomForSubscription(owner.authenticationToken)) {
+      return makeTransferResult(StatusCode.BadTooManySubscriptions)
     }
 
     const queue = this.ensureQueue(key)

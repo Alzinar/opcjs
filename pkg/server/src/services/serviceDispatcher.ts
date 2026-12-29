@@ -31,12 +31,14 @@ import {
 } from 'opcjs-base'
 import type { IOpcType, ILogger } from 'opcjs-base'
 
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
 import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { AttributeService } from './attributeService.js'
 import type { DiscoveryService } from './discoveryService.js'
 import type { MethodService } from './methodService.js'
 import type { MonitoredItemService } from './monitoredItemService.js'
+import { hasTooManyOperations } from './operationLimits.js'
 import { makeServiceFault } from './responseHeader.js'
 import type { SessionService } from './sessionService.js'
 import type { SubscriptionService } from './subscriptionService.js'
@@ -68,6 +70,7 @@ export class ServiceDispatcher {
     private readonly viewSvc: ViewService,
     /** Optional: without it, the Call service is not supported. */
     private readonly methodSvc?: MethodService,
+    private readonly limits: Readonly<ServerLimits> = DEFAULT_SERVER_LIMITS,
   ) {
     this.logger = getLogger('services.ServiceDispatcher')
   }
@@ -134,6 +137,9 @@ export class ServiceDispatcher {
 
     if (isRequestStale(request)) {
       return makeServiceFault(extractRequestHandle(request), StatusCode.BadTimeout)
+    }
+    if (hasTooManyOperations(request, this.limits)) {
+      return makeServiceFault(extractRequestHandle(request), StatusCode.BadTooManyOperations)
     }
 
     if (request instanceof CloseSessionRequest) {

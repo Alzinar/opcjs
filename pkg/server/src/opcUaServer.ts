@@ -3,6 +3,7 @@ import { createWebSocketTransport, getLogger, initLoggerProvider, TcpTransport }
 import type { ILogger, MessageTransport } from 'opcjs-base'
 
 import type { IAddressSpace } from './addressSpace/iAddressSpace.js'
+import { checkServerLimits } from './configuration/serverLimits.js'
 import { AddressSpace } from './addressSpace/addressSpace.js'
 import { ConfigurationServer, type ServerOptions } from './configuration/configurationServer.js'
 import type { EventDescription } from './events/eventDescription.js'
@@ -145,13 +146,15 @@ export class OpcUaServer {
     if (this.endpointUrls.length === 0) {
       throw new Error('Nobody could connect: allow WebSockets, or set tcpPort.')
     }
+    const { limits } = this.config
+    checkServerLimits(limits)
     this.logger.info(
       `Starting OPC UA server "${this.config.productName}" (${this.config.applicationUri})`,
     )
 
     const sessionManager = new SessionManager(this.config)
     this.sessionManager = sessionManager
-    const subscriptionManager = new SubscriptionManager(this.addressSpace)
+    const subscriptionManager = new SubscriptionManager(this.addressSpace, limits)
     this.subscriptionManager = subscriptionManager
     sessionManager.onSessionExpired = (authToken) =>
       subscriptionManager.endSession(authToken, { deleteSubscriptions: false })
@@ -165,14 +168,14 @@ export class OpcUaServer {
     )
     const attributeSvc = new AttributeService(this.addressSpace, subscriptionManager)
     const discoverySvc = new DiscoveryService(this.config, this.endpointUrls)
-    const viewSvc = new ViewService(this.addressSpace)
+    const viewSvc = new ViewService(this.addressSpace, limits)
     const methodSvc = new MethodService(this.addressSpace)
     const eventDispatcher = new EventDispatcher(this.addressSpace, subscriptionManager)
     this.eventDispatcher = eventDispatcher
     if (this.addressSpace instanceof AddressSpace) {
       this.addressSpace.setApplicationUri(this.config.applicationUri)
       this.addressSpace.setBuildInfo(this.config)
-      this.addressSpace.wireMaxSessions(() => this.config.maxSessions)
+      this.addressSpace.wireLimits(() => ({ ...limits, maxSessions: this.config.maxSessions }))
       this.addressSpace.wireConditionRefresh(eventDispatcher.refreshConditions)
       this.addressSpace.wireSubscriptionDiagnostics(() => subscriptionManager.getSamplingIntervalDiagnostics())
     }
@@ -185,6 +188,7 @@ export class OpcUaServer {
       monitoredItemSvc,
       viewSvc,
       methodSvc,
+      limits,
     )
 
     const accept = (transport: MessageTransport, endpointUrl: string, clientAddress?: string): void => {

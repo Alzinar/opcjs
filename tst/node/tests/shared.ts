@@ -719,6 +719,32 @@ export async function serviceResultOf(request: Promise<{ responseHeader?: { serv
     }
 }
 
+/** The server enforces the limits that it reports in ServerCapabilities (OPC 10000-5 §6.3.2 and §6.3.11). */
+export async function verifyServerLimits(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [maxRead, maxItemsPerCall, maxSubscriptions, maxItems] = await readStandardValues(client, [11705, 11714, 24098, 24104]) as number[];
+        const repeat = (count: number): NodeId[] => new Array<NodeId>(count).fill(CURRENT_TIME);
+
+        expect(await client.read(repeat(maxRead))).toHaveLength(maxRead);
+        expect(await serviceResultOf(client.read(repeat(maxRead + 1)).then(() => ({})))).toBe(StatusCode.BadTooManyOperations);
+
+        const subscriptionId = await client.createSubscription();
+        for (let count = 1; count < maxSubscriptions; count++) {
+            await client.createSubscription();
+        }
+        await expect(client.createSubscription()).rejects.toThrow(StatusCode.BadTooManySubscriptions.toString(16));
+
+        const createItems = (count: number) => client.createMonitoredItems(
+            subscriptionId, repeat(count).map((nodeId, clientHandle) => ({ nodeId, clientHandle })));
+        expect(await serviceResultOf(createItems(maxItemsPerCall + 1))).toBe(StatusCode.BadTooManyOperations);
+        for (let created = 0; created < maxItems; created += maxItemsPerCall) {
+            const { results } = await createItems(Math.min(maxItemsPerCall, maxItems - created));
+            expect(results.every(({ statusCode }) => statusCode === StatusCode.Good)).toBe(true);
+        }
+        expect((await createItems(1)).results[0].statusCode).toBe(StatusCode.BadTooManyMonitoredItems);
+    });
+}
+
 /** Creates, activates and closes an anonymous session, checking the server's session count via `control`. */
 export async function verifySessionLifecycle(endpointUrl: string, control: ControlCommand): Promise<void> {
     const sessionsBefore = Number(await control('SessionCount'));

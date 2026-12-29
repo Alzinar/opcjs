@@ -269,16 +269,33 @@ Documented values for the Core 2022 Server Facet's "Documentation – Core Capac
 | Capacity | Value |
 |----------|-------|
 | Concurrent SecureChannels | Unbounded (one per accepted connection) |
-| Concurrent Sessions | 100 (`ServerCapabilities.MaxSessions`) |
-| Browse/BrowseNext continuation points per session | Unbounded in practice; advertised as 10 (`ServerCapabilities.MaxBrowseContinuationPoints`) |
-| Concurrent Subscriptions | Unbounded (no configured cap yet) |
+| Concurrent Sessions | 100 (option `maxSessions`) |
+| Browse/BrowseNext continuation points per Session | 10. New requests end the oldest ones |
+| Concurrent Subscriptions | 1000, and 100 per Session |
 | Concurrent Publish requests per Session | 10, or two per Subscription if that is more |
-| MonitoredItems per Subscription | Unbounded (no configured cap yet) |
+| MonitoredItems | 10 000, and 1000 per Subscription |
 | Retransmission queue size per Subscription | Twice the number of concurrent Publish requests |
 | Sampling interval | 50 ms (`ServerCapabilities.MinSupportedSampleRate`) to 1 hour |
 | Sampled MonitoredItem queue size | 100 (`ServerCapabilities.MaxMonitoredItemsQueueSize`) |
 | Event queue size per MonitoredItem | 1000 |
-| Methods per Call request | 1000 (`OperationLimits.MaxNodesPerMethodCall`) |
+| Operations per request | 1000 |
+
+Clients can read the limits in `Server/ServerCapabilities`. Requests with too many operations fail with `Bad_TooManyOperations`. The option `limits` changes the limits:
+
+```ts
+const server = new OpcUaServer({
+  productName: 'MyServer',
+  maxSessions: 20,
+  limits: { maxNodesPerRead: 5000, maxMonitoredItemsPerCall: 5000, maxMonitoredItemsPerSubscription: 5000 },
+})
+```
+
+| Limit | Default |
+|-------|---------|
+| `maxNodesPerRead`, `maxNodesPerWrite`, `maxNodesPerMethodCall`, `maxNodesPerBrowse`, `maxNodesPerRegisterNodes`, `maxNodesPerTranslateBrowsePathsToNodeIds`, `maxMonitoredItemsPerCall` | 1000 per request |
+| `maxSubscriptions`, `maxSubscriptionsPerSession` | 1000, 100 |
+| `maxMonitoredItems`, `maxMonitoredItemsPerSubscription` | 10 000, 1000 |
+| `maxBrowseContinuationPoints` | 10 per Session |
 
 ## Conformance status
 

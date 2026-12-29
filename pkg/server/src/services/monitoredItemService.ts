@@ -69,11 +69,30 @@ export class MonitoredItemService {
     response.responseHeader = makeResponseHeader(request.requestHeader?.requestHandle ?? 0, serviceResult)
     response.results =
       sub !== undefined && serviceResult === StatusCode.Good
-        ? itemsToCreate.map(item => this.createMonitoredItem(sub, item, timestampsToReturn))
+        ? this.createItems(sub, itemsToCreate, timestampsToReturn)
         : []
     response.diagnosticInfos = makeDiagnosticInfos(response.results.length)
     this.logger.debug(`Created ${response.results.length} monitored item(s) on subscription ${subscriptionId}`)
     return response
+  }
+
+  /** Creates items until the Subscription or the server has as many as allowed. */
+  private createItems(
+    sub: Subscription,
+    requests: readonly MonitoredItemCreateRequest[],
+    timestampsToReturn: TimestampsToReturnEnum,
+  ): MonitoredItemCreateResult[] {
+    let free = this.subscriptionManager.getFreeMonitoredItems(sub)
+    return requests.map(request => {
+      if (free <= 0) {
+        return makeFailedResult(StatusCode.BadTooManyMonitoredItems)
+      }
+      const result = this.createMonitoredItem(sub, request, timestampsToReturn)
+      if (result.statusCode === StatusCode.Good) {
+        free--
+      }
+      return result
+    })
   }
 
   private createMonitoredItem(

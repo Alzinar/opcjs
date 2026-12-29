@@ -20,7 +20,7 @@ import {
   uaUint32,
   uaInt32,
 } from 'opcjs-base'
-import { MAX_NODES_PER_METHOD_CALL } from '../services/constants.js'
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
 import type { ConditionRefresh } from '../events/eventDispatcher.js'
 import type { MethodArgument, MethodImplementation } from '../methods/methodImplementation.js'
 import { findBuiltInTypes, type ValueType } from './dataTypes.js'
@@ -79,6 +79,15 @@ function samplingIntervalDiagnosticsVariant(items: SamplingIntervalDiagnosticsDa
   if (items.length === 0) return new Variant(EXTENSION_OBJECT_ARRAY_TYPE, [])
   return Variant.newFrom(items.map(d => ExtensionObject.newBinary(d)))
 }
+
+type LimitName = keyof ServerLimits | 'maxSessions'
+
+const DEFAULT_LIMITS: Readonly<Record<LimitName, number>> = { ...DEFAULT_SERVER_LIMITS, maxSessions: 100 }
+
+function makeLimit(name: LimitName, value: number): Variant {
+  return Variant.newFrom(name === 'maxBrowseContinuationPoints' ? uaUint16(value) : uaUint32(value))
+}
+
 const STRING_TYPE = Variant.newFrom('').type
 const INT32_TYPE = Variant.newFrom(uaInt32(0)).type
 
@@ -124,8 +133,8 @@ export class AddressSpace implements IAddressSpace {
   private serverDiagnosticsEnabledFlag!: VariableNode
   /** `Server/ServerDiagnostics/SamplingIntervalDiagnosticsArray` \u2014 wired to live data by {@link wireSubscriptionDiagnostics}. */
   private samplingIntervalDiagnosticsArray!: VariableNode
-  /** `Server/ServerCapabilities/MaxSessions`, wired to the configuration by {@link wireMaxSessions}. */
-  private maxSessions!: VariableNode
+  /** Variables of `Server/ServerCapabilities` that tell a limit, wired to the configuration by {@link wireLimits}. */
+  private readonly limitNodes = new Map<LimitName, VariableNode>()
   private conditionRefresh?: ConditionRefresh
   /** `Server/NamespaceArray` (ns=0;i=2255) \u2014 appended to by {@link addNamespace}. */
   private namespaceArray!: VariableNode
@@ -165,9 +174,11 @@ export class AddressSpace implements IAddressSpace {
     })
   }
 
-  /** Makes `Server/ServerCapabilities/MaxSessions` tell the limit of the running server. Called from `OpcUaServer.start()`. */
-  wireMaxSessions(getMaxSessions: () => number): void {
-    this.maxSessions.setValueProvider(() => Variant.newFrom(uaUint32(getMaxSessions())))
+  /** Makes `Server/ServerCapabilities` tell the limits of the running server. Called from `OpcUaServer.start()`. */
+  wireLimits(getLimits: () => Readonly<Record<LimitName, number>>): void {
+    for (const [name, node] of this.limitNodes) {
+      node.setValueProvider(() => makeLimit(name, getLimits()[name]))
+    }
   }
 
   /**
@@ -969,65 +980,27 @@ export class AddressSpace implements IAddressSpace {
     )
     this.addReference(serverCapabilities.nodeId, hasProperty, minSupportedSampleRate.nodeId)
 
-    const maxBrowseContinuationPoints = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxBrowseContinuationPoints),
-      'MaxBrowseContinuationPoints',
-      NodeIdClass.newNumeric(0, 5 /* UInt16 */),
-      Variant.newFrom(uaUint16(10)),
-      -1,
+    const addLimit = (parentId: NodeId, name: LimitName, browseName: string, id: number): void => {
+      const dataTypeId = name === 'maxBrowseContinuationPoints' ? DataTypeIds.UInt16 : DataTypeIds.UInt32
+      const node = this.addVariable(
+        NodeIdClass.newNumeric(0, id), browseName, NodeIdClass.newNumeric(0, dataTypeId), makeLimit(name, DEFAULT_LIMITS[name]),
+      )
+      this.addReference(parentId, hasProperty, node.nodeId)
+      this.limitNodes.set(name, node)
+    }
+    const addCapability = (name: LimitName, browseName: string, id: number): void =>
+      addLimit(serverCapabilities.nodeId, name, browseName, id)
+    addCapability('maxBrowseContinuationPoints', 'MaxBrowseContinuationPoints', ObjectIds.ServerCapabilities_MaxBrowseContinuationPoints)
+    addCapability('maxSessions', 'MaxSessions', ObjectIds.ServerCapabilities_MaxSessions)
+    addCapability('maxSubscriptions', 'MaxSubscriptions', ObjectIds.ServerCapabilities_MaxSubscriptions)
+    addCapability('maxMonitoredItems', 'MaxMonitoredItems', ObjectIds.ServerCapabilities_MaxMonitoredItems)
+    addCapability('maxSubscriptionsPerSession', 'MaxSubscriptionsPerSession', ObjectIds.ServerCapabilities_MaxSubscriptionsPerSession)
+    addCapability(
+      'maxMonitoredItemsPerSubscription', 'MaxMonitoredItemsPerSubscription', ObjectIds.ServerCapabilities_MaxMonitoredItemsPerSubscription,
     )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxBrowseContinuationPoints.nodeId)
 
     // MaxArrayLength, MaxStringLength and MaxByteStringLength have to be left out, because the server has
     // no such limits (Part 5 §6.3.2).
-
-    this.maxSessions = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxSessions),
-      'MaxSessions',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(100)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, this.maxSessions.nodeId)
-
-    // Embedded DataChange Subscription 2022 Server Facet: subscription-related
-    // ServerCapabilities variables (Part 5 §6.3.2). Optional / vendor-configured
-    // limits — values chosen generously so normal clients never hit them.
-    const maxSubscriptions = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxSubscriptions),
-      'MaxSubscriptions',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(1000)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxSubscriptions.nodeId)
-
-    const maxMonitoredItems = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxMonitoredItems),
-      'MaxMonitoredItems',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(10000)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxMonitoredItems.nodeId)
-
-    const maxSubscriptionsPerSession = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxSubscriptionsPerSession),
-      'MaxSubscriptionsPerSession',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(100)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxSubscriptionsPerSession.nodeId)
-
-    const maxMonitoredItemsPerSubscription = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxMonitoredItemsPerSubscription),
-      'MaxMonitoredItemsPerSubscription',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(1000)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxMonitoredItemsPerSubscription.nodeId)
 
     const maxMonitoredItemsQueueSize = this.addVariable(
       NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxMonitoredItemsQueueSize),
@@ -1067,31 +1040,13 @@ export class AddressSpace implements IAddressSpace {
     )
     this.addReference(serverCapabilities.nodeId, hasComponent, operationLimits.nodeId)
 
-    const opLimit = (id: number, name: string, max: number) => {
-      const node = this.addVariable(NodeIdClass.newNumeric(0, id), name, uint32TypeId, Variant.newFrom(uaUint32(max)), -1)
-      this.addReference(operationLimits.nodeId, hasProperty, node.nodeId)
-    }
-    opLimit(ObjectIds.OperationLimits_MaxNodesPerRead, 'MaxNodesPerRead', 1000)
-    opLimit(ObjectIds.OperationLimits_MaxNodesPerWrite, 'MaxNodesPerWrite', 1000)
-    opLimit(ObjectIds.OperationLimits_MaxNodesPerMethodCall, 'MaxNodesPerMethodCall', MAX_NODES_PER_METHOD_CALL)
-    opLimit(ObjectIds.OperationLimits_MaxNodesPerBrowse, 'MaxNodesPerBrowse', 1000)
-    opLimit(ObjectIds.OperationLimits_MaxNodesPerRegisterNodes, 'MaxNodesPerRegisterNodes', 1000)
-    opLimit(
-      ObjectIds.OperationLimits_MaxNodesPerTranslateBrowsePathsToNodeIds,
-      'MaxNodesPerTranslateBrowsePathsToNodeIds',
-      1000,
-    )
-
-    // Embedded DataChange Subscription 2022 Server Facet: MaxMonitoredItemsPerCall
-    // (Part 5 §6.3.11 OperationLimitsType)
-    const maxMonitoredItemsPerCall = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.OperationLimits_MaxMonitoredItemsPerCall),
-      'MaxMonitoredItemsPerCall',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(1000)),
-      -1,
-    )
-    this.addReference(operationLimits.nodeId, hasProperty, maxMonitoredItemsPerCall.nodeId)
+    addLimit(operationLimits.nodeId, 'maxNodesPerRead', 'MaxNodesPerRead', ObjectIds.OperationLimits_MaxNodesPerRead)
+    addLimit(operationLimits.nodeId, 'maxNodesPerWrite', 'MaxNodesPerWrite', ObjectIds.OperationLimits_MaxNodesPerWrite)
+    addLimit(operationLimits.nodeId, 'maxNodesPerMethodCall', 'MaxNodesPerMethodCall', ObjectIds.OperationLimits_MaxNodesPerMethodCall)
+    addLimit(operationLimits.nodeId, 'maxNodesPerBrowse', 'MaxNodesPerBrowse', ObjectIds.OperationLimits_MaxNodesPerBrowse)
+    addLimit(operationLimits.nodeId, 'maxNodesPerRegisterNodes', 'MaxNodesPerRegisterNodes', ObjectIds.OperationLimits_MaxNodesPerRegisterNodes)
+    addLimit(operationLimits.nodeId, 'maxNodesPerTranslateBrowsePathsToNodeIds', 'MaxNodesPerTranslateBrowsePathsToNodeIds', ObjectIds.OperationLimits_MaxNodesPerTranslateBrowsePathsToNodeIds)
+    addLimit(operationLimits.nodeId, 'maxMonitoredItemsPerCall', 'MaxMonitoredItemsPerCall', ObjectIds.OperationLimits_MaxMonitoredItemsPerCall)
 
     // ns=0;i=2274   ServerDiagnostics  (Object) — Base Info Fixed SamplingInterval CU:
     // `EnabledFlag` gates whether `SamplingIntervalDiagnosticsArray` is populated.

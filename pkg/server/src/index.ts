@@ -5,6 +5,8 @@
 export { OpcUaServer } from './opcUaServer.js'
 export { ConfigurationServer } from './configuration/configurationServer.js'
 export type { ServerOptions } from './configuration/configurationServer.js'
+export { DEFAULT_SERVER_LIMITS } from './configuration/serverLimits.js'
+export type { ServerLimits } from './configuration/serverLimits.js'
 export type { Listener } from './transport/listener.js'
 export { TcpListener } from './transport/tcpListener.js'
 export { WebSocketListener } from './transport/webSocketListener.js'

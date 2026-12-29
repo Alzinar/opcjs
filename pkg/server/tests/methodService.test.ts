@@ -108,15 +108,11 @@ describe('the Call service', () => {
     ])
   })
 
-  it.each([
-    [0, StatusCode.BadNothingToDo],
-    [1001, StatusCode.BadTooManyOperations],
-  ])('refuses a request with %i methods', async (count, statusCode) => {
-    const calls = Array.from({ length: count }, (): [NodeId, NodeId] => [objectId, methodId])
-    const response = await new MethodService(makeAddressSpace()).call(makeRequest(calls), session)
+  it('refuses a request without methods', async () => {
+    const response = await new MethodService(makeAddressSpace()).call(makeRequest([]), session)
 
     expect(response).toBeInstanceOf(ServiceFault)
-    expect(response.responseHeader.serviceResult).toBe(statusCode)
+    expect(response.responseHeader.serviceResult).toBe(StatusCode.BadNothingToDo)
   })
 
   it('refuses unknown nodes, other nodes than objects, and methods of other objects', async () => {

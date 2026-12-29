@@ -16,6 +16,7 @@ import {
   X509IdentityToken,
 } from 'opcjs-base'
 
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from './serverLimits.js'
 import type { UserAuthenticator } from '../security/userNameAuthentication.js'
 
 /**
@@ -64,6 +65,8 @@ export type ServerOptions = {
   sessionTimeoutMs?: number
   /** Maximum number of concurrent sessions. Default: 100. */
   maxSessions?: number
+  /** Limits for requests, subscriptions and monitored items. The defaults apply to those that are omitted. */
+  limits?: Partial<ServerLimits>
   /** Custom logger factory. When omitted a console logger is used. */
   loggerFactory?: ILoggerFactory
   /**
@@ -168,6 +171,9 @@ export class ConfigurationServer extends Configuration {
   /** Maximum number of concurrent sessions. Default: 100. */
   public maxSessions = 100
 
+  /** Limits for requests, subscriptions and monitored items. */
+  public limits: ServerLimits = { ...DEFAULT_SERVER_LIMITS }
+
   /**
    * Certificate store used to serve this server's own application instance
    * certificate (Security Admin – Certificate Management conformance unit).
@@ -211,6 +217,7 @@ export class ConfigurationServer extends Configuration {
     if (options.endpointPath !== undefined) cfg.endpointPath = options.endpointPath
     if (options.sessionTimeoutMs !== undefined) cfg.maxSessionTimeoutMs = options.sessionTimeoutMs
     if (options.maxSessions !== undefined) cfg.maxSessions = options.maxSessions
+    cfg.limits = { ...DEFAULT_SERVER_LIMITS, ...options.limits }
     if (options.certificateStore !== undefined) cfg.certificateStore = options.certificateStore
     if (options.allowSecurityPolicyNone !== undefined) {
       cfg.allowSecurityPolicyNone = options.allowSecurityPolicyNone

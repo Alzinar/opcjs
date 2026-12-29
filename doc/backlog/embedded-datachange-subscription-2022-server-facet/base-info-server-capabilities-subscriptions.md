@@ -8,7 +8,7 @@
 
 > Exposes AggregateFunctions, MaxSubscriptions, MaxMonitoredItems, MaxSubscriptionsPerSession and MaxMonitoredItemsPerSubscription of the ServerCapabilities Object as well as MaxMonitoredItemsPerCall of the OperationLimits Object.
 
-These nodes live under `Server/ServerCapabilities` and `Server/ServerCapabilities/OperationLimits` (Part 5 §6.3.2 / §6.3.11). The server does not enforce the values yet.
+These nodes live under `Server/ServerCapabilities` and `Server/ServerCapabilities/OperationLimits` (Part 5 §6.3.2 / §6.3.11). The server enforces the values. The option `limits` changes them (`pkg/server/src/configuration/serverLimits.ts`).
 
 | BrowseName | NodeId | Type | Value |
 |------------|--------|------|-------|

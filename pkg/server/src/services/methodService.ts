@@ -18,7 +18,6 @@ import { ReferenceTypeIds } from '../addressSpace/wellKnownIds.js'
 import { MethodError } from '../methods/methodError.js'
 import type { MethodArgument, MethodImplementation } from '../methods/methodImplementation.js'
 import type { Session } from '../sessions/session.js'
-import { MAX_NODES_PER_METHOD_CALL } from './constants.js'
 import { makeResponseHeader, makeServiceFault } from './responseHeader.js'
 
 const HAS_COMPONENT = NodeId.newNumeric(0, ReferenceTypeIds.HasComponent)
@@ -51,9 +50,6 @@ export class MethodService {
     const methodsToCall = request.methodsToCall ?? []
     if (methodsToCall.length === 0) {
       return makeServiceFault(requestHandle, StatusCode.BadNothingToDo)
-    }
-    if (methodsToCall.length > MAX_NODES_PER_METHOD_CALL) {
-      return makeServiceFault(requestHandle, StatusCode.BadTooManyOperations)
     }
 
     const results: CallMethodResult[] = []
