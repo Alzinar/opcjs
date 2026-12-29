@@ -1,10 +1,13 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 
 import {
+  BuiltInType,
   DataValue,
+  type ExtensionObject,
   NodeId,
   SamplingIntervalDiagnosticsDataType,
   ServerStateEnum,
+  type ServerStatusDataType,
   Variant,
   StatusCode,
   uaInt32,
@@ -107,9 +110,56 @@ describe('AddressSpace – Server/EstimatedReturnTime (i=12885)', () => {
     as.setServerState(ServerStateEnum.Running)
     expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(noEstimate)
   })
+})
 
-  it('does not use the ID of ServerStatus/SecondsTillShutdown', () => {
-    expect(new AddressSpace().getNode(NodeId.newNumeric(0, 2992))).toBeUndefined()
+describe('AddressSpace – ServerStatus/SecondsTillShutdown (i=2992)', () => {
+  const secondsTillShutdownId = NodeId.newNumeric(0, 2992)
+  const serverStatusId = NodeId.newNumeric(0, 2256)
+  const now = new Date('2026-01-01T00:00:00Z')
+  let as: AddressSpace
+
+  /** The value of the node, which must be the one in the structure of `ServerStatus`. */
+  function readSeconds(): unknown {
+    const seconds = as.read(secondsTillShutdownId, AttributeId.Value).value?.value
+    const status = as.read(serverStatusId, AttributeId.Value).value?.value as ExtensionObject
+    expect((status.data as ServerStatusDataType).secondsTillShutdown).toBe(seconds)
+    return seconds
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now })
+    as = new AddressSpace()
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('is a UInt32 component of ServerStatus', () => {
+    const reference = as.getNode(serverStatusId)?.getReferences()
+      .find(({ targetNodeId }) => targetNodeId.toString() === secondsTillShutdownId.toString())
+    expect(reference?.referenceTypeId).toEqual(NodeId.newNumeric(0, 47)) // HasComponent
+    expect(as.read(secondsTillShutdownId, AttributeId.DataType).value?.value).toEqual(NodeId.newNumeric(0, 7))
+    expect(as.read(secondsTillShutdownId, AttributeId.Value).value?.type).toBe(BuiltInType.UInt32)
+  })
+
+  it('counts down to the shutdown', () => {
+    expect(readSeconds()).toBe(0)
+
+    as.setServerState(ServerStateEnum.Shutdown, undefined, new Date(now.getTime() + 10_000))
+    expect(readSeconds()).toBe(10)
+    vi.advanceTimersByTime(3_500)
+    expect(readSeconds()).toBe(7)
+    vi.advanceTimersByTime(10_000)
+    expect(readSeconds()).toBe(0)
+  })
+
+  it('is 0 if the time of the shutdown is not known, or if the server is running again', () => {
+    const shutdownTime = new Date(now.getTime() + 10_000)
+    as.setServerState(ServerStateEnum.Shutdown)
+    expect(readSeconds()).toBe(0)
+
+    as.setServerState(ServerStateEnum.Shutdown, undefined, shutdownTime)
+    as.setServerState(ServerStateEnum.Running, undefined, shutdownTime)
+    expect(readSeconds()).toBe(0)
   })
 })
 

@@ -47,6 +47,7 @@ export const ObjectIds = {
   Server_ServerStatus: 2256,
   Server_ServerStatus_CurrentTime: 2258,
   Server_ServerStatus_State: 2259,
+  Server_ServerStatus_SecondsTillShutdown: 2992,
   Server_ServiceLevel: 2267,
   Server_Auditing: 2994,
   Server_ServerCapabilities: 2268,

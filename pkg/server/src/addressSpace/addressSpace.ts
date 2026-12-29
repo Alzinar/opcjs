@@ -45,6 +45,7 @@ import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeId
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE, MIN_SAMPLING_INTERVAL_MS } from '../subscription/monitoredItem.js'
 
 // Authoritative server identity strings used in standard address-space nodes.
+const MAX_UINT32 = 0xffff_ffff
 /** OPC UA `MinDateTime`, which stands for a time that is not known. */
 const MIN_DATE_TIME = new Date(-11_644_473_600_000)
 const SERVER_URI = 'urn:opcjs-server:default-instance'
@@ -91,6 +92,8 @@ export class AddressSpace implements IAddressSpace {
   private namespaceArray!: VariableNode
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
   private serverState: ServerStateEnum = ServerStateEnum.Running
+  /** When the server will shut down; undefined if that is not planned. Set by {@link setServerState}. */
+  private shutdownTime?: Date
   /** `Server/EstimatedReturnTime`, written to by {@link setServerState}. */
   private estimatedReturnTime!: VariableNode
 
@@ -172,15 +175,24 @@ export class AddressSpace implements IAddressSpace {
    *
    * @param estimatedReturnTime - When the server expects to be running again. Without it, the
    *   property stays as it is, unless the server is running: then there is none (Part 5 §9.4).
+   * @param shutdownTime - When the server will shut down, for `ServerStatus/SecondsTillShutdown`. Only
+   *   relevant for the state `Shutdown`. The server does not shut down on its own then.
    *
    * @see OPC UA Part 5 \u00a712.6
    */
-  setServerState(state: ServerStateEnum, estimatedReturnTime?: Date): void {
+  setServerState(state: ServerStateEnum, estimatedReturnTime?: Date, shutdownTime?: Date): void {
     this.serverState = state
+    this.shutdownTime = state === ServerStateEnum.Shutdown ? shutdownTime : undefined
     const returnTime = state === ServerStateEnum.Running ? MIN_DATE_TIME : estimatedReturnTime
     if (returnTime !== undefined) {
       this.estimatedReturnTime.setValue(Variant.newFrom(returnTime))
     }
+  }
+
+  /** Rounded up, so that 0 means that the server may shut down at any moment, or that nothing is planned. */
+  private getSecondsTillShutdown(): number {
+    const seconds = Math.ceil(((this.shutdownTime?.getTime() ?? 0) - Date.now()) / 1_000)
+    return Math.min(Math.max(seconds, 0), MAX_UINT32)
   }
 
   /**
@@ -761,14 +773,17 @@ export class AddressSpace implements IAddressSpace {
     buildInfo.buildNumber = ''
     buildInfo.buildDate = startTime
 
+    const makeServerStatus = () => Variant.newFrom(
+      makeServerStatusExtensionObject(startTime, buildInfo, this.serverState, this.getSecondsTillShutdown()),
+    )
     const serverStatus = this.addVariable(
       NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus),
       'ServerStatus',
       NodeIdClass.newNumeric(0, 862 /* ServerStatusDataType */),
-      Variant.newFrom(makeServerStatusExtensionObject(startTime, buildInfo, this.serverState)),
+      makeServerStatus(),
       -1,
     )
-    serverStatus.setValueProvider(() => Variant.newFrom(makeServerStatusExtensionObject(startTime, buildInfo, this.serverState)))
+    serverStatus.setValueProvider(makeServerStatus)
     this.addReference(server.nodeId, hasComponent, serverStatus.nodeId)
 
     // ns=0;i=2258   ServerStatus/CurrentTime  (Variable, UtcTime)
@@ -793,6 +808,17 @@ export class AddressSpace implements IAddressSpace {
     )
     serverStatusState.setValueProvider(() => Variant.newFrom(uaInt32(this.serverState)))
     this.addReference(serverStatus.nodeId, hasComponent, serverStatusState.nodeId)
+
+    // ns=0;i=2992   ServerStatus/SecondsTillShutdown  (Variable, UInt32)
+    const secondsTillShutdown = this.addVariable(
+      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus_SecondsTillShutdown),
+      'SecondsTillShutdown',
+      uint32TypeId,
+      Variant.newFrom(uaUint32(0)),
+      -1,
+    )
+    secondsTillShutdown.setValueProvider(() => Variant.newFrom(uaUint32(this.getSecondsTillShutdown())))
+    this.addReference(serverStatus.nodeId, hasComponent, secondsTillShutdown.nodeId)
 
     // ns=0;i=2267   ServiceLevel  (Variable, Byte) — 255 = fully available.
     const serviceLevel = this.addVariable(
@@ -1387,13 +1413,18 @@ function makeArgument({ name, dataType, valueRank = -1, description }: MethodArg
 }
 
 /** Builds the `ServerStatus` value: an ExtensionObject wrapping `ServerStatusDataType`. */
-function makeServerStatusExtensionObject(startTime: Date, buildInfo: BuildInfo, state: ServerStateEnum): ExtensionObject {
+function makeServerStatusExtensionObject(
+  startTime: Date,
+  buildInfo: BuildInfo,
+  state: ServerStateEnum,
+  secondsTillShutdown: number,
+): ExtensionObject {
   const status = new ServerStatusDataType()
   status.startTime = startTime
   status.currentTime = new Date()
   status.state = state
   status.buildInfo = buildInfo
-  status.secondsTillShutdown = 0
+  status.secondsTillShutdown = secondsTillShutdown
   status.shutdownReason = new LocalizedText(undefined, '')
   // ExtensionObject.typeId must be the binary *encoding* ID (864), not the DataType ID
   // (862) — decodeWithEncodingId() looks up the former in the decoder's encodingIdMap.

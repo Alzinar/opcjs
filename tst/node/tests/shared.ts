@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
-import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
+import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
     ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
@@ -691,6 +691,7 @@ const UNKNOWN_NODE = NodeId.newString(2, 'DoesNotExist');
 const SERVER_ARRAY = NodeId.newNumeric(0, 2254);
 const NAMESPACE_ARRAY = NodeId.newNumeric(0, 2255);
 const CURRENT_TIME = NodeId.newNumeric(0, 2258);
+const SECONDS_TILL_SHUTDOWN = NodeId.newNumeric(0, 2992);
 const ESTIMATED_RETURN_TIME = NodeId.newNumeric(0, 12885);
 
 /** Runs `action` with a connected {@link RawClient} and disconnects it afterwards. */
@@ -802,6 +803,16 @@ export async function verifyReadCurrentTime(endpointUrl: string): Promise<void> 
         expect(Math.abs(first - Date.now())).toBeLessThan(5_000);
         // The .NET servers may update the value only once per second.
         await vi.waitFor(async () => expect(await readTime()).toBeGreaterThan(first), { timeout: 5_000, interval: 100 });
+    });
+}
+
+/** While the server is running, `Server/ServerStatus/SecondsTillShutdown` is 0 (OPC 10000-5 §12.10). */
+export async function verifyReadSecondsTillShutdown(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [result] = await client.read([SECONDS_TILL_SHUTDOWN]);
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.value?.type).toBe(BuiltInType.UInt32);
+        expect(result.value?.value).toBe(0);
     });
 }
 
