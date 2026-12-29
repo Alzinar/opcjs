@@ -60,6 +60,8 @@ export class EventMonitoredItem {
     public readonly monitoredItemId: number,
     args: EventMonitoredItemArgs,
     private readonly addressSpace: IAddressSpace,
+    /** Whether the user, who may change, has the permission to receive the Event. */
+    private readonly canReceive: (event: ServerEvent) => boolean = () => true,
   ) {
     this.nodeId = args.nodeId
     this.clientHandle = args.clientHandle
@@ -99,7 +101,8 @@ export class EventMonitoredItem {
     const isQueued =
       this.mode !== MonitoringModeEnum.Disabled &&
       isNotifierOf(this.addressSpace, this.nodeId, event.sourceNode) &&
-      this.evaluator.matches(event)
+      this.evaluator.matches(event) &&
+      this.canReceive(event)
     if (isQueued) {
       this.enqueue(event)
     }

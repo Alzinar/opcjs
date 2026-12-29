@@ -23,7 +23,9 @@ import {
   findSecurityPolicy,
   MAX_TIMER_DELAY_MS,
   type MessageTransport,
+  ServiceError,
   StatusCode,
+  StatusCodeToString,
 } from 'opcjs-base'
 
 import { ConnectionAttempts } from './connectionAttempts.js'
@@ -75,6 +77,8 @@ import { ConfigurationClient } from './configuration/configurationClient.js'
 import { MethodService } from './services/methodService.js'
 import { CallMethodResult } from './method/callMethodResult.js'
 import { BrowseService } from './services/browseService.js'
+import { PermissionReader } from './services/permissionReader.js'
+import type { NodePermissions } from './nodePermissions.js'
 import { BrowseNodeResult } from './browseNodeResult.js'
 import { CallMethodArgument } from './method/callMethodArgument.js'
 import type { RequestOptions } from './requestOptions.js'
@@ -1278,6 +1282,9 @@ export class Client {
    * @param recursive - When true, recursively follows HierarchicalReferences.
    * @param options - Request options (e.g. `returnDiagnostics`).
    * @returns A promise resolving to the list of referenced nodes, with `requestHandle` available synchronously.
+   *   Servers leave out nodes that the user may not see.
+   * @throws {ServiceError} If the starting node cannot be browsed, e.g. with `BadNodeIdUnknown` or
+   *   `BadUserAccessDenied`. Nodes below it that cannot be browsed are only listed.
    */
   browse(
     nodeId: NodeId,
@@ -1290,6 +1297,29 @@ export class Client {
       return this.browseRecursive(nodeId, recursive, visited, options?.returnDiagnostics ?? 0, requestHandle)
     }, { isRepeatable: true })
     return Object.assign(promise, { requestHandle })
+  }
+
+  /**
+   * Reads what the current user may do with a Node, to adapt a user interface for example. It can
+   * change after {@link impersonate}. Only the result of a request tells for sure if it is allowed.
+   *
+   * If the Node has no own permissions, the result contains the defaults of its namespace.
+   *
+   * @example
+   * ```ts
+   * const { userPermissions } = await client.getPermissions(nodeId)
+   * // Servers without permissions do not publish any.
+   * const canWrite = userPermissions === undefined || (userPermissions & PermissionFlags.Write) !== 0
+   * ```
+   *
+   * @throws {ServiceError} If the Node is unknown, or the user may not see it
+   * @see OPC UA Part 3 §5.2.9 to §5.2.11
+   */
+  getPermissions(nodeId: NodeId): Promise<NodePermissions> {
+    return this.withSessionRefresh(
+      () => new PermissionReader(this.attributeService!, this.browseService!).read(nodeId),
+      { isRepeatable: true },
+    )
   }
 
   private async browseRecursive(
@@ -1315,6 +1345,11 @@ export class Client {
 
     const browseResults = await this.browseService!.browse([description], returnDiagnostics, requestHandle);
     const browseResult = browseResults[0];
+    if (isBad(browseResult?.statusCode) && visited.size > 1) {
+      this.logger.debug(`Skipping ${nodeId.toString()}: ${StatusCodeToString(browseResult.statusCode)}`)
+      return []
+    }
+    checkBrowseResult(nodeId, browseResult?.statusCode)
     const allReferences = [...(browseResult.references ?? [])];
 
     let continuationPoint = browseResult.continuationPoint;
@@ -1322,6 +1357,8 @@ export class Client {
       const nextResults = await this.browseService!
         .browseNext([continuationPoint], false, returnDiagnostics);
       const nextResult = nextResults[0];
+      // Otherwise, the list would look complete.
+      checkBrowseResult(nodeId, nextResult?.statusCode)
       allReferences.push(...(nextResult.references ?? []));
       continuationPoint = nextResult.continuationPoint;
     }
@@ -1602,5 +1639,15 @@ export class Client {
     this.reconnectDelay = new ReconnectDelay(configuration);
     initLoggerProvider(configuration.loggerFactory);
     this.logger = getLogger("Client");
+  }
+}
+
+function isBad(statusCode: number | undefined): boolean {
+  return statusCode !== undefined && (statusCode & 0x8000_0000) !== 0
+}
+
+function checkBrowseResult(nodeId: NodeId, statusCode: number | undefined): void {
+  if (statusCode !== undefined && isBad(statusCode)) {
+    throw new ServiceError(`Browsing ${nodeId.toString()} failed: ${StatusCodeToString(statusCode)}`, statusCode)
   }
 }

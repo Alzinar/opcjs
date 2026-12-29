@@ -96,7 +96,8 @@ export class MonitoredItem {
   constructor(
     public readonly monitoredItemId: number,
     { nodeId, attributeId, indexRange, monitoringMode, ...settings }: MonitoredItemArgs,
-    private readonly addressSpace: IAddressSpace,
+    /** Reads with the permissions of the user, which may change. */
+    private readonly addressSpace: Pick<IAddressSpace, 'read'>,
   ) {
     this.nodeId = nodeId
     this.attributeId = attributeId

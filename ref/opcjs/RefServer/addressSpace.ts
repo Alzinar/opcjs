@@ -21,6 +21,7 @@ import {
 } from 'opcjs-server';
 import type { MethodArgument, MethodHandler, VariableNode } from 'opcjs-server';
 import {
+  AccessRestrictionFlags,
   CurrencyUnitType,
   DataValue,
   DiagnosticInfo,
@@ -28,6 +29,9 @@ import {
   ExpandedNodeId,
   ExtensionObject,
   LocalizedText,
+  PermissionFlags,
+  type RolePermission,
+  WellKnownRoles,
   NodeId,
   QualifiedName,
   Range,
@@ -255,6 +259,32 @@ export function buildAddressSpace(): RefAddressSpace {
     1,
   );
   addProperty(mode.nodeId, 'Mode', 'RestrictToList', 1, Variant.newFrom(true));
+
+  // Nodes that depend on the roles of the user, or on the security of the channel.
+  const permissions = addFolder('Permissions', objectsFolder);
+  const { Browse, Call, Read, ReadRolePermissions, Write } = PermissionFlags;
+  const { Anonymous, AuthenticatedUser, Operator, SecurityAdmin } = WellKnownRoles;
+  const addProtected = (name: string, rolePermissions: RolePermission[]): void => {
+    addVariable(id(name), name, 6, Variant.newFrom(uaInt32(42)), -1, permissions);
+    addressSpace.setRolePermissions(id(name), rolePermissions);
+  };
+  addProtected('Protected_Int32', [
+    { roleId: Anonymous, permissions: Browse },
+    { roleId: AuthenticatedUser, permissions: Browse | Read },
+    { roleId: Operator, permissions: Browse | Read | Write },
+    { roleId: SecurityAdmin, permissions: Browse | ReadRolePermissions },
+  ]);
+  addProtected('Hidden_Int32', [{ roleId: AuthenticatedUser, permissions: Browse | Read }]);
+  addVariable(id('Encrypted_Int32'), 'Encrypted_Int32', 6, Variant.newFrom(uaInt32(42)), -1, permissions);
+  addressSpace.setAccessRestrictions(id('Encrypted_Int32'), AccessRestrictionFlags.EncryptionRequired);
+  const protectedMethod = addressSpace.addMethod(id('Permissions.Protected'), 'Protected').nodeId;
+  addressSpace.addReference(permissions, NodeId.newNumeric(0, ReferenceTypeIds.HasComponent), protectedMethod);
+  addressSpace.implementMethod(protectedMethod, { execute: () => undefined });
+  addressSpace.setRolePermissions(protectedMethod, [
+    { roleId: Anonymous, permissions: Browse },
+    { roleId: AuthenticatedUser, permissions: Browse },
+    { roleId: Operator, permissions: Browse | Call },
+  ]);
 
   addServerFacetNodes(addressSpace, ns);
   const getCallCount = addMethods(addressSpace, ns);

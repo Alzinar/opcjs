@@ -16,6 +16,7 @@ import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced
 import { unsecuredChannel, verifyIssuedToken, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
+import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyGetPermissions, verifyReadAccessRestrictions } from './permissions.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { type ChannelSettings, interoperableAesGcmPolicies, rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
@@ -152,6 +153,28 @@ describe('impersonate', () => {
       throw new Error('Impersonation test credentials are not configured.');
     }
     await verifyImpersonate(await createClient(), refUserName, refPassword);
+  });
+});
+
+async function createUser(userName: string): Promise<Credentials> {
+  return { userName, password: await control(`CreateUser ${userName} 20`) };
+}
+
+describe('permissions', () => {
+  it('decide what a user may read, write, call and browse', async () => {
+    await verifyAccessOfRoles(endpointUrl, await createUser('operator'));
+  });
+
+  it('can be read beforehand', async () => {
+    await verifyGetPermissions(endpointUrl, await createUser('operator'));
+  });
+
+  it('tell which security a node requires', async () => {
+    await verifyReadAccessRestrictions(endpointUrl);
+  });
+
+  it('make browse() fail for a hidden node', async () => {
+    await verifyBrowseHiddenNode(endpointUrl);
   });
 });
 

@@ -1,6 +1,10 @@
 import {
   type NodeId,
+  type RolePermission,
+  AccessLevelFlags,
   DataValue,
+  ExtensionObject,
+  RolePermissionType,
   StatusCode,
   Variant,
   QualifiedName,
@@ -10,9 +14,12 @@ import {
   uaByte,
   uaInt32,
   uaDouble,
+  uaUint16,
 } from 'opcjs-base'
 
 import type { MethodImplementation } from '../methods/methodImplementation.js'
+
+export { AccessLevelFlags }
 
 /**
  * OPC UA Attribute IDs (OPC UA Part 6 §A, Part 4 §7.1).
@@ -45,17 +52,6 @@ export const AttributeId = {
   UserRolePermissions: 25,
   AccessRestrictions: 26,
   AccessLevelEx: 27,
-} as const
-
-/** AccessLevel / UserAccessLevel bit masks (OPC UA Part 3 §5.6.2). */
-export const AccessLevelFlags = {
-  CurrentRead: 0x01,
-  CurrentWrite: 0x02,
-  HistoryRead: 0x04,
-  HistoryWrite: 0x08,
-  SemanticChange: 0x10,
-  StatusWrite: 0x20,
-  TimestampWrite: 0x40,
 } as const
 
 /** AccessLevelEx bit masks (OPC UA Part 3 §5.6.2). */
@@ -100,6 +96,8 @@ export abstract class OpcUaNode {
 
   readonly nodeId: NodeId
   readonly nodeClass: NodeClassEnum
+  private currentRolePermissions?: readonly RolePermission[]
+  private currentAccessRestrictions?: number
   private currentBrowseName: QualifiedName
   private currentDisplayName: LocalizedText
 
@@ -130,6 +128,38 @@ export abstract class OpcUaNode {
 
   get displayName(): LocalizedText {
     return this.currentDisplayName
+  }
+
+  /** Permissions of the Node itself; undefined if those of its namespace apply. */
+  get rolePermissions(): readonly RolePermission[] | undefined {
+    return this.currentRolePermissions
+  }
+
+  /** `AccessRestrictionFlags` of the Node itself; undefined if those of its namespace apply. */
+  get accessRestrictions(): number | undefined {
+    return this.currentAccessRestrictions
+  }
+
+  /** Used by `AddressSpace.setRolePermissions`, which also publishes the ones of the namespace. */
+  setRolePermissions(rolePermissions: readonly RolePermission[]): void {
+    if (rolePermissions.length === 0) {
+      // It means that the ones of the namespace apply (OPC UA Part 3 §5.2.9).
+      this.currentRolePermissions = undefined
+      this.attributes.delete(AttributeId.RolePermissions)
+      this.attributes.delete(AttributeId.UserRolePermissions)
+      return
+    }
+    this.currentRolePermissions = [...rolePermissions]
+    const value = dv(makeRolePermissionsVariant(rolePermissions))
+    this.attributes.set(AttributeId.RolePermissions, value)
+    // The access control replaces it by the ones of the Roles that the Session has.
+    this.attributes.set(AttributeId.UserRolePermissions, value)
+  }
+
+  /** Used by `AddressSpace.setAccessRestrictions`, which also publishes the ones of the namespace. */
+  setAccessRestrictions(accessRestrictions: number): void {
+    this.currentAccessRestrictions = accessRestrictions
+    this.attributes.set(AttributeId.AccessRestrictions, dv(Variant.newFrom(uaUint16(accessRestrictions))))
   }
 
   /** Changes the BrowseName, and uses its text as DisplayName and Description. */
@@ -196,6 +226,7 @@ export class ObjectNode extends OpcUaNode {
  */
 export class VariableNode extends OpcUaNode {
   private valueProvider?: () => Variant
+  private roleValueProvider?: (roles: readonly NodeId[]) => Variant
 
   constructor(
     nodeId: NodeId,
@@ -246,6 +277,18 @@ export class VariableNode extends OpcUaNode {
    */
   setValueProvider(provider: () => Variant): void {
     this.valueProvider = provider
+  }
+
+  /** Installs a function that computes the Value for a Session with the given Roles. */
+  setRoleValueProvider(provider: (roles: readonly NodeId[]) => Variant): void {
+    this.roleValueProvider = provider
+  }
+
+  /** Reads the Value for a Session with the given Roles, if it depends on them. */
+  readValueFor(roles: readonly NodeId[]): DataValue | undefined {
+    return this.roleValueProvider === undefined
+      ? undefined
+      : new DataValue(this.roleValueProvider(roles), StatusCode.Good, new Date())
   }
 
   override read(attributeId: number): DataValue {
@@ -360,4 +403,14 @@ export class ViewNode extends OpcUaNode {
 /** Convenience wrapper: Good DataValue for a simple variant. */
 function dv(variant: Variant): DataValue {
   return new DataValue(variant, StatusCode.Good)
+}
+
+// `Variant.newFrom` cannot tell the type of an empty array.
+const EXTENSION_OBJECT_ARRAY_TYPE = Variant.newFrom([ExtensionObject.newEmpty()]).type
+
+/** Creates the value of Attributes and Properties that contain permissions, which can be an empty array. */
+export function makeRolePermissionsVariant(rolePermissions: readonly RolePermission[]): Variant {
+  const objects = rolePermissions.map(({ roleId, permissions }) =>
+    ExtensionObject.newBinary(Object.assign(new RolePermissionType(), { roleId, permissions })))
+  return new Variant(EXTENSION_OBJECT_ARRAY_TYPE, objects)
 }

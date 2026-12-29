@@ -41,6 +41,15 @@ internal sealed class RefServerHost : StandardServer
             }
         };
 
+        // The SDK leaves it to the application to assign roles, even to anonymous users.
+        server.SessionManager.ImpersonateUser += (_, args) =>
+        {
+            if (args.NewIdentity is null or AnonymousIdentityToken)
+            {
+                args.Identity = args.EffectiveIdentity = new RoleBasedIdentity(new UserIdentity(), [Role.Anonymous]);
+            }
+        };
+
         if (userName is null || password is null)
         {
             return;
@@ -57,7 +66,8 @@ internal sealed class RefServerHost : StandardServer
                 token.DecryptedPassword is { } suppliedPassword &&
                 CryptographicOperations.FixedTimeEquals(suppliedPassword, password))
             {
-                IUserIdentity identity = new UserIdentity(token);
+                IUserIdentity identity = new RoleBasedIdentity(
+                    new UserIdentity(token), [Role.AuthenticatedUser, Role.Operator]);
                 args.Identity = identity;
                 args.EffectiveIdentity = identity;
                 return;

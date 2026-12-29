@@ -13,6 +13,7 @@ import {
   LocalizedText,
   NodeClassEnum,
   NodeId,
+  PermissionFlags,
   QualifiedName,
   ReferenceDescription,
   RegisterNodesRequest,
@@ -30,6 +31,7 @@ import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import { ReferenceTypeIds } from '../addressSpace/wellKnownIds.js'
 import type { OpcUaNode, ReferenceRecord } from '../addressSpace/node.js'
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
+import { checkAccess } from '../security/accessControl.js'
 import type { Session } from '../sessions/session.js'
 import { makeResponseHeader } from './responseHeader.js'
 
@@ -70,7 +72,7 @@ export class ViewService {
 
     let newContinuationPoints = 0
     const results = nodesToBrowse.map(desc => {
-      const references = this.findReferences(desc)
+      const references = this.findReferences(desc, session)
       if (!Array.isArray(references)) {
         return emptyBrowseResult(references)
       }
@@ -123,11 +125,12 @@ export class ViewService {
    */
   translateBrowsePathsToNodeIds(
     request: TranslateBrowsePathsToNodeIdsRequest,
+    session: Session,
   ): TranslateBrowsePathsToNodeIdsResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const browsePaths = request.browsePaths ?? []
 
-    const results = browsePaths.map(bp => this.translateOne(bp))
+    const results = browsePaths.map(bp => this.translateOne(bp, session))
 
     const response = new TranslateBrowsePathsToNodeIdsResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
@@ -169,13 +172,17 @@ export class ViewService {
   // ── internals ──────────────────────────────────────────────────────────
 
   /** Returns the References that match, or why they cannot be browsed. */
-  private findReferences(desc: BrowseDescription): ReferenceDescription[] | StatusCode {
+  private findReferences(desc: BrowseDescription, session: Session): ReferenceDescription[] | StatusCode {
     if (desc.nodeId == null) {
       return StatusCode.BadNodeIdInvalid
     }
     const node = this.addressSpace.getNode(desc.nodeId)
     if (node === undefined) {
       return StatusCode.BadNodeIdUnknown
+    }
+    const access = this.checkBrowse(desc.nodeId, session)
+    if (access !== StatusCode.Good) {
+      return access
     }
 
     const direction = desc.browseDirection ?? BrowseDirectionEnum.Forward
@@ -203,10 +210,15 @@ export class ViewService {
         if (targetNode === undefined || (nodeClassMask & targetNode.nodeClass) === 0) return false
       }
 
-      return true
+      // References to hidden nodes are left out, as if they did not exist.
+      return this.checkBrowse(ref.targetNodeId, session) === StatusCode.Good
     })
 
     return matched.map(ref => this.buildReferenceDescription(ref, resultMask))
+  }
+
+  private checkBrowse(nodeId: NodeId, session: Session): StatusCode {
+    return checkAccess(this.addressSpace, session, nodeId, PermissionFlags.Browse)
   }
 
   private paginate(all: ReferenceDescription[], requestedMax: number, session: Session): BrowseResult {
@@ -259,12 +271,16 @@ export class ViewService {
     return rd
   }
 
-  private translateOne(bp: BrowsePath): BrowsePathResult {
+  private translateOne(bp: BrowsePath, session: Session): BrowsePathResult {
     if (bp.startingNode == null) {
       return emptyPathResult(StatusCode.BadNodeIdInvalid)
     }
     if (this.addressSpace.getNode(bp.startingNode) === undefined) {
       return emptyPathResult(StatusCode.BadNodeIdUnknown)
+    }
+    const access = this.checkBrowse(bp.startingNode, session)
+    if (access !== StatusCode.Good) {
+      return emptyPathResult(access)
     }
 
     const elements = bp.relativePath?.elements ?? []
@@ -291,6 +307,7 @@ export class ViewService {
           const targetNode = this.addressSpace.getNode(ref.targetNodeId)
           if (targetNode === undefined) continue
           if (el.targetName != null && !browseNameEquals(targetNode.browseName, el.targetName)) continue
+          if (this.checkBrowse(ref.targetNodeId, session) !== StatusCode.Good) continue
 
           next.push(ref.targetNodeId)
         }

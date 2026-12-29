@@ -19,12 +19,17 @@ import {
   uaUint16,
   uaUint32,
   uaInt32,
+  PermissionFlags,
+  type RolePermission,
+  WellKnownRoles,
 } from 'opcjs-base'
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
 import type { ConditionRefresh } from '../events/eventDispatcher.js'
 import type { MethodArgument, MethodImplementation } from '../methods/methodImplementation.js'
 import { findBuiltInTypes, type ValueType } from './dataTypes.js'
-import type { IAddressSpace } from './iAddressSpace.js'
+import type { IAddressSpace, NamespaceAccess } from './iAddressSpace.js'
+import { addRoleObject, addRoleSet, forSecurityAdmin } from './roleSet.js'
+import { getUserRolePermissions } from '../security/accessControl.js'
 import { addStandardEventTypes } from './standardEventTypes.js'
 import {
   ObjectNode,
@@ -39,6 +44,7 @@ import {
   AccessLevelFlags,
   AttributeId,
   EventNotifierFlags,
+  makeRolePermissionsVariant,
 } from './node.js'
 import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, MethodIds } from './wellKnownIds.js'
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE, MIN_SAMPLING_INTERVAL_MS } from '../subscription/monitoredItem.js'
@@ -101,6 +107,26 @@ type NamespaceProperty =
   | 'StaticNumericNodeIdRange'
   | 'StaticStringNodeIdPattern'
 
+/** Optional Properties of NamespaceMetadataType about the access to the nodes. */
+type NamespaceAccessProperty = 'DefaultRolePermissions' | 'DefaultUserRolePermissions' | 'DefaultAccessRestrictions'
+
+/**
+ * Rules of a namespace until the application sets others: everyone may do what the server supports, as
+ * without any rules, but only administrators can read the rules (OPC UA Part 3 §5.2.9).
+ */
+const OPEN_ACCESS: NamespaceAccess = {
+  rolePermissions: [
+    {
+      roleId: WellKnownRoles.Anonymous,
+      permissions:
+        PermissionFlags.Browse | PermissionFlags.Read | PermissionFlags.Write | PermissionFlags.Call |
+        PermissionFlags.ReceiveEvents,
+    },
+    ...forSecurityAdmin(PermissionFlags.ReadRolePermissions),
+  ],
+  accessRestrictions: 0,
+}
+
 type NamespaceDescription = {
   readonly nodeId: NodeId
   readonly uri: string
@@ -150,6 +176,8 @@ export class AddressSpace implements IAddressSpace {
   private readonly buildInfoSetters: ((buildInfo: BuildInfo) => void)[] = []
   /** What is known about a planned shutdown. Set by {@link setServerState}. */
   private shutdown: { readonly time?: Date; readonly reason?: string } = {}
+  /** Rules of the namespaces with access control, by namespace index. Empty until the application sets rules. */
+  private readonly namespaceAccess = new Map<number, NamespaceAccess>()
   /** `Server/EstimatedReturnTime`, written to by {@link setServerState}. */
   private estimatedReturnTime!: VariableNode
 
@@ -194,22 +222,22 @@ export class AddressSpace implements IAddressSpace {
     const integerId = NodeIdClass.newNumeric(0, DataTypeIds.IntegerId)
     const subscriptionId = { name: 'SubscriptionId', dataType: integerId }
     const monitoredItemId = { name: 'MonitoredItemId', dataType: integerId }
-    this.implementMethodWithIds(
+    this.implementMethod(
       NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh),
       {
         inputArguments: [subscriptionId],
         execute: ([subscription], { session }) => this.conditionRefresh?.(session, Number(subscription.value)),
       },
-      NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh_InputArguments),
+      { inputArguments: NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh_InputArguments) },
     )
-    this.implementMethodWithIds(
+    this.implementMethod(
       NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh2),
       {
         inputArguments: [subscriptionId, monitoredItemId],
         execute: ([subscription, item], { session }) =>
           this.conditionRefresh?.(session, Number(subscription.value), Number(item.value)),
       },
-      NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh2_InputArguments),
+      { inputArguments: NodeIdClass.newNumeric(0, MethodIds.ConditionType_ConditionRefresh2_InputArguments) },
     )
   }
 
@@ -268,6 +296,152 @@ export class AddressSpace implements IAddressSpace {
     this.namespaceArray.setValue(Variant.newFrom(uris))
     this.serverNamespace.metadata.rename(new QualifiedName(1, applicationUri))
     this.serverNamespace.uri.setValue(Variant.newFrom(applicationUri))
+  }
+
+  /**
+   * Defines what the Roles may do with a node, instead of the rules of its namespace. A Session has the
+   * permissions of all its Roles together. Every Session has the Role `WellKnownRoles.Anonymous`.
+   *
+   * As soon as there is any rule, clients can see the Roles in `Server/ServerCapabilities/RoleSet`. Until
+   * then, everyone may do everything.
+   *
+   * @param rolePermissions - An empty array reverts to the rules of the namespace. To deny everyone the
+   *   access, give a Role no permissions.
+   * @throws If the node or its namespace is unknown
+   * @see OPC UA Part 3 §5.2.9
+   */
+  setRolePermissions(nodeId: NodeId, rolePermissions: readonly RolePermission[]): void {
+    const node = this.getExistingNode(nodeId)
+    this.enableAccessControl(nodeId.namespace)
+    node.setRolePermissions(rolePermissions)
+  }
+
+  /**
+   * Defines what the channel of a client needs for the access to a node, instead of the restrictions of
+   * its namespace.
+   *
+   * @param accessRestrictions - `AccessRestrictionFlags`; 0 for none
+   * @throws If the node or its namespace is unknown
+   * @see OPC UA Part 3 §5.2.11
+   */
+  setAccessRestrictions(nodeId: NodeId, accessRestrictions: number): void {
+    const node = this.getExistingNode(nodeId)
+    this.enableAccessControl(nodeId.namespace)
+    node.setAccessRestrictions(accessRestrictions)
+  }
+
+  /**
+   * Defines what the Roles may do with those nodes of a namespace that have no own permissions, see
+   * {@link setRolePermissions}. By default, everyone may do everything.
+   *
+   * @throws If the namespace is unknown
+   */
+  setDefaultRolePermissions(namespaceIndex: number, rolePermissions: readonly RolePermission[]): void {
+    const { accessRestrictions } = this.enableAccessControl(namespaceIndex)
+    this.namespaceAccess.set(namespaceIndex, { rolePermissions: [...rolePermissions], accessRestrictions })
+  }
+
+  /**
+   * Defines what the channel of a client needs for the access to those nodes of a namespace that have no
+   * own restrictions, see {@link setAccessRestrictions}. By default, there are none.
+   *
+   * @throws If the namespace is unknown
+   */
+  setDefaultAccessRestrictions(namespaceIndex: number, accessRestrictions: number): void {
+    const { rolePermissions } = this.enableAccessControl(namespaceIndex)
+    this.namespaceAccess.set(namespaceIndex, { rolePermissions, accessRestrictions })
+  }
+
+  /**
+   * Adds a Role of the application to `Server/ServerCapabilities/RoleSet`, so that clients can find its
+   * name. The option `assignRoles` of the server decides who has it.
+   */
+  addRole(roleId: NodeId, name: string): void {
+    this.enableAccessControl(roleId.namespace)
+    addRoleObject(this, {
+      roleId,
+      name,
+      propertyIds: {
+        identities: makeChildId(roleId, 'Identities'),
+        customConfiguration: makeChildId(roleId, 'CustomConfiguration'),
+      },
+    })
+  }
+
+  /** Returns the rules for those nodes of a namespace that have none; undefined if everything is allowed. */
+  getNamespaceAccess(namespaceIndex: number): NamespaceAccess | undefined {
+    return this.namespaceAccess.get(namespaceIndex)
+  }
+
+  private getExistingNode(nodeId: NodeId): OpcUaNode {
+    const node = this.getNode(nodeId)
+    if (node === undefined) {
+      throw new Error(`Unknown node ${nodeId.toString()}`)
+    }
+    return node
+  }
+
+  /** Publishes the rules of a namespace, unless it has been done before, and returns them. */
+  private enableAccessControl(namespaceIndex: number): NamespaceAccess {
+    const existing = this.namespaceAccess.get(namespaceIndex)
+    if (existing !== undefined) {
+      return existing
+    }
+    const uri = this.getNamespaceUris().at(namespaceIndex)
+    if (uri === undefined) {
+      throw new Error(`Unknown namespace ${namespaceIndex}. Add it with addNamespace() first.`)
+    }
+    const isFirst = this.namespaceAccess.size === 0
+    // Has to be set first, because the nodes that are added here have rules as well.
+    this.namespaceAccess.set(namespaceIndex, OPEN_ACCESS)
+    if (isFirst) {
+      addRoleSet(this)
+    }
+    this.addNamespaceAccessProperties(namespaceIndex, uri)
+    return OPEN_ACCESS
+  }
+
+  private addNamespaceAccessProperties(namespaceIndex: number, uri: string): void {
+    const metadataId = this.findNamespaceMetadata(namespaceIndex, uri)
+    const add = (name: NamespaceAccessProperty, dataTypeId: number, valueRank: number): VariableNode => {
+      const nodeId =
+        namespaceIndex === 0
+          ? NodeIdClass.newNumeric(0, ObjectIds[`OPCUANamespaceMetadata_${name}`])
+          : makeChildId(metadataId, name)
+      return this.addMetadataProperty(metadataId, nodeId, name, dataTypeId, Variant.newNull(), valueRank)
+    }
+    const getAccess = (): NamespaceAccess => this.namespaceAccess.get(namespaceIndex) ?? OPEN_ACCESS
+
+    const rolePermissions = add('DefaultRolePermissions', DataTypeIds.RolePermissionType, 1)
+    rolePermissions.setValueProvider(() => makeRolePermissionsVariant(getAccess().rolePermissions))
+    this.setRolePermissions(rolePermissions.nodeId, forSecurityAdmin(PermissionFlags.Browse | PermissionFlags.Read))
+
+    add('DefaultUserRolePermissions', DataTypeIds.RolePermissionType, 1).setRoleValueProvider(roles =>
+      makeRolePermissionsVariant(getUserRolePermissions(getAccess().rolePermissions, roles)))
+    add('DefaultAccessRestrictions', DataTypeIds.AccessRestrictionType, -1)
+      .setValueProvider(() => Variant.newFrom(uaUint16(getAccess().accessRestrictions)))
+  }
+
+  /** Returns the metadata of a namespace, which it adds for those of the application. */
+  private findNamespaceMetadata(namespaceIndex: number, uri: string): NodeId {
+    if (namespaceIndex === 0) {
+      return NodeIdClass.newNumeric(0, ObjectIds.OPCUANamespaceMetadata)
+    }
+    if (namespaceIndex === 1) {
+      return this.serverNamespace.metadata.nodeId
+    }
+    const nodeId = NodeIdClass.newString(1, `NamespaceMetadata.${namespaceIndex}`)
+    this.addNamespaceMetadata({
+      nodeId,
+      uri,
+      version: undefined,
+      publicationDate: MIN_DATE_TIME,
+      // The application may have added nodes of a standard, and only some of them.
+      isSubset: true,
+      staticNodeIdTypes: [],
+      getPropertyId: name => makeChildId(nodeId, name),
+    }).metadata.rename(new QualifiedName(namespaceIndex, uri))
+    return nodeId
   }
 
   private getNamespaceUris(): string[] {
@@ -561,17 +735,13 @@ export class AddressSpace implements IAddressSpace {
    *
    * @param methodId - NodeId of a Method that was added with {@link addMethod}
    * @param implementation - Arguments and the function that executes the Method
+   * @param argumentIds - NodeIds of the Properties, if they are defined by a specification
    * @throws If the Method is unknown or already implemented, or if a DataType is unknown
    */
-  implementMethod(methodId: NodeId, implementation: MethodImplementation): void {
-    this.implementMethodWithIds(methodId, implementation, makeChildId(methodId, 'InputArguments'))
-  }
-
-  /** Same as {@link implementMethod}, for the Methods of the specification, whose Properties have a well-known NodeId. */
-  private implementMethodWithIds(
+  implementMethod(
     methodId: NodeId,
     implementation: MethodImplementation,
-    inputArgumentsId: NodeId,
+    argumentIds: { readonly inputArguments?: NodeId; readonly outputArguments?: NodeId } = {},
   ): void {
     const method = this.getNode(methodId)
     if (!(method instanceof MethodNode)) {
@@ -584,8 +754,12 @@ export class AddressSpace implements IAddressSpace {
     for (const { name, dataType } of [...inputArguments, ...outputArguments]) {
       this.checkDataType(dataType, `argument "${name}" of ${methodId.toString()}`)
     }
-    this.addArgumentsProperty(method, inputArgumentsId, 'InputArguments', inputArguments)
-    this.addArgumentsProperty(method, makeChildId(methodId, 'OutputArguments'), 'OutputArguments', outputArguments)
+    this.addArgumentsProperty(
+      method, argumentIds.inputArguments ?? makeChildId(methodId, 'InputArguments'), 'InputArguments', inputArguments,
+    )
+    this.addArgumentsProperty(
+      method, argumentIds.outputArguments ?? makeChildId(methodId, 'OutputArguments'), 'OutputArguments', outputArguments,
+    )
     method.implementation = implementation
   }
 
@@ -738,7 +912,9 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ReferenceTypeIds.HasSubtype),
       ot(ObjectTypeIds.ServerCapabilitiesType),
     )
-    for (const name of ['ServerDiagnosticsType', 'NamespacesType', 'NamespaceMetadataType'] as const) {
+    for (const name of [
+      'ServerDiagnosticsType', 'NamespacesType', 'NamespaceMetadataType', 'RoleSetType', 'RoleType',
+    ] as const) {
       this.addObjectType(ot(ObjectTypeIds[name]), name)
       this.addReference(ot(ObjectTypeIds.BaseObjectType), HAS_SUBTYPE, ot(ObjectTypeIds[name]))
     }
@@ -796,12 +972,13 @@ export class AddressSpace implements IAddressSpace {
       'DataValue',
       'DiagnosticInfo',
     ])
-    addDataTypes('UInt32', ['IntegerId'])
+    addDataTypes('UInt32', ['IntegerId', 'PermissionType'])
+    addDataTypes('UInt16', ['AccessRestrictionType'])
     addDataTypes('Double', ['Duration'])
     addDataTypes('DateTime', ['UtcTime'])
     addDataTypes('String', ['LocaleId', 'NumericRange'])
-    addDataTypes('Enumeration', ['IdType'])
-    addDataTypes('Structure', ['Argument', 'TimeZoneDataType'])
+    addDataTypes('Enumeration', ['IdType', 'IdentityCriteriaType'])
+    addDataTypes('Structure', ['Argument', 'TimeZoneDataType', 'RolePermissionType', 'IdentityMappingRuleType'])
 
     addStandardEventTypes(this)
   }
@@ -1219,14 +1396,8 @@ export class AddressSpace implements IAddressSpace {
       nodeId,
     )
 
-    const addProperty = (name: NamespaceProperty, dataTypeId: number, value: Variant, valueRank = -1): VariableNode => {
-      const property = this.addVariable(getPropertyId(name), name, NodeIdClass.newNumeric(0, dataTypeId), value, valueRank)
-      // The name is defined by the specification, whatever the namespace of the NodeId is.
-      property.rename(new QualifiedName(0, name))
-      this.addReference(nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasProperty), property.nodeId)
-      this.addReference(property.nodeId, HAS_TYPE_DEFINITION, PROPERTY_TYPE)
-      return property
-    }
+    const addProperty = (name: NamespaceProperty, dataTypeId: number, value: Variant, valueRank = -1): VariableNode =>
+      this.addMetadataProperty(nodeId, getPropertyId(name), name, dataTypeId, value, valueRank)
     const uriNode = addProperty('NamespaceUri', DataTypeIds.String, Variant.newFrom(uri))
     addProperty('NamespaceVersion', DataTypeIds.String, new Variant(STRING_TYPE, version))
     addProperty('NamespacePublicationDate', DataTypeIds.DateTime, Variant.newFrom(publicationDate))
@@ -1235,6 +1406,22 @@ export class AddressSpace implements IAddressSpace {
     addProperty('StaticNumericNodeIdRange', DataTypeIds.NumericRange, new Variant(STRING_TYPE, []), 1)
     addProperty('StaticStringNodeIdPattern', DataTypeIds.String, new Variant(STRING_TYPE, undefined))
     return { metadata, uri: uriNode }
+  }
+
+  private addMetadataProperty(
+    metadataId: NodeId,
+    nodeId: NodeId,
+    name: NamespaceProperty | NamespaceAccessProperty,
+    dataTypeId: number,
+    value: Variant,
+    valueRank: number,
+  ): VariableNode {
+    const property = this.addVariable(nodeId, name, NodeIdClass.newNumeric(0, dataTypeId), value, valueRank)
+    // The name is defined by the specification, whatever the namespace of the NodeId is.
+    property.rename(new QualifiedName(0, name))
+    this.addReference(metadataId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasProperty), nodeId)
+    this.addReference(nodeId, HAS_TYPE_DEFINITION, PROPERTY_TYPE)
+    return property
   }
 }
 

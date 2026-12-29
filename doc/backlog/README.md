@@ -16,7 +16,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | [user-token-user-name-password-server/](./user-token-user-name-password-server/) | User Token – User Name Password Server | Core 2022 Server Facet (dependency) | 2 / 2 ✅ | 1 ✅ |
 | [minimum-ua-2025-client-facet/](./minimum-ua-2025-client-facet/) | Minimum UA 2025 Client Facet | Minimum UA Client 2025 Profile | 2 / 2 ✅ | 1 ✅ |
 | [base-client-behaviour-facet/](./base-client-behaviour-facet/) | Base Client Behaviour Facet | Standard UA Client Profiles | 7 / 7 ✅ | — |
-| [core-2022-server-facet/](./core-2022-server-facet/) | Core 2022 Server Facet | Nano/Standard UA Server Profiles | 15 / 15 ✅ | 18 ✅ · 4 ❌ |
+| [core-2022-server-facet/](./core-2022-server-facet/) | Core 2022 Server Facet | Nano/Standard UA Server Profiles | 15 / 15 ✅ | 19 ✅ · 3 ❌ |
 | [embedded-datachange-subscription-2022-server-facet/](./embedded-datachange-subscription-2022-server-facet/) | Embedded DataChange Subscription 2022 Server Facet | Micro/Standard UA Server Profiles | 10 / 10 ✅ | — |
 
 ### Conformance Unit Detail
@@ -165,7 +165,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | ✅ | [Base Info ValueAsText](./core-2022-server-facet/base-info-value-as-text.md) |
 | ❌ | [Base Services Diagnostics](./core-2022-server-facet/base-services-diagnostics.md) |
 | ❌ | [Security Administration](./core-2022-server-facet/security-administration.md) |
-| ❌ | [Security Role Server Authorization](./core-2022-server-facet/security-role-server-authorization.md) |
+| ✅ | [Security Role Server Authorization](./core-2022-server-facet/security-role-server-authorization.md) |
 | ✅ | [Session Change User](./core-2022-server-facet/session-change-user.md) |
 
 #### User Token – Anonymous Server — Required
@@ -241,7 +241,7 @@ were not compared with the implementation. Known gaps:
 
 | Area | Missing |
 |------|---------|
-| Methods | `Cancel` service, permissions per Method |
+| Methods | `Cancel` service |
 | Event filters | Operator `Cast` |
 | Events | History, audit events, model change events |
 | Alarms & Conditions | Everything except `ConditionRefresh` and `ConditionRefresh2` for the events that the application raises |

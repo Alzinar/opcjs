@@ -3,6 +3,7 @@ import {
   CallResponse,
   NodeClassEnum,
   NodeId,
+  PermissionFlags,
   StatusCode,
   StatusCodeToString,
   Variant,
@@ -17,6 +18,7 @@ import type { OpcUaNode } from '../addressSpace/node.js'
 import { ReferenceTypeIds } from '../addressSpace/wellKnownIds.js'
 import { MethodError } from '../methods/methodError.js'
 import type { MethodArgument, MethodImplementation } from '../methods/methodImplementation.js'
+import { checkAccess } from '../security/accessControl.js'
 import type { Session } from '../sessions/session.js'
 import { makeResponseHeader, makeServiceFault } from './responseHeader.js'
 
@@ -82,6 +84,12 @@ export class MethodService {
     }
     if (method.read(AttributeId.UserExecutable).value?.value !== true) {
       return makeResult(StatusCode.BadUserAccessDenied)
+    }
+    for (const nodeId of [objectId, method.nodeId]) {
+      const access = checkAccess(this.addressSpace, session, nodeId, PermissionFlags.Call)
+      if (access !== StatusCode.Good) {
+        return makeResult(access)
+      }
     }
     const { implementation } = method
     if (implementation === undefined) {

@@ -54,6 +54,10 @@ which every server is verified against (`common address space` test in each `*.t
 | `Price` + `CurrencyUnit` (`CurrencyUnitType`, EUR) | |
 | `Mode` + `Selections`, `SelectionDescriptions`, `RestrictToList` | Selection list (Base Info Selection List). |
 | `Methods` object with `Add(a: Int32, b: Int32) → Int32`, `Slow(ms)`, `HashStringToMd5(String) → ByteString`, `Md5HashToHex(ByteString) → String` (lowercase), `HexToBytes(String) → ByteString`, `EchoByteString(ByteString) → ByteString`, `EchoLocalizedText(LocalizedText) → LocalizedText`, `EchoLocalizedTextArray(LocalizedText[]) → LocalizedText[]`, `SumDoubleArray(Double[]) → Double` | Method NodeIds are `ns=2;s=Methods.<Name>`. `Slow` waits `ms` milliseconds, asynchronously, for Cancel tests. |
+| `Permissions/Protected_Int32` | Anonymous users may browse it, `AuthenticatedUser` may also read it, `Operator` may also write it, and `SecurityAdmin` may read its RolePermissions. |
+| `Permissions/Hidden_Int32` | Only `AuthenticatedUser` may browse and read it. |
+| `Permissions/Encrypted_Int32` | AccessRestrictions `EncryptionRequired`. |
+| `Permissions/Protected` method (`ns=2;s=Permissions.Protected`) | Everyone may browse it, only `Operator` may call it. |
 
 `opcjs/RefServer` also has examples of optional features of `opcjs-server`: `PiConstant`, `FullArrayOnlyArray`,
 `StatusFlags`, `TrafficLight`, `ServerView`, and the AddIn `DemoAddIn` of `Server`, whose type implements the
@@ -94,6 +98,9 @@ tests manipulate the running server. The protocol is one command line per reques
 | `SetLoginLockout <n> <ms>` | Lock out clients for this time after `n` failed logins (default 1 000 000, i.e. never) | — |
 | `IssueToken` | Create the only JSON Web Token that is accepted from now on | the token |
 
+On `opcjs/RefServer` and `uaNet2/RefServer`, the user `operator` has the Role `Operator`; on `uaNet1/RefServer`, the user of
+`OPCUA_REF_USERNAME` has it. On `opcjs/RefServer`, the user `admin` has the Role `SecurityAdmin`.
+
 `DropConnections` also severs connections that earlier tests of the same file left open, so its test
 runs first in each test file. The tests use `sendControlCommandTcp`/`sendControlCommandHttp`
 (`tests/serverControl.ts`, `tests/platform.ts`).
@@ -129,6 +136,7 @@ no manual server setup is required.
 | failed logins | `verifyLoginLockout` in `loginLockout.ts` | Client locked out for a while after repeated failures, even with the right password; other clients are not affected (opcjs only) |
 | getEndpoints | `verifyGetEndpoints`, `verifyReadInteger` | Discovery endpoints, read of `Integer` |
 | impersonate | `verifyImpersonate` | Username/password switch (needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`, except for opcjs) |
+| permissions | `verifyAccessOfRoles`, `verifyGetPermissions`, `verifyBrowseHiddenNode`, `verifyReadAccessRestrictions` (not uaNet1, which hides them), `verifyEncryptionRequired` (uaNet2 only over TCP, because it does not apply the restriction to WebSockets), `verifyPlainUserAndAdministrator`, `verifyNamespacePermissions`, `verifySubscriptionFollowsUser` (the last three opcjs only) in `permissions.ts` | Reading, writing, browsing and calling with the Roles of different users, `getPermissions()`, nodes that need encryption, subscriptions after a change of the user (uaNet1 needs `OPCUA_REF_USERNAME`/`OPCUA_REF_PASSWORD`) |
 | session | `verifySessionLifecycle`, `verifyIndependentSessions`, `verifySecretAuthenticationTokens` | Create/activate/close a session, concurrent sessions, random authentication tokens |
 | session | `verifySessionClosedAfterReconnect`, `verifySingleSessionOfOverlappingCalls`, `verifySessionClosedAfterRejectedLogin`, `verifyCloseUnactivatedSession`, `verifyInvalidUserTokens` in `sessionClosing.ts` | No session stays open after a reconnect, overlapping calls or a rejected login, closing a session before its activation, user identity tokens that are not supported or cannot be decoded |
 | rejected Hello message | `verifyClientGivesUp`, `verifyClientGivesUpReconnecting`, `verifyReconnectAfterRejections`, `verifyUnknownEndpointUrl` (`uaNet1/RefServer` accepts every URL, but then the client finds no matching endpoint) in `helloRejection.ts` | The client gives up after 10 rejected connection attempts, can connect again afterwards, and keeps its session if the server recovers. The connections lead through `busyEndpoint.ts` (port 62553 for opcjs, 62551 for uaNet1, 62552 for uaNet2), a relay that can reject them or stop answering |
@@ -153,7 +161,7 @@ no manual server setup is required.
 | subscribeEvent | `verifyConditionRefreshEvents` | Event subscription on the Server object, ConditionRefresh with ordered RefreshStart/RefreshEnd events and the 8 default fields |
 
 `tcp.ts` runs the checks that depend on the transport over `opc.tcp://` against all RefServers:
-discovery, reading, browsing, data changes, every secured channel, large messages, token renewal, untrusted clients and
+discovery, reading, browsing, data changes, access restrictions, every secured channel, large messages, token renewal, untrusted clients and
 connection loss (proxy ports 62563 to 62565). They only run in Node.js, as browsers have no TCP sockets. All other checks use WebSockets.
 
 `opcjs.test.ts` uses the WebSocket built into Node.js. It repeats the connection loss, request timeout and

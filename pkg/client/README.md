@@ -130,7 +130,7 @@ A request that may change something on the server is never sent a second time on
 
 | Request | If the connection is lost before the answer | If it was not sent yet |
 |---------|---------------------------------------------|------------------------|
-| `read()`, `browse()`, `getSelectionList()` | Repeated once on the new connection; `browse()` starts from the beginning | Sent once there is a new connection |
+| `read()`, `browse()`, `getSelectionList()`, `getPermissions()` | Repeated once on the new connection; `browse()` starts from the beginning | Sent once there is a new connection |
 | `write()`, `callMethod()`, `subscribe()`, `subscribeEvent()` | Rejects with a `RequestAbandonedError`, the client reconnects in the background | Sent once there is a new connection |
 | `cancel()`, `subscription.delete()`, `subscription.conditionRefresh()` | Rejects with a `RequestAbandonedError` | Rejects |
 
@@ -220,7 +220,31 @@ Browses the `HierarchicalReferences` of a node. Set `recursive` to `true` to tra
 
 Continuation points are handled automatically: all pages are fetched and merged before the promise resolves.
 
+The promise rejects with a `ServiceError` if the node cannot be browsed, e.g. with `BadNodeIdUnknown` or `BadUserAccessDenied`. With `recursive`, nodes below it that cannot be browsed are only listed. Servers leave out nodes that the user may not see.
+
 Each `BrowseNodeResult.isRemote()` reports whether the reference points to a Node on a different OPC UA server (`ExpandedNodeId.serverIndex > 0` or a `namespaceUri` set — Base Info Client Remote Nodes conformance unit). This client has no multi-server discovery registry, so recursive browse skips remote nodes rather than mis-resolving them as local; `resolveLocalNodeId()` (from `opcjs-client`) throws a `RemoteNodeError` if you attempt to resolve one directly. To access a remote Node, connect to its server with a separate, pre-configured `Client`.
+
+### `client.getPermissions(nodeId): Promise<NodePermissions>`
+
+Reads what the current user may do with a node, for example to disable a button:
+
+```ts
+import { AccessRestrictionFlags, PermissionFlags } from 'opcjs-base'
+
+const { userPermissions, accessRestrictions = 0 } = await client.getPermissions(nodeId)
+const canWrite = userPermissions === undefined || (userPermissions & PermissionFlags.Write) !== 0
+const needsEncryption = (accessRestrictions & AccessRestrictionFlags.EncryptionRequired) !== 0
+```
+
+| Property | Content |
+|----------|---------|
+| `userPermissions` | `PermissionFlags` of the user, i.e. of all their Roles together |
+| `rolePermissions` | Permissions of every Role; usually only administrators may read them |
+| `accessRestrictions` | `AccessRestrictionFlags`: the security that the channel needs |
+| `userAccessLevel` | `AccessLevelFlags` of a Variable for the user |
+| `isUserExecutable` | Whether the user may call a Method |
+
+A property is `undefined` if the server does not publish it or the user may not read it. If the node has no own permissions, the result contains the defaults of its namespace. The permissions can change with the user, see `impersonate()`; only the result of a request tells for sure whether it is allowed. The promise rejects with a `ServiceError` if the node is unknown or hidden from the user.
 
 ### `client.callMethod(objectId, methodId, inputArguments?, options?): Promise<CallMethodResult>`
 

@@ -14,6 +14,7 @@ import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced
 import { unsecuredChannel, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
+import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyEncryptionRequired, verifyGetPermissions, verifyNamespacePermissions, verifyReadAccessRestrictions, verifyPlainUserAndAdministrator, verifySubscriptionFollowsUser } from './permissions.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
@@ -145,6 +146,44 @@ describe('getEndpoints', () => {
 describe('impersonate', () => {
     it('rejects bad credentials and reconnects with the configured identity', async () => {
         await verifyImpersonate(await createClient(), 'refUser', await control('CreateUser refUser 20'));
+    });
+});
+
+async function createUser(userName: string): Promise<Credentials> {
+    return { userName, password: await control(`CreateUser ${userName} 20`) };
+}
+
+describe('permissions', () => {
+    it('decide what a user may read, write, call and browse', async () => {
+        await verifyAccessOfRoles(endpointUrl, await createUser('operator'));
+    });
+
+    it('can be read beforehand', async () => {
+        await verifyGetPermissions(endpointUrl, await createUser('operator'));
+    });
+
+    it('tell which security a node requires', async () => {
+        await verifyReadAccessRestrictions(endpointUrl);
+    });
+
+    it('make browse() fail for a hidden node', async () => {
+        await verifyBrowseHiddenNode(endpointUrl);
+    });
+
+    it('can require an encrypted channel', async () => {
+        await verifyEncryptionRequired(endpointUrl);
+    });
+
+    it('distinguish the roles, and are only shown completely to administrators', async () => {
+        await verifyPlainUserAndAdministrator(endpointUrl, await createUser('plainUser'), await createUser('admin'));
+    });
+
+    it('come from the namespace for other nodes', async () => {
+        await verifyNamespacePermissions(endpointUrl);
+    });
+
+    it('are checked again for subscriptions when the user changes', async () => {
+        await verifySubscriptionFollowsUser(endpointUrl, await createUser('operator'));
     });
 });
 

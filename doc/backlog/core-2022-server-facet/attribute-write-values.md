@@ -31,4 +31,6 @@ The server must support writing values to one or more Attributes of one or more 
 - `pkg/server/src/services/serviceDispatcher.ts` — routes `WriteRequest` to `AttributeService`.
 - `pkg/server/tests/attributeWrite.test.ts` — covers the success and rejection paths.
 
-**Not yet implemented**: user-access-rights-based `Bad_UserAccessDenied` and range-constraint-based `Bad_OutOfRange` are not enforced (there is no per-user role model yet — see [security-role-server-authorization.md](./security-role-server-authorization.md) — and no declared value ranges).
+Users without the `Write` permission get `Bad_UserAccessDenied`, see [security-role-server-authorization.md](./security-role-server-authorization.md).
+
+**Not yet implemented**: range-constraint-based `Bad_OutOfRange` is not enforced (there are no declared value ranges).

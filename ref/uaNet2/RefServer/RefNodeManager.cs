@@ -68,6 +68,7 @@ internal sealed class RefNodeManager : AsyncCustomNodeManager
         AddAccessLevelVariants();
         AddManyChildren();
         AddMethods();
+        AddProtectedNodes();
         AddBaseInfo();
 
         BaseDataVariableState triangle = CreateVariable(null, "Triangle", DataTypeIds.Double, ValueRanks.Scalar, 0.0);
@@ -308,6 +309,84 @@ internal sealed class RefNodeManager : AsyncCustomNodeManager
                 return new ServiceResult(StatusCodes.BadInvalidArgument);
             }
         };
+    }
+
+    /// <summary>Adds nodes that depend on the roles of the user, or on the security of the channel.</summary>
+    private void AddProtectedNodes()
+    {
+        static RolePermissionType Allow(NodeId role, PermissionType permissions) =>
+            new() { RoleId = role, Permissions = (uint)permissions };
+
+        const PermissionType browseAndRead = PermissionType.Browse | PermissionType.Read;
+        FolderState folder = CreateFolder("Permissions");
+
+        BaseDataVariableState protectedVariable = CreateVariable(folder, "Protected_Int32", DataTypeIds.Int32, ValueRanks.Scalar, 42);
+        protectedVariable.RolePermissions =
+        [
+            Allow(ObjectIds.WellKnownRole_Anonymous, PermissionType.Browse),
+            Allow(ObjectIds.WellKnownRole_AuthenticatedUser, browseAndRead),
+            Allow(ObjectIds.WellKnownRole_Operator, browseAndRead | PermissionType.Write),
+            Allow(ObjectIds.WellKnownRole_SecurityAdmin, PermissionType.Browse | PermissionType.ReadRolePermissions),
+        ];
+        ShowUserPermissions(protectedVariable);
+        folder.AddChild(protectedVariable);
+
+        BaseDataVariableState hidden = CreateVariable(folder, "Hidden_Int32", DataTypeIds.Int32, ValueRanks.Scalar, 42);
+        hidden.RolePermissions = [Allow(ObjectIds.WellKnownRole_AuthenticatedUser, browseAndRead)];
+        ShowUserPermissions(hidden);
+        folder.AddChild(hidden);
+
+        BaseDataVariableState encrypted = CreateVariable(folder, "Encrypted_Int32", DataTypeIds.Int32, ValueRanks.Scalar, 42);
+        encrypted.AccessRestrictions = AccessRestrictionType.EncryptionRequired;
+        folder.AddChild(encrypted);
+
+        MethodState method = CreateMethod(folder, "Protected", [], []);
+        method.OnCallMethod = (_, _, _, _) => ServiceResult.Good;
+        method.RolePermissions =
+        [
+            Allow(ObjectIds.WellKnownRole_Anonymous, PermissionType.Browse),
+            Allow(ObjectIds.WellKnownRole_AuthenticatedUser, PermissionType.Browse),
+            Allow(ObjectIds.WellKnownRole_Operator, PermissionType.Browse | PermissionType.Call),
+        ];
+        ShowUserPermissions(method);
+        rootNodes.Add(folder);
+    }
+
+    /// <summary>
+    /// Makes the attributes that depend on the user tell the truth. The stack enforces the permissions, but
+    /// leaves these attributes to the application.
+    /// </summary>
+    private static void ShowUserPermissions(NodeState node)
+    {
+        static bool HasRole(ISystemContext context, RolePermissionType entry) =>
+            ((ISessionSystemContext)context).UserIdentity?.GrantedRoleIds.Contains(entry.RoleId) == true;
+
+        static bool Has(ISystemContext context, NodeState node, PermissionType permission) =>
+            !node.RolePermissions
+                .Filter(entry => HasRole(context, entry) && (entry.Permissions & (uint)permission) != 0).IsEmpty;
+
+        node.OnReadUserRolePermissions = (ISystemContext context, NodeState source, ref ArrayOf<RolePermissionType> value) =>
+        {
+            value = source.RolePermissions.Filter(entry => HasRole(context, entry));
+            return ServiceResult.Good;
+        };
+        if (node is BaseVariableState variable)
+        {
+            variable.OnReadUserAccessLevel = (ISystemContext context, NodeState source, ref byte value) =>
+            {
+                value = (byte)((Has(context, source, PermissionType.Read) ? AccessLevels.CurrentRead : 0) |
+                    (Has(context, source, PermissionType.Write) ? AccessLevels.CurrentWrite : 0));
+                return ServiceResult.Good;
+            };
+        }
+        if (node is MethodState method)
+        {
+            method.OnReadUserExecutable = (ISystemContext context, NodeState source, ref bool value) =>
+            {
+                value = Has(context, source, PermissionType.Call);
+                return ServiceResult.Good;
+            };
+        }
     }
 
     private static Argument CreateArgument(string name, NodeId dataType, int valueRank = ValueRanks.Scalar) =>

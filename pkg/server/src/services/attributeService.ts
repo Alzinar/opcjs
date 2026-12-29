@@ -9,6 +9,7 @@ import {
   TimestampsToReturnEnum,
   Variant,
   WriteRequest,
+  PermissionFlags,
   WriteResponse,
   getLogger,
 } from 'opcjs-base'
@@ -17,6 +18,7 @@ import type { ILogger, NumericRangeDimension, VariantArrayValue, WriteValue } fr
 import { AccessLevelExFlags, AccessLevelFlags, AttributeId } from '../addressSpace/node.js'
 import { ReferenceTypeIds } from '../addressSpace/wellKnownIds.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import { checkAccess, readAs } from '../security/accessControl.js'
 import type { Session } from '../sessions/session.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
 import { makeResponseHeader } from './responseHeader.js'
@@ -61,7 +63,7 @@ export class AttributeService {
   /**
    * Handles `ReadRequest` → `ReadResponse`.
    *
-   * Iterates `nodesToRead`, calls {@link IAddressSpace.read} for each, slices
+   * Iterates `nodesToRead`, reads each of them with the permissions of the session, slices
    * the result with `indexRange`, and stamps timestamps based on
    * `timestampsToReturn`.
    *
@@ -73,9 +75,8 @@ export class AttributeService {
    * requested `maxAge` cannot be met.
    *
    * @param request - Decoded `ReadRequest` from the client
-   * @param session - Validated session (provided for audit / future use)
+   * @param session - Validated session, whose permissions apply
    */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   read(request: ReadRequest, session: Session): ReadResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
 
@@ -99,7 +100,7 @@ export class AttributeService {
         return new DataValue(undefined, StatusCode.BadNodeIdInvalid)
       }
 
-      const raw = this.addressSpace.read(item.nodeId, item.attributeId)
+      const raw = readAs(this.addressSpace, session, item.nodeId, item.attributeId)
       const sliced = applyIndexRange(raw, item.indexRange)
 
       return applyTimestamps(refuseDiagnosticInfo(sliced), timestampsToReturn, now)
@@ -122,16 +123,15 @@ export class AttributeService {
    * `Bad_TypeMismatch` (OPC UA Part 6 §5.1.9).
    *
    * @param request - Decoded `WriteRequest` from the client
-   * @param session - Validated session (provided for audit / future use)
+   * @param session - Validated session, whose permissions apply
    */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   write(request: WriteRequest, session: Session): WriteResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const nodesToWrite = request.nodesToWrite ?? []
 
     this.logger.debug(`Write ${nodesToWrite.length} node(s)`)
 
-    const results = nodesToWrite.map(wv => this.writeOne(wv))
+    const results = nodesToWrite.map(wv => this.writeOne(wv, session))
 
     const response = new WriteResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
@@ -140,7 +140,7 @@ export class AttributeService {
     return response
   }
 
-  private writeOne(wv: WriteValue): StatusCode {
+  private writeOne(wv: WriteValue, session: Session): StatusCode {
     if (wv.nodeId == null) {
       return StatusCode.BadNodeIdInvalid
     }
@@ -162,6 +162,10 @@ export class AttributeService {
     const accessLevel = (accessLevelDv.value?.value as number | undefined) ?? 0
     if ((accessLevel & AccessLevelFlags.CurrentWrite) === 0) {
       return StatusCode.BadNotWritable
+    }
+    const access = checkAccess(this.addressSpace, session, wv.nodeId, PermissionFlags.Write)
+    if (access !== StatusCode.Good) {
+      return access
     }
 
     let newVariant = wv.value.value

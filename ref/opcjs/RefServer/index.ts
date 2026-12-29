@@ -16,7 +16,8 @@
  * A second, "strict" server listens on port 62550, and on 62561 for TCP. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
- * Users log in anonymously, or with a name that was created with the control command `CreateUser`.
+ * Users log in anonymously, or with a name that was created with the control command `CreateUser`. The
+ * user `operator` has the role Operator, and `admin` the role SecurityAdmin.
  *
  * Also exposes a minimal, localhost-only HTTP control endpoint (see
  * `startControlServer`) that RefClient's ref-test suite uses to simulate a
@@ -29,7 +30,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from 'nod
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager } from 'opcjs-server';
-import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, uaDouble, uaInt32 } from 'opcjs-base';
+import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, WellKnownRoles, uaDouble, uaInt32 } from 'opcjs-base';
 import { buildAddressSpace } from './addressSpace.js';
 
 const port = 62547;
@@ -216,6 +217,10 @@ export async function createServer(): Promise<RefServer> {
     tcpPort,
     endpointPath,
     authenticateUser: ({ userName, password }) => users.get(userName) === password,
+    assignRoles: ({ userName }) => {
+      if (userName === 'operator') return [WellKnownRoles.Operator];
+      return userName === 'admin' ? [WellKnownRoles.SecurityAdmin] : [];
+    },
     maxFailedLogins,
   });
   configuration.minSessionTimeoutMs = minSessionTimeoutMs;

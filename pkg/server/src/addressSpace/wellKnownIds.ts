@@ -79,6 +79,9 @@ export const ObjectIds = {
   OPCUANamespaceMetadata_StaticNodeIdTypes: 15962,
   OPCUANamespaceMetadata_StaticNumericNodeIdRange: 15963,
   OPCUANamespaceMetadata_StaticStringNodeIdPattern: 15964,
+  OPCUANamespaceMetadata_DefaultRolePermissions: 16134,
+  OPCUANamespaceMetadata_DefaultUserRolePermissions: 16135,
+  OPCUANamespaceMetadata_DefaultAccessRestrictions: 16136,
   Locations: 31915,
   ServerCapabilities_ServerProfileArray: 2269,
   ServerCapabilities_LocaleIdArray: 2271,
@@ -96,6 +99,7 @@ export const ObjectIds = {
   ServerCapabilities_MaxMonitoredItemsPerSubscription: 24104,
   ServerCapabilities_MaxMonitoredItemsQueueSize: 31916,
   ServerCapabilities_OperationLimits: 11704,
+  ServerCapabilities_RoleSet: 15606,
   OperationLimits_MaxNodesPerRead: 11705,
   OperationLimits_MaxNodesPerWrite: 11707,
   OperationLimits_MaxNodesPerMethodCall: 11709,
@@ -114,6 +118,8 @@ export const ObjectTypeIds = {
   ServerDiagnosticsType: 2020,
   NamespaceMetadataType: 11616,
   NamespacesType: 11645,
+  RoleSetType: 15607,
+  RoleType: 15620,
   BaseInterfaceType: 17602,
   BaseEventType: 2041,
   SystemEventType: 2130,
@@ -130,6 +136,11 @@ export const MethodIds = {
   ConditionType_ConditionRefresh_InputArguments: 3876,
   ConditionType_ConditionRefresh2: 12912,
   ConditionType_ConditionRefresh2_InputArguments: 12913,
+  RoleSet_AddRole: 16301,
+  RoleSet_AddRole_InputArguments: 16302,
+  RoleSet_AddRole_OutputArguments: 16303,
+  RoleSet_RemoveRole: 16304,
+  RoleSet_RemoveRole_InputArguments: 16305,
 } as const
 
 /** Well-known VariableType NodeIds (ns=0). */
@@ -183,4 +194,9 @@ export const DataTypeIds = {
   LocaleId: 295,
   Argument: 296,
   TimeZoneDataType: 8912,
+  PermissionType: 94,
+  AccessRestrictionType: 95,
+  RolePermissionType: 96,
+  IdentityCriteriaType: 15632,
+  IdentityMappingRuleType: 15634,
 } as const

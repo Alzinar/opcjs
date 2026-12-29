@@ -2,7 +2,7 @@
 
 **Facet**: Core 2022 Server Facet  
 **Type**: Optional  
-**Status**: ❌ Not Implemented  
+**Status**: ✅ Implemented  
 
 ## Description
 
@@ -31,3 +31,16 @@ The server must restrict access to Nodes and Services based on configured Roles 
 | OPC 10000-3 | §4.8 | Role-Based Access Control |
 | OPC 10000-18 | | Role-Based Security |
 | profiles.opcfoundation.org | [CU 2808](https://profiles.opcfoundation.org/conformanceunit/2808) | Security Role Server Authorization |
+
+## Implementation
+
+**Files**:
+- `pkg/base/src/types/permissions.ts` — `PermissionFlags`, `AccessRestrictionFlags`, `WellKnownRoles`.
+- `pkg/server/src/security/roleAssignment.ts` — determines the Roles of a Session at each activation: `Anonymous`, `AuthenticatedUser`, `TrustedApplication`, and those of the option `assignRoles`.
+- `pkg/server/src/security/accessControl.ts` — checks the permissions and access restrictions of a node, or of its namespace. Read, Write, Browse, TranslateBrowsePathsToNodeIds, Call, CreateMonitoredItems and existing subscriptions use it.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `setRolePermissions()`, `setAccessRestrictions()`, `setDefaultRolePermissions()`, `setDefaultAccessRestrictions()`, `addRole()`; default permissions in the NamespaceMetadata.
+- `pkg/server/src/addressSpace/roleSet.ts` — `Server.ServerCapabilities.RoleSet`, which is published as soon as there is any rule.
+- `pkg/client/src/client.ts` — `getPermissions()` reads what the current user may do.
+- `pkg/server/tests/permissions.test.ts`, `pkg/client/tests/permissions.test.ts`, `tst/node/tests/permissions.ts`, `ref/uaNet*/RefClient/OpcjsPermissionTests.cs` — unit and integration tests.
+
+Without any rule, every Session may do everything. Clients cannot change the configuration: `AddRole` and `RemoveRole` return `Bad_NotSupported`, and the application defines the identities of the Roles in code, so `Identities` is only filled for the Roles that the server assigns itself. Role audit events are not raised.

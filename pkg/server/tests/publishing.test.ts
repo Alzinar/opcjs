@@ -36,6 +36,7 @@ import { MonitoredItemService } from '../src/services/monitoredItemService.js'
 import { SubscriptionService } from '../src/services/subscriptionService.js'
 import type { Session } from '../src/sessions/session.js'
 import { SubscriptionManager } from '../src/subscription/subscriptionManager.js'
+import { makeOwner } from './subscriptionOwner.js'
 
 const INTERVAL_MS = 100
 const OLD_CHANNEL = 1
@@ -93,7 +94,7 @@ function makeServer() {
       ...settings,
     })
     return subscriptions.createSubscription(request, {
-      authenticationToken: authToken,
+      ...makeOwner(authToken),
       sessionId: NodeId.newNumeric(0, 1),
     } as Session)
   }

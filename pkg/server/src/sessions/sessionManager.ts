@@ -12,6 +12,7 @@ import type { ExtensionObject, ILogger, SessionNonces, SignatureData } from 'opc
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
+import { determineRoles, hasSameRoles } from '../security/roleAssignment.js'
 import { SessionUserAuthenticator } from '../security/userAuthenticator.js'
 import type { AuthenticatedUser } from '../security/userAuthenticator.js'
 import type { Session } from './session.js'
@@ -118,6 +119,7 @@ export class SessionManager {
       sessionId,
       authenticationToken,
       ...nonces,
+      roles: [],
       clientApplicationUri,
       security,
       revisedTimeoutMs,
@@ -194,6 +196,9 @@ export class SessionManager {
       security,
       clientAddress,
     })
+    const roles = await determineRoles(
+      user.userName, session.clientApplicationUri, security, this.config.assignRoles,
+    )
 
     // Other requests may have been processed in the meantime, which may have ended the session.
     this.findSession(authToken)
@@ -210,6 +215,11 @@ export class SessionManager {
     // A nonce can only be used once (OPC UA Part 4 §5.7.3.1).
     session.serverNonce = createSessionNonce()
     session.userName = user.userName
+    if (!hasSameRoles(session.roles, roles)) {
+      // They contain nodes that the new user may not be allowed to see.
+      session.continuationPoints.clear()
+    }
+    session.roles = roles
     session.boundChannelId = channelId
     session.isActivated = true
     session.lastActivityAt = new Date()

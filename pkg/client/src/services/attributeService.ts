@@ -33,7 +33,13 @@ export class AttributeService extends ServiceBase {
         const parts = await this.readLimit.split(nodeIds, requestHandle);
         const results: ReadResult[][] = [];
         for (const part of parts) {
-            const partResults = await this.readNodes(part, maxAge, timestampsToReturn, returnDiagnostics, requestHandle);
+            const attributes = part.map(nodeId => ({ nodeId, attributeId: AttrIdValue }));
+            const response = await this.issueRead(attributes, maxAge, timestampsToReturn, returnDiagnostics, requestHandle);
+            const partResults = (response.results ?? []).map((dataValue, i) => ({
+                statusCode: dataValue.statusCode ?? StatusCode.Good,
+                value: dataValue.value as unknown,
+                diagnosticInfo: response.diagnosticInfos?.[i],
+            }));
             // Otherwise, the results of the following parts would belong to the wrong Nodes.
             if (parts.length > 1 && partResults.length !== part.length) {
                 throw new Error(`ReadRequest failed: ${partResults.length} results for ${part.length} Nodes`);
@@ -43,17 +49,25 @@ export class AttributeService extends ServiceBase {
         return results.flat();
     }
 
-    private async readNodes(
-        nodeIds: NodeId[],
+    /**
+     * Reads some Attributes in one request, which must not have more of them than servers usually accept.
+     * @returns One DataValue per Attribute. The caller has to check their status.
+     */
+    async readAttributes(attributes: { nodeId: NodeId, attributeId: number }[]): Promise<DataValue[]> {
+        return (await this.issueRead(attributes, 0, TimestampsToReturnEnum.Neither, 0)).results ?? [];
+    }
+
+    private async issueRead(
+        attributes: { nodeId: NodeId, attributeId: number }[],
         maxAge: number,
         timestampsToReturn: TimestampsToReturnEnum,
         returnDiagnostics: number,
         requestHandle?: number,
-    ): Promise<ReadResult[]> {
-        const readValueIds = nodeIds.map(ni => {
+    ): Promise<ReadResponse> {
+        const readValueIds = attributes.map(({ nodeId, attributeId }) => {
             const readValueId = new ReadValueId();
-            readValueId.nodeId = ni;
-            readValueId.attributeId = AttrIdValue;
+            readValueId.nodeId = nodeId;
+            readValueId.attributeId = attributeId;
             readValueId.indexRange = '';
             readValueId.dataEncoding = new QualifiedName(0, ''); // empty per OPC UA Part 4 §7.28 — no longer used
             return readValueId;
@@ -69,18 +83,7 @@ export class AttributeService extends ServiceBase {
         const response = await this.secureChannel.issueServiceRequest(request) as ReadResponse;
 
         this.checkServiceResult(response.responseHeader?.serviceResult, 'ReadRequest')
-
-        const results = new Array<ReadResult>();
-        const diagInfos = response.diagnosticInfos ?? []
-        for (let i = 0; i < (response.results ?? []).length; i++) {
-            const dataValue = response.results[i]
-            results.push({
-                statusCode: dataValue.statusCode ?? StatusCode.Good,
-                value: dataValue.value as unknown,
-                diagnosticInfo: diagInfos[i],
-            });
-        }
-        return results;
+        return response;
     }
 
     /**

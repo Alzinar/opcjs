@@ -73,7 +73,7 @@ A server claiming conformance to this facet must also conform to all **mandatory
 | ✅ | [base-info-value-as-text.md](./base-info-value-as-text.md) | Base Info ValueAsText |
 | ❌ | [base-services-diagnostics.md](./base-services-diagnostics.md) | Base Services Diagnostics |
 | ❌ | [security-administration.md](./security-administration.md) | Security Administration |
-| ❌ | [security-role-server-authorization.md](./security-role-server-authorization.md) | Security Role Server Authorization |
+| ✅ | [security-role-server-authorization.md](./security-role-server-authorization.md) | Security Role Server Authorization |
 | ✅ | [session-change-user.md](./session-change-user.md) | Session Change User |
 
 ### Summary
@@ -81,7 +81,7 @@ A server claiming conformance to this facet must also conform to all **mandatory
 | Total | Implemented | Partial | Missing |
 |-------|-------------|---------|---------|
 | Required: 15 | 15 | 0 | 0 |
-| Optional: 22 | 18 | 0 | 4 |
+| Optional: 22 | 19 | 0 | 3 |
 
 ## Implementation Notes
 
@@ -92,5 +92,6 @@ A server claiming conformance to this facet must also conform to all **mandatory
   - `services/attributeService.ts` — `Read` with `timestampsToReturn`, `IndexRange`, and `maxAge` support; `Write` with `IndexRange` merging, `AccessLevelEx.WriteFullArrayOnly` enforcement, and conditional `StatusCode`/`Timestamp` write-through.
   - `services/viewService.ts` — `Browse`/`BrowseNext` (with continuation points), `TranslateBrowsePathsToNodeIds`, `RegisterNodes`/`UnregisterNodes`.
   - `addressSpace/addressSpace.ts` + `addressSpace/node.ts` — full in-memory address space: all eight NodeClasses, a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, the `Server` object with `ServerStatus`/`ServiceLevel`/`Auditing`/`VendorServerInfo`/`ServerRedundancy`/`LocalTime`/`EstimatedReturnTime`, `ServerCapabilities` (with `OperationLimits`), and the standard nodes of the implemented optional CUs (`OptionSetType`, `SelectionListType`, `EUInformation`, `CurrencyUnitType`, `Locations`, `Namespaces`, `InterfaceTypes`/`BaseInterfaceType`/`HasInterface`, `HasAddIn`). `ref/opcjs/RefServer/addressSpace.ts` has examples of how to use them.
-- Remaining gaps (all optional): **Base Info Diagnostics** and **Base Services Diagnostics** (no `ServerDiagnostics` object or `returnDiagnostics`-bitmask handling — `diagnosticInfos` arrays are always populated with empty `DiagnosticInfo` placeholders), and **Security Administration** / **Security Role Server Authorization** (no configurable trust-list/certificate administration surface and no RBAC/role evaluation — every activated session has unrestricted access).
+  - `security/roleAssignment.ts` + `security/accessControl.ts` — Roles of a Session, and the check of permissions and access restrictions that all services use.
+- Remaining gaps (all optional): **Base Info Diagnostics** and **Base Services Diagnostics** (no `ServerDiagnostics` object or `returnDiagnostics`-bitmask handling — `diagnosticInfos` arrays are always populated with empty `DiagnosticInfo` placeholders), and **Security Administration** (no configurable trust-list/certificate administration surface).
 - Users are anonymous (see [../user-token-anonymous-server/](../user-token-anonymous-server/)) or log in with user name and password (see [../user-token-user-name-password-server/](../user-token-user-name-password-server/)).

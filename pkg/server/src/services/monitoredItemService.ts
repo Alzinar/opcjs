@@ -16,6 +16,7 @@ import {
   ModifyMonitoredItemsResponse,
   MonitoringModeEnum,
   NumericRange,
+  PermissionFlags,
   type MonitoringParameters,
   type NodeId,
   type ReadValueId,
@@ -33,6 +34,7 @@ import { EventFilterEvaluator } from '../events/eventFilterEvaluator.js'
 import { DataChangeDetector } from '../subscription/dataChangeDetector.js'
 import { EventMonitoredItem } from '../subscription/eventMonitoredItem.js'
 import type { Subscription } from '../subscription/subscription.js'
+import { checkAccess } from '../security/accessControl.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE, reviseSamplingInterval } from '../subscription/monitoredItem.js'
 import type { MonitoredItem, MonitoredItemSettings } from '../subscription/monitoredItem.js'
@@ -229,6 +231,13 @@ export class MonitoredItemService {
     }
     if ((Number(notifier.value.value) & EventNotifierFlags.SubscribeToEvents) === 0) {
       return makeFailedResult(StatusCode.BadNotSupported)
+    }
+    // Unlike a value, an Event item could not report later that the notifier is hidden from the user.
+    const access = checkAccess(
+      this.subscriptionManager.addressSpace, sub.owner, itemToMonitor.nodeId, PermissionFlags.Browse,
+    )
+    if (access !== StatusCode.Good) {
+      return makeFailedResult(access)
     }
     const { filterResult, evaluator, statusCode } = this.evaluateFilter(requestedParameters)
     if (evaluator === undefined) {

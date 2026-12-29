@@ -163,7 +163,8 @@ export class ServiceDispatcher {
       return this.viewSvc.browseNext(request, session)
     }
     if (request instanceof TranslateBrowsePathsToNodeIdsRequest) {
-      return this.viewSvc.translateBrowsePathsToNodeIds(request)
+      const session = this.sessionManager.validateSession(authToken)
+      return this.viewSvc.translateBrowsePathsToNodeIds(request, session)
     }
     if (request instanceof RegisterNodesRequest) {
       const session = this.sessionManager.validateSession(authToken)

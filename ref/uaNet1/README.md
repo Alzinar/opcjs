@@ -66,6 +66,7 @@ announcement, get rejected while its certificate is not trusted — against [`re
 - `SecuredChannels.cs` — the security policies that the tests are run with.
 - `OpcjsRefServerTests.cs` — discovery, secured channels, user tokens, writing, subscribing and shutdown detection.
 - `OpcjsAddressSpaceTests.cs` — browsing, and reading the common address space.
+- `OpcjsPermissionTests.cs` — access of different users, and nodes that need encryption.
 - `OpcjsSessionTests.cs` — several sessions, their limits, token renewal, reconnecting, keep-alive messages and
   error codes of subscriptions.
 - `RawSession.cs` — a session that sends nothing on its own.

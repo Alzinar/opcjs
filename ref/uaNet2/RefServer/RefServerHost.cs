@@ -21,6 +21,9 @@ internal sealed class RefServerFactory : IOpcUaServerFactory
 internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider timeProvider, Action<RefServerHost> onStarted)
     : StandardServer(telemetry, timeProvider)
 {
+    /// <summary>Name of the user who has the role Operator, once the tests have created it.</summary>
+    private const string OperatorName = "operator";
+
     private readonly TimeProvider timeProvider = timeProvider;
     private LimitedSessionManager? sessionManager;
 
@@ -108,6 +111,13 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     protected override void OnServerStarted(IServerInternal server)
     {
         base.OnServerStarted(server);
+        ServiceResult result = server.RoleManager.AddIdentity(
+            ObjectIds.WellKnownRole_Operator,
+            new IdentityMappingRuleType { CriteriaType = IdentityCriteriaType.UserName, Criteria = OperatorName });
+        if (ServiceResult.IsBad(result))
+        {
+            throw new InvalidOperationException($"The role Operator cannot be assigned: {result}");
+        }
         onStarted(this);
     }
 }

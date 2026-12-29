@@ -9,6 +9,7 @@ import {
   MonitoringModeEnum,
   type MonitoredItemNotification,
   NotificationMessage,
+  PermissionFlags,
   PublishResponse,
   StatusChangeNotification,
   StatusCode,
@@ -18,6 +19,7 @@ import {
 import { AttributeId } from '../addressSpace/node.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import type { ServerEvent } from '../events/serverEvent.js'
+import { checkAccess, readAs } from '../security/accessControl.js'
 import { makeResponseHeader } from '../services/responseHeader.js'
 import type { Session } from '../sessions/session.js'
 import { EventMonitoredItem, type EventMonitoredItemArgs } from './eventMonitoredItem.js'
@@ -46,7 +48,7 @@ const MAX_SEQUENCE_NUMBER = 0xffff_ffff
  */
 export type SubscriptionOwner = Pick<
   Session,
-  'authenticationToken' | 'userName' | 'clientApplicationUri' | 'security'
+  'authenticationToken' | 'userName' | 'roles' | 'clientApplicationUri' | 'security'
 >
 
 /**
@@ -234,7 +236,9 @@ export class Subscription implements Publisher {
 
   /** Adds a monitored item that samples an Attribute, and returns it with the assigned monitoredItemId. */
   addMonitoredItem(args: MonitoredItemArgs): MonitoredItem {
-    const item = new MonitoredItem(this.nextMonitoredItemId++, args, this.addressSpace)
+    const item = new MonitoredItem(this.nextMonitoredItemId++, args, {
+      read: (nodeId, attributeId) => readAs(this.addressSpace, this.currentOwner, nodeId, attributeId),
+    })
     this.monitoredItems.set(item.monitoredItemId, item)
     // The first sample is reported as soon as possible (§5.13.1.3).
     item.sample()
@@ -244,9 +248,16 @@ export class Subscription implements Publisher {
 
   /** Adds a monitored item that reports Events, and returns it with the assigned monitoredItemId. */
   addEventMonitoredItem(args: EventMonitoredItemArgs): EventMonitoredItem {
-    const item = new EventMonitoredItem(this.nextMonitoredItemId++, args, this.addressSpace)
+    const item = new EventMonitoredItem(
+      this.nextMonitoredItemId++, args, this.addressSpace, event => this.canReceive(event),
+    )
     this.monitoredItems.set(item.monitoredItemId, item)
     return item
+  }
+
+  private canReceive({ eventType, sourceNode }: ServerEvent): boolean {
+    return [eventType, sourceNode].every(nodeId =>
+      checkAccess(this.addressSpace, this.currentOwner, nodeId, PermissionFlags.ReceiveEvents) === StatusCode.Good)
   }
 
   /** All monitored items that report Events. */

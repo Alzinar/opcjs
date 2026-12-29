@@ -195,6 +195,7 @@ describe('SubscriptionService.publish', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
     const createRes = subscriptionSvc.createSubscription(createReq, session)
     expect(createRes.responseHeader?.serviceResult).toBe(StatusCode.Good)

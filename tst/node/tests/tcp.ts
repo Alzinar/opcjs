@@ -13,6 +13,7 @@ import { ChannelClosedError, StatusCode } from 'opcjs-base';
 import { type Client, HelloRejectedError } from 'opcjs-client';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { verifyEncryptionRequired } from './permissions.js';
 import { sendProxyCommand, startConnectionProxy } from './platform.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyRequestSentAfterReconnect } from './recovery.js';
 import { type allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifyTokenRenewal } from './securedChannels.js';
@@ -49,6 +50,11 @@ export function describeTcp({ endpointUrl, control, policies, proxyPort }: TcpSe
 
             it('reads a value', async () => {
                 await verifyReadInteger(await createClient());
+            });
+
+            // Not every server applies the restriction to WebSockets, which are encrypted by TLS.
+            it('cannot access a node that requires encryption, unlike with it', async () => {
+                await verifyEncryptionRequired(endpointUrl);
             });
 
             it('browses the address space', async () => {

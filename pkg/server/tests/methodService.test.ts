@@ -25,6 +25,7 @@ import { MethodError } from '../src/methods/methodError.js'
 import type { MethodArgument, MethodImplementation } from '../src/methods/methodImplementation.js'
 import { MethodService } from '../src/services/methodService.js'
 import type { Session } from '../src/sessions/session.js'
+import { makeOwner } from './subscriptionOwner.js'
 
 const ns0 = (id: number): NodeId => NodeId.newNumeric(0, id)
 const id = (name: string): NodeId => NodeId.newString(1, name)
@@ -33,7 +34,7 @@ const argument = (name: string, dataType: keyof typeof DataTypeIds, valueRank = 
   dataType: ns0(DataTypeIds[dataType]),
   valueRank,
 })
-const session = { userName: 'operator' } as Session
+const session = makeOwner(NodeId.newNumeric(0, 77), { userName: 'operator' }) as Session
 const objectId = id('Machine')
 const methodId = id('Machine.Run')
 

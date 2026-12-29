@@ -7,6 +7,7 @@ OPC UA 1.05 server library for Node.js.
 - Transports: WebSocket without TLS (via `ws`), and [TCP](#transports) (`opc.tcp://`)
 - SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
 - Anonymous users, and [logins with user name and password](#user-authentication). Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
+- [Roles and permissions](#roles-and-permissions) for nodes and namespaces
 - Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus` with all its components, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`, `ServerDiagnostics`, `Namespaces`)
 - Service set support:
   - **Discovery**: `GetEndpoints`, `FindServers`
@@ -127,7 +128,7 @@ addressSpace.implementMethod(divideId, {
 ```
 
 - The server checks the number and the types of the arguments before it calls `execute`, and adds the Properties `InputArguments` and `OutputArguments`. Set `valueRank: 1` for an array.
-- `session.userName` tells who calls the Method; it is undefined for anonymous users. Every user may call every Method, unless `execute` throws a `MethodError` with `BadUserAccessDenied`.
+- `session.userName` tells who calls the Method; it is undefined for anonymous users. [Permissions](#roles-and-permissions) decide who may call a Method. For a decision that depends on the arguments, throw a `MethodError` with `BadUserAccessDenied`.
 - Throw a `MethodError` to answer with a certain StatusCode. Any other error is logged, and the client gets `BadInternalError`, as it does if the output arguments do not match their definition.
 - The Methods of one request are executed one after the other. The `Cancel` service is not supported, so a Method always runs to its end.
 
@@ -216,7 +217,7 @@ await certificateStore.generateOwn({ applicationUri: 'urn:example:MyServer', com
 
 The key exchange of RSA_DH_AesGcm is calculated with BigInt, because Web Crypto does not offer it. Its duration is not independent of the ephemeral private key, so prefer one of the ECC policies where an attacker could measure it.
 
-Without an own certificate, only SecurityPolicy None is offered. The `serverCertificate` of that endpoint is `null`, unless passwords are encrypted for it (see [User authentication](#user-authentication)). Client certificates are validated with `ICertificateStore.validate()` when a secured channel is opened; the reason for a rejection is only logged. Roles are not implemented yet — see the Security Role Server Authorization conformance unit. Every user who can log in has the same access.
+Without an own certificate, only SecurityPolicy None is offered. The `serverCertificate` of that endpoint is `null`, unless passwords are encrypted for it (see [User authentication](#user-authentication)). Client certificates are validated with `ICertificateStore.validate()` when a secured channel is opened; the reason for a rejection is only logged.
 
 ## User authentication
 
@@ -262,6 +263,61 @@ On an endpoint with `None`, only the password is protected: anyone in the networ
 
 **Failed logins** are answered after about half a second, whatever the reason is. A client with too many of them is refused with `BadUserAccessDenied` without checking its password, which is only visible in the log. On a secured channel, clients are identified by their certificate, otherwise by their network address. All clients behind the same reverse proxy or NAT share an address, and thus the lockout. Successful logins do not reset the counter; anonymous sessions are not affected.
 
+## Roles and permissions
+
+By default, every client that can open a Session may do everything. To restrict that, assign Roles to the users, and define what each Role may do:
+
+```ts
+import { ConfigurationServer } from 'opcjs-server'
+import { AccessRestrictionFlags, PermissionFlags, WellKnownRoles } from 'opcjs-base'
+
+const config = ConfigurationServer.fromOptions({
+  productName: 'MyServer',
+  company: 'example',
+  certificateStore,
+  authenticateUser,
+  assignRoles: async ({ userName }) => ((await isOperator(userName)) ? [WellKnownRoles.Operator] : []),
+})
+
+const { Browse, Call, Read, Write } = PermissionFlags
+
+// For all nodes of namespace 1 that have no own permissions
+addressSpace.setDefaultRolePermissions(1, [
+  { roleId: WellKnownRoles.AuthenticatedUser, permissions: Browse | Read },
+  { roleId: WellKnownRoles.Operator, permissions: Browse | Read | Write | Call },
+])
+
+// For a single node, instead of the defaults
+addressSpace.setRolePermissions(recipeId, [{ roleId: WellKnownRoles.Operator, permissions: Browse | Read }])
+addressSpace.setAccessRestrictions(recipeId, AccessRestrictionFlags.EncryptionRequired)
+```
+
+**Roles.** A Session has the permissions of all its Roles together. The server assigns these Roles itself; `assignRoles` adds others each time a client activates a Session, so they change with the user:
+
+| Role | Who has it |
+|------|------------|
+| `Anonymous` | Every Session, also those of users who logged in |
+| `AuthenticatedUser` | Users who logged in |
+| `TrustedApplication` | Clients on a channel with `Sign` or `SignAndEncrypt` |
+
+`assignRoles` also gets the `applicationUri` of the client, but only on a secured channel, where its certificate proves it. If the function throws, the client cannot log in. `addressSpace.addRole(roleId, name)` publishes a Role of your own.
+
+**Permissions.** The server checks them for every request, and for the values and events of existing subscriptions:
+
+| Permission | Without it |
+|------------|------------|
+| `Browse` | The node is left out of `Browse` results, and its attributes cannot be read |
+| `Read`, `Write` | The value cannot be read or monitored, or written |
+| `Call` | The Method cannot be called. The client needs it for the Object as well |
+| `ReceiveEvents` | The client does not receive events of this source |
+| `ReadRolePermissions` | The permissions of the other Roles stay hidden |
+
+Clients get `BadUserAccessDenied`, or `BadSecurityModeInsufficient` if their channel does not meet the access restrictions. `setRolePermissions(nodeId, [])` reverts to the defaults of the namespace, which `setDefaultAccessRestrictions()` completes with restrictions.
+
+**What clients see.** As soon as you set any rule, `Server/ServerCapabilities/RoleSet` lists the Roles, and the metadata of the namespace contains its defaults. `UserRolePermissions`, `UserAccessLevel` and `UserExecutable` tell each user what they may do. Clients cannot change Roles or permissions.
+
+Independently of Roles, reading a value whose `AccessLevel` lacks `CurrentRead` fails with `BadNotReadable`.
+
 ## Server capacities
 
 Documented values for the Core 2022 Server Facet's "Documentation – Core Capacities" conformance unit:
@@ -299,7 +355,7 @@ const server = new OpcUaServer({
 
 ## Conformance status
 
-See the [doc/backlog/](../../doc/backlog/README.md) for the per-facet conformance breakdown. The **Core 2022 Server Facet** is fully implemented (15/15 required, 18/22 optional conformance units) — see [doc/backlog/core-2022-server-facet/README.md](../../doc/backlog/core-2022-server-facet/README.md).
+See the [doc/backlog/](../../doc/backlog/README.md) for the per-facet conformance breakdown. The **Core 2022 Server Facet** is fully implemented (15/15 required, 19/22 optional conformance units) — see [doc/backlog/core-2022-server-facet/README.md](../../doc/backlog/core-2022-server-facet/README.md).
 
 ## License
 

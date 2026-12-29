@@ -18,7 +18,7 @@ export const LARGE_ARRAY_LENGTH = 20_000;
 export const OBJECTS_FOLDER_CHILDREN = [
     'Integer', 'Int64Array', 'Scalars', 'Arrays', 'NodeIds', 'ReadOnly_Int32', 'WriteOnly_Int32',
     'Timestamped_Int32', 'Historizing_Int32', 'Static_Int32', 'Triangle', 'ManyChildren',
-    'Temperature', 'Price', 'Mode', 'Methods',
+    'Temperature', 'Price', 'Mode', 'Methods', 'Permissions',
 ];
 
 export const METHODS_OBJECT = id('Methods');

@@ -15,6 +15,7 @@ import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
+import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyEncryptionRequired, verifyGetPermissions } from './permissions.js';
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
@@ -127,6 +128,33 @@ describe('impersonate', () => {
       throw new Error('Impersonation test credentials are not configured.');
     }
     await verifyImpersonate(await createClient(), refUserName, refPassword);
+  });
+});
+
+/** The only user of the server, who has the role Operator. */
+function getOperator(): Credentials {
+  const { userName, password } = referenceCredentials;
+  if (!userName || !password) {
+    throw new Error('Set OPCUA_REF_USERNAME and OPCUA_REF_PASSWORD.');
+  }
+  return { userName, password };
+}
+
+describe('permissions', () => {
+  it.skipIf(!refUserName || !refPassword)('decide what a user may read, write, call and browse', async () => {
+    await verifyAccessOfRoles(endpointUrl, getOperator());
+  });
+
+  it.skipIf(!refUserName || !refPassword)('can be read beforehand', async () => {
+    await verifyGetPermissions(endpointUrl, getOperator());
+  });
+
+  it('make browse() fail for a hidden node', async () => {
+    await verifyBrowseHiddenNode(endpointUrl);
+  });
+
+  it('can require an encrypted channel', async () => {
+    await verifyEncryptionRequired(endpointUrl);
   });
 });
 

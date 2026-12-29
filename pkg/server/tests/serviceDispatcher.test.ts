@@ -547,6 +547,7 @@ describe('AttributeService', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
 
     const item = new ReadValueId()
@@ -588,6 +589,7 @@ describe('AttributeService', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
 
     const item = new ReadValueId()
@@ -627,6 +629,7 @@ describe('AttributeService', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
 
     const item = new ReadValueId()
@@ -664,6 +667,7 @@ function makeTestSession() {
     lastActivityAt: new Date(),
     continuationPoints: new Map(),
     registeredNodes: new Set<string>(),
+    roles: [],
   }
 }
 

@@ -17,6 +17,7 @@ import {
 } from 'opcjs-base'
 
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from './serverLimits.js'
+import type { RoleAssigner } from '../security/roleAssignment.js'
 import type { UserAuthenticator } from '../security/userNameAuthentication.js'
 
 /**
@@ -95,6 +96,13 @@ export type ServerOptions = {
    * {@link allowUnencryptedPasswords}.
    */
   authenticateUser?: UserAuthenticator
+  /**
+   * Assigns Roles to users and client applications, which decide about their permissions, see
+   * `AddressSpace.setRolePermissions`. When omitted, there are only the Roles that the server assigns
+   * itself: `Anonymous` to everyone, `AuthenticatedUser` to those who logged in, and
+   * `TrustedApplication` to clients on a secured channel. If it throws, the client cannot log in.
+   */
+  assignRoles?: RoleAssigner
   /** Whether users may stay anonymous. Default: `true`. */
   allowAnonymous?: boolean
   /**
@@ -187,6 +195,9 @@ export class ConfigurationServer extends Configuration {
   /** Checks user names and passwords. When unset, clients cannot log in with a user name. */
   public authenticateUser?: UserAuthenticator
 
+  /** Assigns additional Roles, see {@link ServerOptions}. */
+  public assignRoles?: RoleAssigner
+
   /** Whether users may stay anonymous. Default: `true`. */
   public allowAnonymous = true
 
@@ -223,6 +234,7 @@ export class ConfigurationServer extends Configuration {
       cfg.allowSecurityPolicyNone = options.allowSecurityPolicyNone
     }
     if (options.authenticateUser !== undefined) cfg.authenticateUser = options.authenticateUser
+    if (options.assignRoles !== undefined) cfg.assignRoles = options.assignRoles
     if (options.allowAnonymous !== undefined) cfg.allowAnonymous = options.allowAnonymous
     if (options.allowUnencryptedPasswords !== undefined) {
       cfg.allowUnencryptedPasswords = options.allowUnencryptedPasswords

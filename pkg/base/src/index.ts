@@ -21,6 +21,8 @@ export { ExtensionObject } from './types/extensionObject.js';
 export { ExtensionObjectEncoding } from './types/extensionObjectEncoding.js';
 export { LocalizedText } from './types/localizedText.js';
 export { NodeIdType, NodeId } from './types/nodeId.js';
+export { AccessLevelFlags, AccessRestrictionFlags, PermissionFlags, WellKnownRoles } from './types/permissions.js';
+export type { RolePermission } from './types/permissions.js';
 export { QualifiedName } from './types/qualifiedName.js';
 export { BuiltInType } from './types/builtinType.js';
 export { Variant } from './types/variant.js';

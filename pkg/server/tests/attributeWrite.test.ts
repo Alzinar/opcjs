@@ -36,6 +36,7 @@ function makeSession(): Session {
     lastActivityAt: new Date(),
     continuationPoints: new Map(),
     registeredNodes: new Set<string>(),
+    roles: [],
   }
 }
 

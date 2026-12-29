@@ -1,6 +1,13 @@
-import type { DataValue, NodeId, StatusCode } from 'opcjs-base'
+import type { DataValue, NodeId, RolePermission, StatusCode } from 'opcjs-base'
 
 import type { OpcUaNode } from './node.js'
+
+/** Who may access the Nodes of a namespace that do not define it themselves. */
+export type NamespaceAccess = {
+  readonly rolePermissions: readonly RolePermission[]
+  /** `AccessRestrictionFlags`; 0 if there are none. */
+  readonly accessRestrictions: number
+}
 
 /**
  * Read-only + write view of the address space used by the Attribute and
@@ -36,4 +43,10 @@ export interface IAddressSpace {
    * `includeSubtypes` filters.
    */
   isSameOrSubtypeOf(candidateTypeId: NodeId, baseTypeId: NodeId): boolean
+
+  /**
+   * Returns who may access the Nodes of a namespace that do not define it themselves. Everyone may
+   * access them if there is nothing to return, or no such function.
+   */
+  getNamespaceAccess?(namespaceIndex: number): NamespaceAccess | undefined
 }

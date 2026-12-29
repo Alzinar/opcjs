@@ -54,7 +54,7 @@ public sealed class OpcjsAddressSpaceTests(OpcjsServerFixture server)
             [
                 "Integer", "Int64Array", "Scalars", "Arrays", "NodeIds", "ReadOnly_Int32", "WriteOnly_Int32",
                 "Timestamped_Int32", "Historizing_Int32", "Static_Int32", "Triangle", "ManyChildren",
-                "Temperature", "Price", "Mode", "Methods",
+                "Temperature", "Price", "Mode", "Methods", "Permissions",
             ];
             Assert.Empty(expected.Except(names));
             ReferenceDescription integer = references.Single(reference => reference.BrowseName == new QualifiedName("Integer", ns));

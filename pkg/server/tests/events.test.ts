@@ -58,7 +58,7 @@ const CONDITION = ns0(ObjectTypeIds.ConditionType)
 const REFRESH_START = ns0(ObjectTypeIds.RefreshStartEventType)
 const REFRESH_END = ns0(ObjectTypeIds.RefreshEndEventType)
 const authToken = NodeId.newNumeric(0, 77)
-const session = { authenticationToken: authToken } as Session
+const session = makeOwner(authToken) as Session
 const event: EventDescription = { message: 'hello', severity: 100 }
 
 const managers: SubscriptionManager[] = []
@@ -636,7 +636,7 @@ describe('ConditionRefresh', () => {
     expect(await refresh(stack, subscriptionId)).toBe(StatusCode.BadNothingToDo)
     createItem(stack, makeFilter([field('EventId')]))
     expect(await refresh(stack, subscriptionId, 999)).toBe(StatusCode.BadMonitoredItemIdInvalid)
-    const other = { authenticationToken: NodeId.newNumeric(0, 78) } as Session
+    const other = makeOwner(NodeId.newNumeric(0, 78)) as Session
     expect(await refresh(stack, subscriptionId, undefined, other)).toBe(StatusCode.BadUserAccessDenied)
     expect(takeAll(stack)).toEqual([])
   })
