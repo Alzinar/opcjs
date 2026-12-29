@@ -276,12 +276,12 @@ export class RawClient {
   async read(
     nodeIds: NodeId[],
     timestampsToReturn = TimestampsToReturnEnum.Source,
-    opts?: { indexRange?: string; maxAge?: number },
+    opts?: { indexRange?: string; maxAge?: number; attributeId?: number },
   ): Promise<DataValue[]> {
     const nodesToRead = nodeIds.map(nid => {
       const rvi = new ReadValueId()
       rvi.nodeId = nid
-      rvi.attributeId = 13 // Value
+      rvi.attributeId = opts?.attributeId ?? 13 // Value
       rvi.indexRange = opts?.indexRange ?? ''
       rvi.dataEncoding = new QualifiedName(0, '')
       return rvi

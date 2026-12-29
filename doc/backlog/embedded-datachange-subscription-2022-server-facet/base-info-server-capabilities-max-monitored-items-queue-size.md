@@ -12,7 +12,7 @@ Exposed node:
 
 | BrowseName | NodeId | Type | Value |
 |------------|--------|------|-------|
-| `MaxMonitoredItemsQueueSize` | ns=1;i=34 | UInt32 | 100 |
+| `MaxMonitoredItemsQueueSize` | i=31916 | UInt32 | 100 |
 
 The server enforces this limit: `CreateMonitoredItems` and `ModifyMonitoredItems` clamp the requested `queueSize` to `MAX_MONITORED_ITEMS_QUEUE_SIZE` (100), the same constant used to populate this node's value.
 

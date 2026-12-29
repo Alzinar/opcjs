@@ -63,6 +63,10 @@ describe('OpcUaServer', () => {
     }
   })
 
+  it('tells its limit of sessions in MaxSessions', async () => {
+    expect(await readWhileRunning({ productName: 'MyServer', maxSessions: 7 }, 24095)).toBe(7)
+  })
+
   describe('BuildInfo', () => {
     const readBuildInfo = async (options: ServerOptions): Promise<BuildInfo> =>
       (await readWhileRunning(options, 2260) as ExtensionObject).data as BuildInfo

@@ -8,7 +8,17 @@
 
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { AccessLevelFlags, AddressSpace, AttributeId, MethodError, ObjectIds, ObjectTypeIds, ReferenceTypeIds } from 'opcjs-server';
+import {
+  AccessLevelExFlags,
+  AccessLevelFlags,
+  AddressSpace,
+  AttributeId,
+  MethodError,
+  ObjectIds,
+  ObjectTypeIds,
+  ReferenceTypeIds,
+  VariableTypeIds,
+} from 'opcjs-server';
 import type { MethodArgument, MethodHandler, VariableNode } from 'opcjs-server';
 import {
   CurrencyUnitType,
@@ -246,9 +256,62 @@ export function buildAddressSpace(): RefAddressSpace {
   );
   addProperty(mode.nodeId, 'Mode', 'RestrictToList', 1, Variant.newFrom(true));
 
+  addServerFacetNodes(addressSpace, ns);
   const getCallCount = addMethods(addressSpace, ns);
 
   return { addressSpace, integerVariable, triangleVariable, getCallCount };
+}
+
+/** Adds examples of optional features of opcjs-server, which the other RefServers do not have. */
+function addServerFacetNodes(addressSpace: AddressSpace, ns: number): void {
+  const ns0 = (identifier: number) => NodeId.newNumeric(0, identifier);
+  const addVariable = (name: string, dataTypeId: number, value: Variant, accessLevel: number, accessLevelEx = 0): NodeId => {
+    const { nodeId } = addressSpace.addVariable(
+      NodeId.newString(ns, name), name, ns0(dataTypeId), value, Array.isArray(value.value) ? 1 : -1,
+      undefined, accessLevel, undefined, accessLevelEx,
+    );
+    addressSpace.addReference(ns0(ObjectIds.ObjectsFolder), ns0(ReferenceTypeIds.Organizes), nodeId);
+    return nodeId;
+  };
+  const addProperty = (ownerId: NodeId, name: string, dataTypeId: number, value: Variant): void => {
+    const property = addressSpace.addVariable(
+      NodeId.newString(ns, `${ownerId.identifier}.${name}`), name, ns0(dataTypeId), value, Array.isArray(value.value) ? 1 : -1,
+    );
+    addressSpace.addReference(ownerId, ns0(ReferenceTypeIds.HasProperty), property.nodeId);
+  };
+
+  addVariable(
+    'PiConstant', 11, Variant.newFrom(uaDouble(Math.PI)), AccessLevelFlags.CurrentRead,
+    AccessLevelExFlags.Constant | AccessLevelExFlags.NonVolatile,
+  );
+  addVariable(
+    'FullArrayOnlyArray', 6, Variant.newFrom([uaInt32(0), uaInt32(0), uaInt32(0)]), READ_WRITE, AccessLevelExFlags.WriteFullArrayOnly,
+  );
+
+  const statusFlags = addVariable('StatusFlags', 7, Variant.newFrom(uaUint32(0b101)), AccessLevelFlags.CurrentRead);
+  addressSpace.addReference(statusFlags, ns0(ReferenceTypeIds.HasTypeDefinition), ns0(VariableTypeIds.OptionSetType));
+  addProperty(statusFlags, 'OptionSetValues', 21, Variant.newFrom([
+    new LocalizedText(undefined, 'Running'),
+    new LocalizedText(undefined, 'Alarm'),
+    new LocalizedText(undefined, 'Maintenance'),
+  ]));
+
+  const trafficLight = addVariable('TrafficLight', 6, Variant.newFrom(uaInt32(1)), AccessLevelFlags.CurrentRead);
+  addProperty(trafficLight, 'ValueAsText', 21, Variant.newFrom(new LocalizedText(undefined, 'Yellow')));
+
+  // An ObjectType that implements an interface, and has a default name for its instances as an AddIn.
+  const interfaceType = addressSpace.addObjectType(NodeId.newString(ns, 'IDemoCapabilityType'), 'IDemoCapabilityType');
+  addressSpace.addReference(ns0(ObjectTypeIds.BaseInterfaceType), ns0(ReferenceTypeIds.HasSubtype), interfaceType.nodeId);
+  const addInType = addressSpace.addObjectType(NodeId.newString(ns, 'DemoAddInType'), 'DemoAddInType');
+  addressSpace.addReference(ns0(ObjectTypeIds.BaseObjectType), ns0(ReferenceTypeIds.HasSubtype), addInType.nodeId);
+  addressSpace.addReference(addInType.nodeId, ns0(ReferenceTypeIds.HasInterface), interfaceType.nodeId);
+  addProperty(addInType.nodeId, 'DefaultInstanceBrowseName', 20, Variant.newFrom(new QualifiedName(ns, 'DemoAddIn')));
+  const addIn = addressSpace.addObject(NodeId.newString(ns, 'DemoAddIn'), 'DemoAddIn');
+  addressSpace.addReference(addIn.nodeId, ns0(ReferenceTypeIds.HasTypeDefinition), addInType.nodeId);
+  addressSpace.addReference(ns0(ObjectIds.Server), ns0(ReferenceTypeIds.HasAddIn), addIn.nodeId);
+
+  const view = addressSpace.addView(NodeId.newString(ns, 'ServerView'), 'ServerView');
+  addressSpace.addReference(ns0(ObjectIds.ViewsFolder), ns0(ReferenceTypeIds.Organizes), view.nodeId);
 }
 
 /** Adds the `Methods` object. Returns a function that tells how often `Add` was called. */

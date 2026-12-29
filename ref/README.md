@@ -55,9 +55,9 @@ which every server is verified against (`common address space` test in each `*.t
 | `Mode` + `Selections`, `SelectionDescriptions`, `RestrictToList` | Selection list (Base Info Selection List). |
 | `Methods` object with `Add(a: Int32, b: Int32) → Int32`, `Slow(ms)`, `HashStringToMd5(String) → ByteString`, `Md5HashToHex(ByteString) → String` (lowercase), `HexToBytes(String) → ByteString`, `EchoByteString(ByteString) → ByteString`, `EchoLocalizedText(LocalizedText) → LocalizedText`, `EchoLocalizedTextArray(LocalizedText[]) → LocalizedText[]`, `SumDoubleArray(Double[]) → Double` | Method NodeIds are `ns=2;s=Methods.<Name>`. `Slow` waits `ms` milliseconds, asynchronously, for Cancel tests. |
 
-Server-facet–only nodes (`PiConstant`, `StatusFlags`, `TrafficLight`, `Locations`, `Namespaces`,
-interface types, AddIn reference, …) are built into `opcjs-server`'s own address space (ns=1) and are
-not mirrored on the other servers.
+`opcjs/RefServer` also has examples of optional features of `opcjs-server`: `PiConstant`, `FullArrayOnlyArray`,
+`StatusFlags`, `TrafficLight`, `ServerView`, and the AddIn `DemoAddIn` of `Server`, whose type implements the
+interface `IDemoCapabilityType`. They are not mirrored on the other servers.
 
 ## Control channel
 
@@ -139,7 +139,7 @@ no manual server setup is required.
 | lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and does not reconnect again because of the lost subscriptions; it can subscribe again |
 | forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two through the relay `busyEndpoint.ts`) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
 | transferring subscriptions | `verifyTransferRefused`, `verifySubscriptionTransferred` in `transferSubscriptions.ts` | Unknown and foreign subscriptions are refused; the client keeps its subscription if its session has expired, with and without a lost connection, and gets every value once |
-| attribute read | `verifyReadCurrentTime`, `verifyReadEstimatedReturnTime`, `verifyReadSecondsTillShutdown`, `verifyReadServerStatus`, `verifyReadBuildInfo` (opcjs only), `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
+| attribute read | `verifyReadCurrentTime`, `verifyReadEstimatedReturnTime`, `verifyReadSecondsTillShutdown`, `verifyReadServerStatus`, `verifyReadBuildInfo` (opcjs only), `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyStandardNodeNames`, `verifyReadNamespaceMetadata` (opcjs only), `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
 | publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyFirstMessage`, `verifyAcknowledgementResults`, `verifyIdleSubscriptionsKept`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
 | monitored items | `verifyInvalidItems`, `verifyQueueOverflow`, `verifyMonitoringModes`, `verifyTriggering`, `verifyItemTimestamps`, `verifyFailedItems` in `monitoredItems.ts` | Errors of single items, full queues with both discard policies, monitoring modes, triggering, timestamps; the client lists refused items |

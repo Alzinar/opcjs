@@ -6,6 +6,7 @@ import {
   QualifiedName,
   LocalizedText,
   NodeId as NodeIdClass,
+  NodeIdType,
   ExtensionObject,
   SamplingIntervalDiagnosticsDataType,
   ServerStatusDataType,
@@ -13,10 +14,9 @@ import {
   ServerStateEnum,
   TimeZoneDataType,
   Argument,
-  EUInformation,
-  CurrencyUnitType,
   uaByte,
   uaDouble,
+  uaUint16,
   uaUint32,
   uaInt32,
 } from 'opcjs-base'
@@ -37,11 +37,10 @@ import {
   ViewNode,
   OpcUaNode,
   AccessLevelFlags,
-  AccessLevelExFlags,
   AttributeId,
   EventNotifierFlags,
 } from './node.js'
-import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, CustomIds, MethodIds } from './wellKnownIds.js'
+import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, MethodIds } from './wellKnownIds.js'
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE, MIN_SAMPLING_INTERVAL_MS } from '../subscription/monitoredItem.js'
 
 /** What is known about the software of the server (OPC UA Part 5 §12.4). */
@@ -61,6 +60,9 @@ const MIN_DATE_TIME = new Date(-11_644_473_600_000)
 /** ApplicationUri of the server until {@link AddressSpace.setApplicationUri} is called. */
 const DEFAULT_APPLICATION_URI = 'urn:opcjs-server:default-instance'
 const OPCUA_NAMESPACE_URI = 'http://opcfoundation.org/UA/'
+/** Version of the NodeSet from which the NodeIds in `wellKnownIds.ts` are. */
+const OPCUA_NAMESPACE_VERSION = '1.05.07'
+const OPCUA_NAMESPACE_PUBLICATION_DATE = new Date('2026-07-30T00:00:00Z')
 const CORE_2022_SERVER_FACET_URI = 'http://opcfoundation.org/UA-Profile/Server/Core2022Facet'
 
 const stringTypeId = NodeIdClass.newNumeric(0, DataTypeIds.String)
@@ -77,6 +79,31 @@ function samplingIntervalDiagnosticsVariant(items: SamplingIntervalDiagnosticsDa
   if (items.length === 0) return new Variant(EXTENSION_OBJECT_ARRAY_TYPE, [])
   return Variant.newFrom(items.map(d => ExtensionObject.newBinary(d)))
 }
+const STRING_TYPE = Variant.newFrom('').type
+const INT32_TYPE = Variant.newFrom(uaInt32(0)).type
+
+/** Mandatory Properties of NamespaceMetadataType (OPC UA Part 5 §6.3.13). */
+type NamespaceProperty =
+  | 'NamespaceUri'
+  | 'NamespaceVersion'
+  | 'NamespacePublicationDate'
+  | 'IsNamespaceSubset'
+  | 'StaticNodeIdTypes'
+  | 'StaticNumericNodeIdRange'
+  | 'StaticStringNodeIdPattern'
+
+type NamespaceDescription = {
+  readonly nodeId: NodeId
+  readonly uri: string
+  readonly version: string | undefined
+  readonly publicationDate: Date
+  /** Whether the server has only a part of the nodes of the namespace. */
+  readonly isSubset: boolean
+  /** Types of NodeIds whose nodes are identical in all servers. */
+  readonly staticNodeIdTypes: readonly NodeIdType[]
+  readonly getPropertyId: (name: NamespaceProperty) => NodeId
+}
+
 const booleanTypeId = NodeIdClass.newNumeric(0, DataTypeIds.Boolean)
 const nodeIdTypeId = NodeIdClass.newNumeric(0, DataTypeIds.NodeId)
 
@@ -97,6 +124,8 @@ export class AddressSpace implements IAddressSpace {
   private serverDiagnosticsEnabledFlag!: VariableNode
   /** `Server/ServerDiagnostics/SamplingIntervalDiagnosticsArray` \u2014 wired to live data by {@link wireSubscriptionDiagnostics}. */
   private samplingIntervalDiagnosticsArray!: VariableNode
+  /** `Server/ServerCapabilities/MaxSessions`, wired to the configuration by {@link wireMaxSessions}. */
+  private maxSessions!: VariableNode
   private conditionRefresh?: ConditionRefresh
   /** `Server/NamespaceArray` (ns=0;i=2255) \u2014 appended to by {@link addNamespace}. */
   private namespaceArray!: VariableNode
@@ -134,6 +163,11 @@ export class AddressSpace implements IAddressSpace {
       const enabled = this.serverDiagnosticsEnabledFlag.read(AttributeId.Value).value?.value === true
       return samplingIntervalDiagnosticsVariant(enabled ? getDiagnostics() : [])
     })
+  }
+
+  /** Makes `Server/ServerCapabilities/MaxSessions` tell the limit of the running server. Called from `OpcUaServer.start()`. */
+  wireMaxSessions(getMaxSessions: () => number): void {
+    this.maxSessions.setValueProvider(() => Variant.newFrom(uaUint32(getMaxSessions())))
   }
 
   /**
@@ -693,6 +727,10 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ReferenceTypeIds.HasSubtype),
       ot(ObjectTypeIds.ServerCapabilitiesType),
     )
+    for (const name of ['ServerDiagnosticsType', 'NamespacesType', 'NamespaceMetadataType'] as const) {
+      this.addObjectType(ot(ObjectTypeIds[name]), name)
+      this.addReference(ot(ObjectTypeIds.BaseObjectType), HAS_SUBTYPE, ot(ObjectTypeIds[name]))
+    }
 
     this.addVariableType(NodeIdClass.newNumeric(0, VariableTypeIds.BaseVariableType), 'BaseVariableType', nodeIdTypeId, -2, true)
     this.addVariableType(
@@ -750,7 +788,8 @@ export class AddressSpace implements IAddressSpace {
     addDataTypes('UInt32', ['IntegerId'])
     addDataTypes('Double', ['Duration'])
     addDataTypes('DateTime', ['UtcTime'])
-    addDataTypes('String', ['LocaleId'])
+    addDataTypes('String', ['LocaleId', 'NumericRange'])
+    addDataTypes('Enumeration', ['IdType'])
     addDataTypes('Structure', ['Argument', 'TimeZoneDataType'])
 
     addStandardEventTypes(this)
@@ -812,32 +851,6 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(eventTypesFolder.nodeId, hasTypeDefinition, folderType)
     this.addReference(types.nodeId, organizes, eventTypesFolder.nodeId)
     this.addReference(eventTypesFolder.nodeId, organizes, NodeIdClass.newNumeric(0, ObjectTypeIds.BaseEventType))
-
-    // A single representative View, demonstrating View NodeClass support (Address Space Base).
-    const serverView = this.addView(NodeIdClass.newNumeric(1, 1), 'ServerView')
-    this.addReference(views.nodeId, organizes, serverView.nodeId)
-
-    // A single representative Method, demonstrating Method NodeClass support (Address Space Base).
-    // It has no arguments and does nothing.
-    const ping = this.addMethod(NodeIdClass.newNumeric(1, 2), 'Ping', true)
-    this.implementMethod(ping.nodeId, { execute: () => [] })
-    this.addReference(objects.nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasComponent), ping.nodeId)
-
-    // A representative array Variable that only accepts full-array writes (Address
-    // Space Full Array Only): AccessLevelEx.WriteFullArrayOnly is set, so a Write
-    // with a non-empty IndexRange is rejected with Bad_WriteNotSupported.
-    const fullArrayOnly = this.addVariable(
-      NodeIdClass.newNumeric(1, 3),
-      'FullArrayOnlyArray',
-      NodeIdClass.newNumeric(0, DataTypeIds.Int32),
-      Variant.newFrom([uaInt32(0), uaInt32(0), uaInt32(0)]),
-      1,
-      undefined,
-      AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
-      undefined,
-      AccessLevelExFlags.WriteFullArrayOnly,
-    )
-    this.addReference(objects.nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasComponent), fullArrayOnly.nodeId)
   }
 
   // ---------------------------------------------------------------------------
@@ -960,52 +973,28 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxBrowseContinuationPoints),
       'MaxBrowseContinuationPoints',
       NodeIdClass.newNumeric(0, 5 /* UInt16 */),
-      Variant.newFrom(uaUint32(10)),
+      Variant.newFrom(uaUint16(10)),
       -1,
     )
     this.addReference(serverCapabilities.nodeId, hasProperty, maxBrowseContinuationPoints.nodeId)
 
-    const maxArrayLength = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxArrayLength),
-      'MaxArrayLength',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(1000)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxArrayLength.nodeId)
+    // MaxArrayLength, MaxStringLength and MaxByteStringLength have to be left out, because the server has
+    // no such limits (Part 5 §6.3.2).
 
-    const maxStringLength = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxStringLength),
-      'MaxStringLength',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(4096)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxStringLength.nodeId)
-
-    const maxByteStringLength = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxByteStringLength),
-      'MaxByteStringLength',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(65535)),
-      -1,
-    )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxByteStringLength.nodeId)
-
-    const maxSessions = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_MaxSessions),
+    this.maxSessions = this.addVariable(
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxSessions),
       'MaxSessions',
       uint32TypeId,
       Variant.newFrom(uaUint32(100)),
       -1,
     )
-    this.addReference(serverCapabilities.nodeId, hasProperty, maxSessions.nodeId)
+    this.addReference(serverCapabilities.nodeId, hasProperty, this.maxSessions.nodeId)
 
     // Embedded DataChange Subscription 2022 Server Facet: subscription-related
     // ServerCapabilities variables (Part 5 §6.3.2). Optional / vendor-configured
     // limits — values chosen generously so normal clients never hit them.
     const maxSubscriptions = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_MaxSubscriptions),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxSubscriptions),
       'MaxSubscriptions',
       uint32TypeId,
       Variant.newFrom(uaUint32(1000)),
@@ -1014,7 +1003,7 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverCapabilities.nodeId, hasProperty, maxSubscriptions.nodeId)
 
     const maxMonitoredItems = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_MaxMonitoredItems),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxMonitoredItems),
       'MaxMonitoredItems',
       uint32TypeId,
       Variant.newFrom(uaUint32(10000)),
@@ -1023,7 +1012,7 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverCapabilities.nodeId, hasProperty, maxMonitoredItems.nodeId)
 
     const maxSubscriptionsPerSession = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_MaxSubscriptionsPerSession),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxSubscriptionsPerSession),
       'MaxSubscriptionsPerSession',
       uint32TypeId,
       Variant.newFrom(uaUint32(100)),
@@ -1032,7 +1021,7 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverCapabilities.nodeId, hasProperty, maxSubscriptionsPerSession.nodeId)
 
     const maxMonitoredItemsPerSubscription = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_MaxMonitoredItemsPerSubscription),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxMonitoredItemsPerSubscription),
       'MaxMonitoredItemsPerSubscription',
       uint32TypeId,
       Variant.newFrom(uaUint32(1000)),
@@ -1041,7 +1030,7 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverCapabilities.nodeId, hasProperty, maxMonitoredItemsPerSubscription.nodeId)
 
     const maxMonitoredItemsQueueSize = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_MaxMonitoredItemsQueueSize),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_MaxMonitoredItemsQueueSize),
       'MaxMonitoredItemsQueueSize',
       uint32TypeId,
       Variant.newFrom(uaUint32(MAX_MONITORED_ITEMS_QUEUE_SIZE)),
@@ -1053,7 +1042,7 @@ export class AddressSpace implements IAddressSpace {
     // AggregateFunctionType instances (Part 5 §6.3.2). Empty: this server does
     // not implement HistoryRead aggregates.
     const aggregateFunctions = this.addObject(
-      NodeIdClass.newNumeric(1, CustomIds.ServerCapabilities_AggregateFunctions),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerCapabilities_AggregateFunctions),
       'AggregateFunctions',
     )
     this.addReference(
@@ -1069,7 +1058,7 @@ export class AddressSpace implements IAddressSpace {
       'ModellingRules',
     )
     this.addReference(modellingRules.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, ObjectTypeIds.FolderType))
-    this.addReference(serverCapabilities.nodeId, organizes, modellingRules.nodeId)
+    this.addReference(serverCapabilities.nodeId, hasComponent, modellingRules.nodeId)
 
     // OperationLimits  (Object)
     const operationLimits = this.addObject(
@@ -1094,9 +1083,9 @@ export class AddressSpace implements IAddressSpace {
     )
 
     // Embedded DataChange Subscription 2022 Server Facet: MaxMonitoredItemsPerCall
-    // (Part 5 §6.3.11 OperationLimitsType) — no fixed ns=0 NodeId available.
+    // (Part 5 §6.3.11 OperationLimitsType)
     const maxMonitoredItemsPerCall = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.OperationLimits_MaxMonitoredItemsPerCall),
+      NodeIdClass.newNumeric(0, ObjectIds.OperationLimits_MaxMonitoredItemsPerCall),
       'MaxMonitoredItemsPerCall',
       uint32TypeId,
       Variant.newFrom(uaUint32(1000)),
@@ -1104,18 +1093,19 @@ export class AddressSpace implements IAddressSpace {
     )
     this.addReference(operationLimits.nodeId, hasProperty, maxMonitoredItemsPerCall.nodeId)
 
-    // ns=1   ServerDiagnostics  (Object) — Base Info Fixed SamplingInterval CU:
+    // ns=0;i=2274   ServerDiagnostics  (Object) — Base Info Fixed SamplingInterval CU:
     // `EnabledFlag` gates whether `SamplingIntervalDiagnosticsArray` is populated.
     // `wireSubscriptionDiagnostics()` (called from `OpcUaServer.start()`) hooks
     // the array up to live SubscriptionManager data.
     const serverDiagnostics = this.addObject(
-      NodeIdClass.newNumeric(1, CustomIds.Server_ServerDiagnostics),
+      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerDiagnostics),
       'ServerDiagnostics',
     )
+    this.addReference(serverDiagnostics.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, ObjectTypeIds.ServerDiagnosticsType))
     this.addReference(server.nodeId, hasComponent, serverDiagnostics.nodeId)
 
     this.serverDiagnosticsEnabledFlag = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerDiagnostics_EnabledFlag),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerDiagnostics_EnabledFlag),
       'EnabledFlag',
       NodeIdClass.newNumeric(0, DataTypeIds.Boolean),
       Variant.newFrom(false),
@@ -1126,7 +1116,7 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverDiagnostics.nodeId, hasProperty, this.serverDiagnosticsEnabledFlag.nodeId)
 
     this.samplingIntervalDiagnosticsArray = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
+      NodeIdClass.newNumeric(0, ObjectIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
       'SamplingIntervalDiagnosticsArray',
       NodeIdClass.newNumeric(0, 856 /* SamplingIntervalDiagnosticsDataType */),
       samplingIntervalDiagnosticsVariant([]),
@@ -1136,9 +1126,7 @@ export class AddressSpace implements IAddressSpace {
   }
 
   // ---------------------------------------------------------------------------
-  // Optional conformance units: representative nodes demonstrating each
-  // Base Info / Address Space AddIn / Interfaces optional CU (Core 2022
-  // Server Facet). Each block below is self-contained and independently
+  // Standard nodes of optional conformance units (Core 2022 Server Facet), which are
   // documented in doc/backlog/core-2022-server-facet/.
   // ---------------------------------------------------------------------------
 
@@ -1149,13 +1137,10 @@ export class AddressSpace implements IAddressSpace {
     const organizes = NodeIdClass.newNumeric(0, ReferenceTypeIds.Organizes)
     const hasSubtype = NodeIdClass.newNumeric(0, ReferenceTypeIds.HasSubtype)
     const dateTimeTypeId = NodeIdClass.newNumeric(0, DataTypeIds.DateTime)
-    const qualifiedNameTypeId = NodeIdClass.newNumeric(0, DataTypeIds.QualifiedName)
-    const localizedTextTypeId = NodeIdClass.newNumeric(0, DataTypeIds.LocalizedText)
 
     const serverId = NodeIdClass.newNumeric(0, ObjectIds.Server)
     const objectsId = NodeIdClass.newNumeric(0, ObjectIds.ObjectsFolder)
     const typesId = NodeIdClass.newNumeric(0, ObjectIds.TypesFolder)
-    const serverCapabilitiesTypeId = NodeIdClass.newNumeric(0, ObjectTypeIds.ServerCapabilitiesType)
     const baseObjectTypeId = NodeIdClass.newNumeric(0, ObjectTypeIds.BaseObjectType)
     const baseVariableTypeId = NodeIdClass.newNumeric(0, VariableTypeIds.BaseVariableType)
     const baseDataTypeId = NodeIdClass.newNumeric(0, DataTypeIds.BaseDataType)
@@ -1168,8 +1153,6 @@ export class AddressSpace implements IAddressSpace {
       dateTimeTypeId,
       Variant.newFrom(MIN_DATE_TIME),
       -1,
-      undefined,
-      AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
     )
     this.estimatedReturnTime = estimatedReturnTime
     this.addReference(serverId, hasProperty, estimatedReturnTime.nodeId)
@@ -1184,7 +1167,7 @@ export class AddressSpace implements IAddressSpace {
     registerStructureDataType(887, 'EUInformation')
     registerStructureDataType(23498, 'CurrencyUnitType')
 
-    // ── Base Info LocalTime (ns=0;i=3711): LocalTime property of Server,
+    // ── Base Info LocalTime (ns=0;i=17634): LocalTime property of Server,
     //    typed TimeZoneDataType (offset in minutes + DST flag).
     const localTimeValue = new TimeZoneDataType()
     localTimeValue.offset = 0
@@ -1199,141 +1182,40 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(serverId, hasProperty, localTime.nodeId)
 
     // ── Base Info Locations Object: entry point for location information.
-    const locations = this.addObject(
-      NodeIdClass.newNumeric(1, CustomIds.Server_Locations),
-      'Locations',
-    )
-    this.addReference(serverId, hasComponent, locations.nodeId)
+    const locations = this.addObject(NodeIdClass.newNumeric(0, ObjectIds.Locations), 'Locations')
+    this.addReference(locations.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, ObjectTypeIds.FolderType))
+    this.addReference(objectsId, organizes, locations.nodeId)
 
-    // ── Base Info Namespace Metadata: one NamespaceMetadataType Object per
-    //    namespace with static NodeIds (ns=0 and this server's ns=1).
-    const namespaces = this.addObject(NodeIdClass.newNumeric(1, CustomIds.Server_Namespaces), 'Namespaces')
+    // ── Base Info Namespace Metadata: one NamespaceMetadataType Object for ns=0 and ns=1.
+    const namespaces = this.addObject(NodeIdClass.newNumeric(0, ObjectIds.Server_Namespaces), 'Namespaces')
+    this.addReference(namespaces.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, ObjectTypeIds.NamespacesType))
     this.addReference(serverId, hasComponent, namespaces.nodeId)
-    const addNamespaceMetadata = (metaId: number, uriId: number, subsetId: number, uri: string) => {
-      const meta = this.addObject(NodeIdClass.newNumeric(1, metaId), uri)
-      this.addReference(namespaces.nodeId, organizes, meta.nodeId)
-      const namespaceUri = this.addVariable(
-        NodeIdClass.newNumeric(1, uriId),
-        'NamespaceUri',
-        stringTypeId,
-        Variant.newFrom(uri),
-        -1,
-      )
-      this.addReference(meta.nodeId, hasProperty, namespaceUri.nodeId)
-      const isNamespaceSubset = this.addVariable(
-        NodeIdClass.newNumeric(1, subsetId),
-        'IsNamespaceSubset',
-        booleanTypeId,
-        Variant.newFrom(false),
-        -1,
-      )
-      this.addReference(meta.nodeId, hasProperty, isNamespaceSubset.nodeId)
-      return { metadata: meta, uri: namespaceUri }
-    }
-    addNamespaceMetadata(
-      CustomIds.NamespaceMetadata_Opcua,
-      CustomIds.NamespaceMetadata_Opcua_NamespaceUri,
-      CustomIds.NamespaceMetadata_Opcua_IsNamespaceSubset,
-      OPCUA_NAMESPACE_URI,
-    )
-    this.serverNamespace = addNamespaceMetadata(
-      CustomIds.NamespaceMetadata_Server,
-      CustomIds.NamespaceMetadata_Server_NamespaceUri,
-      CustomIds.NamespaceMetadata_Server_IsNamespaceSubset,
-      DEFAULT_APPLICATION_URI,
-    )
+    this.addNamespaceMetadata({
+      nodeId: NodeIdClass.newNumeric(0, ObjectIds.OPCUANamespaceMetadata),
+      uri: OPCUA_NAMESPACE_URI,
+      version: OPCUA_NAMESPACE_VERSION,
+      publicationDate: OPCUA_NAMESPACE_PUBLICATION_DATE,
+      isSubset: true,
+      staticNodeIdTypes: [NodeIdType.Numeric],
+      getPropertyId: name => NodeIdClass.newNumeric(0, ObjectIds[`OPCUANamespaceMetadata_${name}`]),
+    })
+    const serverMetadataId = NodeIdClass.newString(1, 'NamespaceMetadata')
+    this.serverNamespace = this.addNamespaceMetadata({
+      nodeId: serverMetadataId,
+      uri: DEFAULT_APPLICATION_URI,
+      // The nodes belong to this server only, so there is no version of them, and none is static.
+      version: undefined,
+      publicationDate: MIN_DATE_TIME,
+      isSubset: false,
+      staticNodeIdTypes: [],
+      getPropertyId: name => makeChildId(serverMetadataId, name),
+    })
 
-    // ── Address Space NonVolatile and Constant: a Constant + NonVolatile demo Variable.
-    const constantVar = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.ConstantDemoVariable),
-      'PiConstant',
-      doubleTypeId,
-      Variant.newFrom(uaDouble(Math.PI)),
-      -1,
-      undefined,
-      AccessLevelFlags.CurrentRead,
-      undefined,
-      AccessLevelExFlags.Constant | AccessLevelExFlags.NonVolatile,
-    )
-    this.addReference(objectsId, hasComponent, constantVar.nodeId)
-
-    // ── Base Info Engineering Units: EngineeringUnits Property (EUInformation).
-    const temperature = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.TemperatureDemoVariable),
-      'Temperature',
-      doubleTypeId,
-      Variant.newFrom(uaDouble(20.0)),
-      -1,
-      undefined,
-      AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
-    )
-    this.addReference(objectsId, hasComponent, temperature.nodeId)
-    const euInfo = new EUInformation()
-    euInfo.namespaceUri = 'http://www.opcfoundation.org/UA/units/un/cefact'
-    euInfo.unitId = 4408652 // UN/CEFACT code 'Cel' (degree Celsius)
-    euInfo.displayName = new LocalizedText(undefined, '°C')
-    euInfo.description = new LocalizedText(undefined, 'degree Celsius')
-    const engineeringUnits = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.TemperatureEngineeringUnitsProperty),
-      'EngineeringUnits',
-      NodeIdClass.newNumeric(0, 887 /* EUInformation */),
-      Variant.newFrom(new ExtensionObject(NodeIdClass.newNumeric(0, 887), 1, euInfo)),
-      -1,
-    )
-    this.addReference(temperature.nodeId, hasProperty, engineeringUnits.nodeId)
-
-    // ── Base Info Currency: CurrencyUnit Property (CurrencyUnitType).
-    const price = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.PriceDemoVariable),
-      'Price',
-      doubleTypeId,
-      Variant.newFrom(uaDouble(0)),
-      -1,
-      undefined,
-      AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
-    )
-    this.addReference(objectsId, hasComponent, price.nodeId)
-    const currency = new CurrencyUnitType()
-    currency.numericCode = 978
-    currency.exponent = 2
-    currency.alphabeticCode = 'EUR'
-    currency.currency = new LocalizedText(undefined, 'Euro')
-    const currencyUnit = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.PriceCurrencyUnitProperty),
-      'CurrencyUnit',
-      NodeIdClass.newNumeric(0, 23498 /* CurrencyUnitType */),
-      Variant.newFrom(new ExtensionObject(NodeIdClass.newNumeric(0, 23498), 1, currency)),
-      -1,
-    )
-    this.addReference(price.nodeId, hasProperty, currencyUnit.nodeId)
-
-    // ── Base Info OptionSet: OptionSetType VariableType + OptionSetValues Property.
+    // ── Base Info OptionSet: OptionSetType VariableType (ns=0;i=11487).
     this.addVariableType(NodeIdClass.newNumeric(0, VariableTypeIds.OptionSetType), 'OptionSetType', uint32TypeId, -1, false)
     this.addReference(baseVariableTypeId, hasSubtype, NodeIdClass.newNumeric(0, VariableTypeIds.OptionSetType))
-    const statusFlags = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.StatusFlagsDemoVariable),
-      'StatusFlags',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(0b101)),
-      -1,
-    )
-    this.addReference(objectsId, hasComponent, statusFlags.nodeId)
-    this.addReference(statusFlags.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, VariableTypeIds.OptionSetType))
-    const optionSetValues = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.StatusFlagsOptionSetValuesProperty),
-      'OptionSetValues',
-      localizedTextTypeId,
-      Variant.newFrom([
-        new LocalizedText(undefined, 'Running'),
-        new LocalizedText(undefined, 'Alarm'),
-        new LocalizedText(undefined, 'Maintenance'),
-      ]),
-      1,
-    )
-    this.addReference(statusFlags.nodeId, hasProperty, optionSetValues.nodeId)
 
-    // ── Base Info Selection List: SelectionListType VariableType (ns=0;i=19726)
-    //    + Selections / SelectionDescriptions Properties.
+    // ── Base Info Selection List: SelectionListType VariableType (ns=0;i=16309).
     this.addVariableType(
       NodeIdClass.newNumeric(0, VariableTypeIds.SelectionListType),
       'SelectionListType',
@@ -1342,61 +1224,9 @@ export class AddressSpace implements IAddressSpace {
       false,
     )
     this.addReference(baseVariableTypeId, hasSubtype, NodeIdClass.newNumeric(0, VariableTypeIds.SelectionListType))
-    const selectionListVar = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.SelectionListDemoVariable),
-      'Mode',
-      stringTypeId,
-      Variant.newFrom('Auto'),
-      -1,
-      undefined,
-      AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
-    )
-    this.addReference(objectsId, hasComponent, selectionListVar.nodeId)
-    this.addReference(selectionListVar.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, VariableTypeIds.SelectionListType))
-    const selections = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.SelectionListSelectionsProperty),
-      'Selections',
-      stringTypeId,
-      Variant.newFrom(['Auto', 'Manual', 'Off']),
-      1,
-    )
-    this.addReference(selectionListVar.nodeId, hasProperty, selections.nodeId)
-    const selectionDescriptions = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.SelectionListSelectionDescriptionsProperty),
-      'SelectionDescriptions',
-      localizedTextTypeId,
-      Variant.newFrom([
-        new LocalizedText(undefined, 'Automatic control'),
-        new LocalizedText(undefined, 'Manual control'),
-        new LocalizedText(undefined, 'Disabled'),
-      ]),
-      1,
-    )
-    this.addReference(selectionListVar.nodeId, hasProperty, selectionDescriptions.nodeId)
-
-    // ── Base Info ValueAsText: ValueAsText Property mirroring an enumerated Variable.
-    const trafficLight = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.TrafficLightDemoVariable),
-      'TrafficLight',
-      NodeIdClass.newNumeric(0, DataTypeIds.Int32),
-      Variant.newFrom(uaInt32(1)),
-      -1,
-      undefined,
-      AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite,
-    )
-    this.addReference(objectsId, hasComponent, trafficLight.nodeId)
-    const valueAsText = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.TrafficLightValueAsTextProperty),
-      'ValueAsText',
-      localizedTextTypeId,
-      Variant.newFrom(new LocalizedText(undefined, 'Yellow')),
-      -1,
-    )
-    this.addReference(trafficLight.nodeId, hasProperty, valueAsText.nodeId)
 
     // ── Address Space Interfaces: InterfaceTypes Folder (ns=0;i=17708),
-    //    BaseInterfaceType (ns=0;i=17602), HasInterface (ns=0;i=17603),
-    //    and a demo ObjectType implementing an interface.
+    //    BaseInterfaceType (ns=0;i=17602), HasInterface (ns=0;i=17603).
     const interfaceTypesFolder = this.addObject(NodeIdClass.newNumeric(0, ObjectIds.InterfaceTypesFolder), 'InterfaceTypes')
     this.addReference(interfaceTypesFolder.nodeId, hasTypeDefinition, NodeIdClass.newNumeric(0, ObjectTypeIds.FolderType))
     this.addReference(typesId, organizes, interfaceTypesFolder.nodeId)
@@ -1413,42 +1243,43 @@ export class AddressSpace implements IAddressSpace {
       hasSubtype,
       NodeIdClass.newNumeric(0, ReferenceTypeIds.HasInterface),
     )
-    this.addObjectType(NodeIdClass.newNumeric(1, CustomIds.DemoInterfaceType), 'IDemoCapabilityType', false)
-    this.addReference(
-      NodeIdClass.newNumeric(0, ObjectTypeIds.BaseInterfaceType),
-      hasSubtype,
-      NodeIdClass.newNumeric(1, CustomIds.DemoInterfaceType),
-    )
-    // ServerCapabilitiesType "implements" the demo interface, demonstrating HasInterface usage.
-    this.addReference(serverCapabilitiesTypeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasInterface), NodeIdClass.newNumeric(1, CustomIds.DemoInterfaceType))
 
-    // ── Address Space AddIn Reference: HasAddIn (custom NodeId — the
-    //    canonical ns=0 NodeId was not available in this codebase's
-    //    reference tables) linking Server to its Locations AddIn Object.
-    this.addReferenceType(
-      NodeIdClass.newNumeric(1, CustomIds.HasAddInReferenceType),
-      'HasAddIn',
-      'AddInOf',
-      false,
-      false,
-    )
+    // ── Address Space AddIn Reference: HasAddIn (ns=0;i=17604).
+    this.addReferenceType(NodeIdClass.newNumeric(0, ReferenceTypeIds.HasAddIn), 'HasAddIn', 'AddInOf', false, false)
     this.addReference(
-      NodeIdClass.newNumeric(0, ReferenceTypeIds.NonHierarchicalReferences),
+      NodeIdClass.newNumeric(0, ReferenceTypeIds.HasComponent),
       hasSubtype,
-      NodeIdClass.newNumeric(1, CustomIds.HasAddInReferenceType),
+      NodeIdClass.newNumeric(0, ReferenceTypeIds.HasAddIn),
     )
-    this.addReference(serverId, NodeIdClass.newNumeric(1, CustomIds.HasAddInReferenceType), locations.nodeId)
+  }
 
-    // ── Address Space AddIn DefaultInstanceBrowsename: DefaultInstanceBrowseName
-    //    Property (QualifiedName) on ServerCapabilitiesType.
-    const defaultInstanceBrowseName = this.addVariable(
-      NodeIdClass.newNumeric(1, CustomIds.DefaultInstanceBrowseNameProperty),
-      'DefaultInstanceBrowseName',
-      qualifiedNameTypeId,
-      Variant.newFrom(new QualifiedName(0, 'ServerCapabilities')),
-      -1,
+  /** Describes a namespace in `Server/Namespaces` (OPC UA Part 5 §6.3.13). */
+  private addNamespaceMetadata(namespace: NamespaceDescription): { metadata: ObjectNode; uri: VariableNode } {
+    const { nodeId, uri, version, publicationDate, isSubset, staticNodeIdTypes, getPropertyId } = namespace
+    const metadata = this.addObject(nodeId, uri)
+    this.addReference(nodeId, HAS_TYPE_DEFINITION, NodeIdClass.newNumeric(0, ObjectTypeIds.NamespaceMetadataType))
+    this.addReference(
+      NodeIdClass.newNumeric(0, ObjectIds.Server_Namespaces),
+      NodeIdClass.newNumeric(0, ReferenceTypeIds.HasComponent),
+      nodeId,
     )
-    this.addReference(serverCapabilitiesTypeId, hasProperty, defaultInstanceBrowseName.nodeId)
+
+    const addProperty = (name: NamespaceProperty, dataTypeId: number, value: Variant, valueRank = -1): VariableNode => {
+      const property = this.addVariable(getPropertyId(name), name, NodeIdClass.newNumeric(0, dataTypeId), value, valueRank)
+      // The name is defined by the specification, whatever the namespace of the NodeId is.
+      property.rename(new QualifiedName(0, name))
+      this.addReference(nodeId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasProperty), property.nodeId)
+      this.addReference(property.nodeId, HAS_TYPE_DEFINITION, PROPERTY_TYPE)
+      return property
+    }
+    const uriNode = addProperty('NamespaceUri', DataTypeIds.String, Variant.newFrom(uri))
+    addProperty('NamespaceVersion', DataTypeIds.String, new Variant(STRING_TYPE, version))
+    addProperty('NamespacePublicationDate', DataTypeIds.DateTime, Variant.newFrom(publicationDate))
+    addProperty('IsNamespaceSubset', DataTypeIds.Boolean, Variant.newFrom(isSubset))
+    addProperty('StaticNodeIdTypes', DataTypeIds.IdType, new Variant(INT32_TYPE, [...staticNodeIdTypes]), 1)
+    addProperty('StaticNumericNodeIdRange', DataTypeIds.NumericRange, new Variant(STRING_TYPE, []), 1)
+    addProperty('StaticStringNodeIdPattern', DataTypeIds.String, new Variant(STRING_TYPE, undefined))
+    return { metadata, uri: uriNode }
   }
 }
 

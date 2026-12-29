@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
-import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, type DataValue, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, type ServerStatusDataType, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
+import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, type DataValue, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, type QualifiedName, type ServerStatusDataType, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
     ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
@@ -894,6 +894,64 @@ export async function verifyReadServerArray(endpointUrl: string): Promise<void> 
         // Namespace 1 has the same URI.
         const [namespaceArray] = await client.read([NAMESPACE_ARRAY]);
         expect((namespaceArray.value?.value as string[])[1]).toBe(endpoint.server?.applicationUri);
+    });
+}
+
+/** Standard nodes that a server may leave out, from https://github.com/OPCFoundation/UA-Nodeset/blob/latest/Schema/NodeIds.csv */
+const OPTIONAL_STANDARD_NODES: Readonly<Record<number, string>> = {
+    2274: 'ServerDiagnostics',
+    2289: 'SamplingIntervalDiagnosticsArray',
+    2294: 'EnabledFlag',
+    2996: 'ModellingRules',
+    2997: 'AggregateFunctions',
+    11487: 'OptionSetType',
+    11704: 'OperationLimits',
+    11705: 'MaxNodesPerRead',
+    11707: 'MaxNodesPerWrite',
+    11709: 'MaxNodesPerMethodCall',
+    11710: 'MaxNodesPerBrowse',
+    11711: 'MaxNodesPerRegisterNodes',
+    11712: 'MaxNodesPerTranslateBrowsePathsToNodeIds',
+    11714: 'MaxMonitoredItemsPerCall',
+    11715: 'Namespaces',
+    12885: 'EstimatedReturnTime',
+    15957: 'http://opcfoundation.org/UA/',
+    16309: 'SelectionListType',
+    17604: 'HasAddIn',
+    17634: 'LocalTime',
+    24095: 'MaxSessions',
+    24096: 'MaxSubscriptions',
+    24097: 'MaxMonitoredItems',
+    24098: 'MaxSubscriptionsPerSession',
+    24104: 'MaxMonitoredItemsPerSubscription',
+    31915: 'Locations',
+    31916: 'MaxMonitoredItemsQueueSize',
+};
+
+/** Clients find the standard nodes with their NodeIds. */
+export async function verifyStandardNodeNames(endpointUrl: string, { requireAll = false } = {}): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const entries = Object.entries(OPTIONAL_STANDARD_NODES);
+        const results = await client.read(entries.map(([id]) => NodeId.newNumeric(0, Number(id))), undefined, { attributeId: 3 });
+        const found = results.flatMap(({ statusCode, value }, index) =>
+            statusCode === StatusCode.BadNodeIdUnknown ? [] : [[entries[index][0], (value?.value as QualifiedName).name]]);
+        expect(found.length).toBeGreaterThan(10);
+        expect(found).toEqual(requireAll ? entries : entries.filter(([id]) => found.some(([foundId]) => foundId === id)));
+    });
+}
+
+/** The metadata of namespace 0 has all mandatory properties (OPC 10000-5 §6.3.13). */
+export async function verifyReadNamespaceMetadata(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [uri, version, publicationDate, isSubset, idTypes, range, pattern] = await readStandardValues(
+            client, [15958, 15959, 15960, 15961, 15962, 15963, 15964]);
+        expect(uri).toBe('http://opcfoundation.org/UA/');
+        expect(version).toMatch(/^1\.05\.\d+$/);
+        expect(publicationDate).toBeInstanceOf(Date);
+        expect(isSubset).toBe(true);
+        expect(idTypes).toEqual([0]);
+        expect(range).toEqual([]);
+        expect(pattern ?? '').toBe('');
     });
 }
 

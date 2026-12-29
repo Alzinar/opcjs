@@ -172,6 +172,7 @@ export class OpcUaServer {
     if (this.addressSpace instanceof AddressSpace) {
       this.addressSpace.setApplicationUri(this.config.applicationUri)
       this.addressSpace.setBuildInfo(this.config)
+      this.addressSpace.wireMaxSessions(() => this.config.maxSessions)
       this.addressSpace.wireConditionRefresh(eventDispatcher.refreshConditions)
       this.addressSpace.wireSubscriptionDiagnostics(() => subscriptionManager.getSamplingIntervalDiagnostics())
     }

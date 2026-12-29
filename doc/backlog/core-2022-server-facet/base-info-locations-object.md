@@ -22,4 +22,4 @@ The server must expose the `Locations` Object as an entry point for different ty
 ## Implementation
 
 **Files**:
-- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates the `Locations` Object (custom NodeId `ns=1;i=7` — the canonical ns=0 NodeId for this Object was not available in this codebase's reference tables) as a `HasComponent` child of `Server`. No location-typed sub-objects are populated yet; this is the entry point only.
+- `pkg/server/src/addressSpace/addressSpace.ts` — creates the `Locations` Object (`i=31915`, a Folder) in the `Objects` Folder. Applications add their locations to it.

@@ -3,6 +3,8 @@
  * the standard AddressSpace structure (Root/Objects/Types folders, the
  * built-in ReferenceType hierarchy, and the Server object).
  *
+ * The values are from the official list, https://github.com/OPCFoundation/UA-Nodeset/blob/latest/Schema/NodeIds.csv
+ *
  * @see OPC UA Part 5, Part 6 §A (NodeIds for well-known Nodes)
  */
 
@@ -27,6 +29,7 @@ export const ReferenceTypeIds = {
   HasOrderedComponent: 49,
   AlwaysGeneratesEvent: 3065,
   HasInterface: 17603,
+  HasAddIn: 17604,
 } as const
 
 /** Well-known Object / entry-point NodeIds (ns=0). */
@@ -63,22 +66,43 @@ export const ObjectIds = {
   Server_VendorServerInfo: 2295,
   Server_ServerRedundancy: 2296,
   Server_EstimatedReturnTime: 12885,
-  Server_LocalTime: 3711,
+  Server_LocalTime: 17634,
+  Server_ServerDiagnostics: 2274,
+  ServerDiagnostics_SamplingIntervalDiagnosticsArray: 2289,
+  ServerDiagnostics_EnabledFlag: 2294,
+  Server_Namespaces: 11715,
+  OPCUANamespaceMetadata: 15957,
+  OPCUANamespaceMetadata_NamespaceUri: 15958,
+  OPCUANamespaceMetadata_NamespaceVersion: 15959,
+  OPCUANamespaceMetadata_NamespacePublicationDate: 15960,
+  OPCUANamespaceMetadata_IsNamespaceSubset: 15961,
+  OPCUANamespaceMetadata_StaticNodeIdTypes: 15962,
+  OPCUANamespaceMetadata_StaticNumericNodeIdRange: 15963,
+  OPCUANamespaceMetadata_StaticStringNodeIdPattern: 15964,
+  Locations: 31915,
   ServerCapabilities_ServerProfileArray: 2269,
   ServerCapabilities_LocaleIdArray: 2271,
   ServerCapabilities_MinSupportedSampleRate: 2272,
   ServerCapabilities_MaxBrowseContinuationPoints: 2735,
-  ServerCapabilities_ModellingRules: 2019,
-  ServerCapabilities_MaxArrayLength: 11549,
-  ServerCapabilities_MaxStringLength: 11550,
+  ServerCapabilities_ModellingRules: 2996,
+  ServerCapabilities_MaxArrayLength: 11702,
+  ServerCapabilities_MaxStringLength: 11703,
   ServerCapabilities_MaxByteStringLength: 12911,
+  ServerCapabilities_AggregateFunctions: 2997,
+  ServerCapabilities_MaxSessions: 24095,
+  ServerCapabilities_MaxSubscriptions: 24096,
+  ServerCapabilities_MaxMonitoredItems: 24097,
+  ServerCapabilities_MaxSubscriptionsPerSession: 24098,
+  ServerCapabilities_MaxMonitoredItemsPerSubscription: 24104,
+  ServerCapabilities_MaxMonitoredItemsQueueSize: 31916,
   ServerCapabilities_OperationLimits: 11704,
   OperationLimits_MaxNodesPerRead: 11705,
-  OperationLimits_MaxNodesPerWrite: 11710,
+  OperationLimits_MaxNodesPerWrite: 11707,
   OperationLimits_MaxNodesPerMethodCall: 11709,
-  OperationLimits_MaxNodesPerBrowse: 11714,
-  OperationLimits_MaxNodesPerRegisterNodes: 11727,
-  OperationLimits_MaxNodesPerTranslateBrowsePathsToNodeIds: 11731,
+  OperationLimits_MaxNodesPerBrowse: 11710,
+  OperationLimits_MaxNodesPerRegisterNodes: 11711,
+  OperationLimits_MaxNodesPerTranslateBrowsePathsToNodeIds: 11712,
+  OperationLimits_MaxMonitoredItemsPerCall: 11714,
 } as const
 
 /** Well-known ObjectType NodeIds (ns=0). */
@@ -87,6 +111,9 @@ export const ObjectTypeIds = {
   FolderType: 61,
   ServerType: 2004,
   ServerCapabilitiesType: 2013,
+  ServerDiagnosticsType: 2020,
+  NamespaceMetadataType: 11616,
+  NamespacesType: 11645,
   BaseInterfaceType: 17602,
   BaseEventType: 2041,
   SystemEventType: 2130,
@@ -110,8 +137,8 @@ export const VariableTypeIds = {
   BaseVariableType: 62,
   BaseDataVariableType: 63,
   PropertyType: 68,
-  OptionSetType: 11488,
-  SelectionListType: 19726,
+  OptionSetType: 11487,
+  SelectionListType: 16309,
 } as const
 
 /** Well-known DataType NodeIds (ns=0). */
@@ -145,8 +172,10 @@ export const DataTypeIds = {
   Integer: 27,
   UInteger: 28,
   Enumeration: 29,
+  IdType: 256,
   IntegerId: 288,
   Duration: 290,
+  NumericRange: 291,
   UtcTime: 294,
   BuildInfo: 338,
   ServerState: 852,
@@ -154,56 +183,4 @@ export const DataTypeIds = {
   LocaleId: 295,
   Argument: 296,
   TimeZoneDataType: 8912,
-} as const
-
-/**
- * Custom (server-vendor-specific) NodeIds allocated in namespace 1 for
- * entities that OPC UA does not assign a standard numeric NodeId to
- * (e.g. `MaxSessions`, which the spec leaves vendor-defined), or for
- * well-known types whose canonical ns=0 NodeId was not available in this
- * codebase's reference tables (`HasAddIn`, `Server_Namespaces`,
- * `NamespaceMetadataType`).
- *
- * `ns=1;i=1` through `i=3` are already used by `ServerView`, `Ping`, and
- * `FullArrayOnlyArray` (see `AddressSpace.populateCoreStructure()`); this
- * map starts at `i=4` to avoid colliding with them.
- */
-export const CustomIds = {
-  ServerCapabilities_MaxSessions: 4,
-  HasAddInReferenceType: 5,
-  DemoInterfaceType: 6,
-  Server_Locations: 7,
-  Server_Namespaces: 8,
-  NamespaceMetadata_Opcua: 9,
-  NamespaceMetadata_Opcua_NamespaceUri: 10,
-  NamespaceMetadata_Opcua_IsNamespaceSubset: 11,
-  NamespaceMetadata_Server: 12,
-  NamespaceMetadata_Server_NamespaceUri: 13,
-  NamespaceMetadata_Server_IsNamespaceSubset: 14,
-  ConstantDemoVariable: 15,
-  TemperatureDemoVariable: 16,
-  TemperatureEngineeringUnitsProperty: 17,
-  PriceDemoVariable: 18,
-  PriceCurrencyUnitProperty: 19,
-  StatusFlagsDemoVariable: 20,
-  StatusFlagsOptionSetValuesProperty: 21,
-  SelectionListDemoVariable: 22,
-  SelectionListSelectionsProperty: 23,
-  SelectionListSelectionDescriptionsProperty: 24,
-  TrafficLightDemoVariable: 25,
-  TrafficLightValueAsTextProperty: 26,
-  DefaultInstanceBrowseNameProperty: 27,
-  // Embedded DataChange Subscription 2022 Server Facet: ServerCapabilities /
-  // OperationLimits subscription-related variables (Part 5 §6.3.2 / §6.3.11
-  // mark these Optional and vendor-configured; no fixed ns=0 NodeId to reuse).
-  ServerCapabilities_MaxSubscriptions: 28,
-  ServerCapabilities_MaxMonitoredItems: 29,
-  ServerCapabilities_MaxSubscriptionsPerSession: 30,
-  ServerCapabilities_MaxMonitoredItemsPerSubscription: 31,
-  OperationLimits_MaxMonitoredItemsPerCall: 32,
-  ServerCapabilities_AggregateFunctions: 33,
-  ServerCapabilities_MaxMonitoredItemsQueueSize: 34,
-  Server_ServerDiagnostics: 35,
-  ServerDiagnostics_EnabledFlag: 36,
-  ServerDiagnostics_SamplingIntervalDiagnosticsArray: 37,
 } as const
