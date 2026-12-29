@@ -1,5 +1,5 @@
 import { expect, vi } from 'vitest';
-import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
+import { Client, ConfigurationClient, UserIdentity, type ValueSubscriptionCallback } from 'opcjs-client';
 import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, type DataValue, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, type QualifiedName, type ServerStatusDataType, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
@@ -997,6 +997,48 @@ export async function verifyReadMultipleNodes(endpointUrl: string): Promise<void
         expect(results[0].statusCode).toBe(StatusCode.Good);
         expect(results[1].statusCode).toBe(StatusCode.BadNodeIdUnknown);
     });
+}
+
+/** The client reads more nodes than the server may accept in one request (OPC 10000-5 §6.3.11). */
+export async function verifyLargeRead(endpointUrl: string): Promise<void> {
+    const client = await createClientFor(endpointUrl);
+    try {
+        await client.connect();
+        const isUnknown = (index: number): boolean => index % 7 === 0;
+        const ids = Array.from({ length: 2_500 }, (_, index) => (isUnknown(index) ? UNKNOWN_NODE : CURRENT_TIME));
+
+        const results = await client.read(ids);
+
+        expect(results.map(({ statusCode }) => statusCode)).toEqual(
+            ids.map((_, index) => (isUnknown(index) ? StatusCode.BadNodeIdUnknown : StatusCode.Good)));
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/**
+ * The client monitors more nodes than the server may accept in one request.
+ *
+ * @param maxItems - Number of items that the server allows in one subscription.
+ */
+export async function verifyLargeSubscription(endpointUrl: string, maxItems = Infinity): Promise<void> {
+    const client = await createClientFor(endpointUrl);
+    try {
+        await client.connect();
+        const ids = new Array<NodeId>(1_500).fill(CURRENT_TIME);
+        const onValues = vi.fn<ValueSubscriptionCallback>();
+        const { failedItems } = await client.subscribe(ids, onValues, { requestedPublishingInterval: 100 });
+
+        const failedCount = Math.max(0, ids.length - maxItems);
+        expect(failedItems.map(({ statusCode }) => statusCode)).toEqual(
+            new Array(failedCount).fill(StatusCode.BadTooManyMonitoredItems));
+        await vi.waitFor(() => {
+            const reportedCount = onValues.mock.calls.reduce((sum, [values]) => sum + values.length, 0);
+            expect(reportedCount).toBeGreaterThanOrEqual(ids.length - failedCount);
+        }, { timeout: 10_000 });
+    } finally {
+        await client.disconnect();
+    }
 }
 
 /** Reads `ServerArray` with `timestampsToReturn` and asserts which timestamps are (not) returned. */

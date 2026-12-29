@@ -15,6 +15,8 @@ import {
   MessageSecurityModeEnum,
   NodeId,
   PublishResponse,
+  ReadRequest,
+  ReadResponse,
   uaInt32,
   Variant,
   type IOpcType,
@@ -76,6 +78,13 @@ const createChannel = (
         const response = new DeleteSubscriptionsResponse()
         response.results = request.subscriptionIds.map(() => good)
         response.responseHeader = { serviceResult: good } as DeleteSubscriptionsResponse['responseHeader']
+        return response
+      }
+
+      if (request instanceof ReadRequest) {
+        const response = new ReadResponse()
+        response.results = []
+        response.responseHeader = { serviceResult: good } as ReadResponse['responseHeader']
         return response
       }
 

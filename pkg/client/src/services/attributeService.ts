@@ -4,14 +4,19 @@ import {
 } from 'opcjs-base'
 
 import { AttrIdValue } from './attributeServiceAttributes.js'
+import { MAX_NODES_PER_READ_NODE_ID, OperationLimit } from './operationLimit.js'
 import { ServiceBase } from './serviceBase.js'
+
+type ReadResult = { statusCode: number, value: unknown, diagnosticInfo?: DiagnosticInfo }
 
 // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.10.2
 export class AttributeService extends ServiceBase {
     private logger = getLogger("services.AttributeService");
+    private readonly readLimit: OperationLimit;
 
     /**
      * Reads the Value attribute of one or more Nodes (OPC UA Part 4, Section 5.10.2).
+     * Sends several requests one after another if the server does not accept as many Nodes in one.
      * @param nodeIds - NodeIds of the Nodes to read.
      * @param maxAge - Maximum age of the cached value in milliseconds the server may return. 0 = always current value.
      * @param timestampsToReturn - Which timestamps to include in results. Default: Source.
@@ -24,7 +29,27 @@ export class AttributeService extends ServiceBase {
         timestampsToReturn: TimestampsToReturnEnum = TimestampsToReturnEnum.Source,
         returnDiagnostics = 0,
         requestHandle?: number,
-    ): Promise<{ statusCode: number, value: unknown, diagnosticInfo?: DiagnosticInfo }[]> {
+    ): Promise<ReadResult[]> {
+        const parts = await this.readLimit.split(nodeIds, requestHandle);
+        const results: ReadResult[][] = [];
+        for (const part of parts) {
+            const partResults = await this.readNodes(part, maxAge, timestampsToReturn, returnDiagnostics, requestHandle);
+            // Otherwise, the results of the following parts would belong to the wrong Nodes.
+            if (parts.length > 1 && partResults.length !== part.length) {
+                throw new Error(`ReadRequest failed: ${partResults.length} results for ${part.length} Nodes`);
+            }
+            results.push(partResults);
+        }
+        return results.flat();
+    }
+
+    private async readNodes(
+        nodeIds: NodeId[],
+        maxAge: number,
+        timestampsToReturn: TimestampsToReturnEnum,
+        returnDiagnostics: number,
+        requestHandle?: number,
+    ): Promise<ReadResult[]> {
         const readValueIds = nodeIds.map(ni => {
             const readValueId = new ReadValueId();
             readValueId.nodeId = ni;
@@ -45,7 +70,7 @@ export class AttributeService extends ServiceBase {
 
         this.checkServiceResult(response.responseHeader?.serviceResult, 'ReadRequest')
 
-        const results = new Array<{ statusCode: number, value: unknown, diagnosticInfo?: DiagnosticInfo }>();
+        const results = new Array<ReadResult>();
         const diagInfos = response.diagnosticInfos ?? []
         for (let i = 0; i < (response.results ?? []).length; i++) {
             const dataValue = response.results[i]
@@ -96,5 +121,6 @@ export class AttributeService extends ServiceBase {
 
     constructor(authToken: NodeId, secureChannel: ISecureChannel) {
         super(authToken, secureChannel);
+        this.readLimit = new OperationLimit(authToken, secureChannel, MAX_NODES_PER_READ_NODE_ID);
     }
 }

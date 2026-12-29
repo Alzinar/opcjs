@@ -144,6 +144,7 @@ no manual server setup is required.
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
 | monitored items | `verifyInvalidItems`, `verifyQueueOverflow`, `verifyMonitoringModes`, `verifyTriggering`, `verifyItemTimestamps`, `verifyFailedItems` in `monitoredItems.ts` | Errors of single items, full queues with both discard policies, monitoring modes, triggering, timestamps; the client lists refused items |
 | subscribe | `verifySubscribeChangingNumber` | Data-change subscription on `Integer` |
+| large requests | `verifyLargeRead`, `verifyLargeSubscription` | The client splits requests with more operations than the server accepts in one |
 | detect shutdown | `verifyDetectShutdown`, `verifyReadShutdownAnnouncement`, `verifyReconnectAfterShutdown` (the last two opcjs only: the other servers reject every request while they shut down) | ServerStatus shutdown announcement with remaining time and reason, and reconnect, at the `EstimatedReturnTime` or after the configured delay |
 | common address space | `verifyCommonAddressSpaceOf` | Every node of the table above |
 | control channel | `verifyControlChannel`, `verifySessionLimit`, `verifySessionTimeout` | Session tracking, namespaces, session limit and timeout |

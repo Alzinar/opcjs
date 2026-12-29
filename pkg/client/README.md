@@ -142,6 +142,16 @@ If there is no new connection, requests reject with a `ChannelClosedError`, whos
 
 The first `connect()` is not repeated: it rejects at once if there is no connection.
 
+### Large requests
+
+Servers limit how many operations one request may contain, and refuse larger ones with `BadTooManyOperations`. The client therefore splits the requests of `read()`, `subscribe()` and `subscribeEvent()` according to `MaxNodesPerRead` and `MaxMonitoredItemsPerCall` of the server (OPC UA Part 5 §6.3.11), and returns the results as if it was one request:
+
+- It reads the limit once per session, before the first request with more than one operation. If the server does not report a limit, nothing is split.
+- The requests are sent one after another, so the values of a large `read()` are not all from the same moment.
+- If one of them fails, the whole call fails. `subscribe()` then deletes the subscription again.
+- All requests of a `read()` have the same `requestHandle`. `cancel()` ends the one that the server is working on; the rest is not sent.
+- Other limits still apply: nodes beyond the number of monitored items that the server allows in a subscription are listed in `failedItems`, and `subscribeEvent()` rejects.
+
 ### Server shutdown detection
 
 The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/EstimatedReturnTime` and reconnects at that time (Base Info Client Estimated Return Time, OPC UA Part 5 §6.3.1). If the server knows no estimate (`MinDateTime`), or the time cannot be read, the client waits for `shutdownReconnectDelayMs` instead (default: 5 000 ms). Until then, only a request makes it connect.
@@ -181,6 +191,8 @@ const [result] = await client.read([NodeId.newNumeric(0, 2258)])
 // result.statusCode     — OPC UA StatusCode
 // result.diagnosticInfo — populated when returnDiagnostics > 0
 ```
+
+Any number of nodes can be passed, see [Large requests](#large-requests).
 
 ### `client.getSelectionList(nodeId): Promise<SelectionList | null>`
 
