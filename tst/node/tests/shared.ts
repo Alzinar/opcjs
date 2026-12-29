@@ -654,6 +654,7 @@ const INTEGER = NodeId.newString(2, 'Integer');
 const UNKNOWN_NODE = NodeId.newString(2, 'DoesNotExist');
 const SERVER_ARRAY = NodeId.newNumeric(0, 2254);
 const NAMESPACE_ARRAY = NodeId.newNumeric(0, 2255);
+const CURRENT_TIME = NodeId.newNumeric(0, 2258);
 
 /** Runs `action` with a connected {@link RawClient} and disconnects it afterwards. */
 export async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
@@ -670,7 +671,7 @@ export async function withRawClient(endpointUrl: string, action: (client: RawCli
  * Returns the service result of a request. A failed service may be answered with a ServiceFault
  * (uaNet1; `issueServiceRequest` rejects) or with the regular response type (opcjs-server).
  */
-async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResult?: number } }>): Promise<number | undefined> {
+export async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResult?: number } }>): Promise<number | undefined> {
     try {
         return (await request).responseHeader?.serviceResult;
     } catch (error) {
@@ -748,6 +749,22 @@ export async function verifyReadNamespaceArray(endpointUrl: string): Promise<voi
         expect(results).toHaveLength(1);
         expect(results[0].statusCode).toBe(StatusCode.Good);
         expect(results[0].value?.value).toContain('http://opcfoundation.org/UA/');
+    });
+}
+
+/** Reads `Server/ServerStatus/CurrentTime` twice (OPC 10000-5 §12.10). Server and client run on the same computer. */
+export async function verifyReadCurrentTime(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const readTime = async (): Promise<number> => {
+            const [result] = await client.read([CURRENT_TIME]);
+            expect(result.statusCode).toBe(StatusCode.Good);
+            expect(result.value?.value).toBeInstanceOf(Date);
+            return (result.value?.value as Date).getTime();
+        };
+        const first = await readTime();
+        expect(Math.abs(first - Date.now())).toBeLessThan(5_000);
+        // The .NET servers may update the value only once per second.
+        await vi.waitFor(async () => expect(await readTime()).toBeGreaterThan(first), { timeout: 5_000, interval: 100 });
     });
 }
 

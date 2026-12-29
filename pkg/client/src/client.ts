@@ -97,9 +97,6 @@ const HAS_PROPERTY_REF_TYPE_ID = NodeId.newNumeric(0, 46)
  * A server that sends MinDateTime for EstimatedReturnTime does not expect to restart.
  */
 const OPC_UA_MIN_DATE_TIME_MS = -11_644_473_600_000
-/** Subscriptions end with their Session, unless they are transferred (OPC UA Part 4, §5.7.4.1). */
-const SESSION_REPLACED_MESSAGE =
-  'The server did not keep the Session of the client, so its subscriptions are lost'
 /** How long closing a connection may wait for the server, in milliseconds. */
 const CLOSE_TIMEOUT_MS = 5_000
 
@@ -221,8 +218,9 @@ export class Client {
    *   announced that it will not restart (after `onPermanentShutdown`). Refusals that may be
    *   temporary, e.g. `BadTooManySessions`, do not end the reconnects. Called once each time the
    *   client stops; the next request still tries to connect once.
-   * - `affected: 'subscriptions'`: the server does not have these subscriptions any more, or does not
-   *   report anything for them. The connection itself works, or is being restored.
+   * - `affected: 'subscriptions'`: the server does not have these subscriptions any more, did not
+   *   transfer them to a new Session of the client, or does not report anything for them. The
+   *   connection itself works, or is being restored.
    *
    * It is not called after `disconnect()`, nor if `connect()` itself fails. `connect()` and
    * `subscribe()` may be called from within the callback. Without a callback, the client logs an
@@ -451,8 +449,9 @@ export class Client {
     )
     attempts.throwIfStopped()
     this.session = session
-    this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
+    this.subscriptionHandler?.handleSessionReplaced()
     this.initServices()
+    this.subscriptionHandler?.restartPublishLoop()
     this.logger.info('Session refreshed.')
   }
 
@@ -841,8 +840,7 @@ export class Client {
           this.secureChannelFacade = sc
           this.transport = transport
           if (session.getAuthToken() !== previous?.getAuthToken()) {
-            // The subscriptions belong to the previous Session, and the client cannot transfer them.
-            this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
+            this.subscriptionHandler?.handleSessionReplaced()
           }
         } catch (error) {
           // Do not keep a channel to a server whose identity could not be verified.

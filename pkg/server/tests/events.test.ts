@@ -48,6 +48,7 @@ import type { Session } from '../src/sessions/session.js'
 import { EVENT_QUEUE_SIZE } from '../src/subscription/eventMonitoredItem.js'
 import { SubscriptionManager } from '../src/subscription/subscriptionManager.js'
 import { OpcUaServer } from '../src/opcUaServer.js'
+import { makeOwner } from './subscriptionOwner.js'
 
 const ns0 = (id: number): NodeId => NodeId.newNumeric(0, id)
 const id = (name: string): NodeId => NodeId.newString(1, name)
@@ -71,7 +72,7 @@ function makeStack() {
   addressSpace.wireConditionRefresh(dispatcher.refreshConditions)
   const subscribe = (maxNotificationsPerPublish = 0) =>
     manager.createSubscription({
-      ownerAuthToken: authToken,
+      owner: makeOwner(authToken),
       requestedPublishingInterval: 50,
       requestedMaxKeepAliveCount: 1000,
       requestedLifetimeCount: 10_000,

@@ -14,6 +14,8 @@ import {
   SetPublishingModeRequest,
   SetPublishingModeResponse,
   StatusCode,
+  TransferSubscriptionsRequest,
+  TransferSubscriptionsResponse,
   getLogger,
 } from 'opcjs-base'
 
@@ -31,6 +33,7 @@ import { makeResponseHeader } from './responseHeader.js'
  *  - Publish  (long-poll; returns a Promise that resolves when the server has
  *    a notification or keep-alive to send)
  *  - Republish (returns a retained NotificationMessage or `Bad_MessageNotAvailable`)
+ *  - TransferSubscriptions
  *
  * The service does not touch transport — all responses are returned to the
  * dispatcher which forwards them through the secure channel.
@@ -50,7 +53,7 @@ export class SubscriptionService {
   ): CreateSubscriptionResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const subscription = this.subscriptionManager.createSubscription({
-      ownerAuthToken: session.authenticationToken,
+      owner: session,
       requestedPublishingInterval: request.requestedPublishingInterval,
       requestedMaxKeepAliveCount: request.requestedMaxKeepAliveCount,
       requestedLifetimeCount: request.requestedLifetimeCount,
@@ -158,6 +161,23 @@ export class SubscriptionService {
       ids.length === 0 ? StatusCode.BadNothingToDo : StatusCode.Good,
     )
     response.results = results
+    response.diagnosticInfos = []
+    return response
+  }
+
+  // ── TransferSubscriptions ─────────────────────────────────────────────
+
+  /** Moves Subscriptions of other Sessions of the same client to `session` (Part 4 §5.14.7). */
+  transferSubscriptions(request: TransferSubscriptionsRequest, session: Session): TransferSubscriptionsResponse {
+    const ids = request.subscriptionIds ?? []
+    const response = new TransferSubscriptionsResponse()
+    response.responseHeader = makeResponseHeader(
+      request.requestHeader?.requestHandle ?? 0,
+      ids.length === 0 ? StatusCode.BadNothingToDo : StatusCode.Good,
+    )
+    response.results = ids.map(id =>
+      this.subscriptionManager.transferSubscription(id, session, request.sendInitialValues),
+    )
     response.diagnosticInfos = []
     return response
   }

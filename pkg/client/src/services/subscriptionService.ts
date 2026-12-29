@@ -3,6 +3,7 @@ import {
     DeleteSubscriptionsResponse, getLogger, ISecureChannel, NodeId, NotificationMessage, PublishRequest, PublishResponse,
     RepublishRequest, RepublishResponse,
     StatusCode, StatusCodeToString, SubscriptionAcknowledgement,
+    TransferResult, TransferSubscriptionsRequest, TransferSubscriptionsResponse,
 } from "opcjs-base";
 import { ServiceBase } from "./serviceBase";
 import { SubscriptionOptions } from "./subscriptionOptions";
@@ -104,6 +105,25 @@ export class SubscriptionService extends ServiceBase {
 
         this.checkServiceResult(response.responseHeader?.serviceResult, 'RepublishRequest')
         return response.notificationMessage
+    }
+
+    /**
+     * Moves subscriptions of another Session to this one (OPC UA Part 4, Section 5.14.7). The server
+     * only reports what has changed since then, or was not delivered before.
+     *
+     * @returns The result for each of the `subscriptionIds`.
+     */
+    async transferSubscriptions(subscriptionIds: number[]): Promise<TransferResult[]> {
+        const request = new TransferSubscriptionsRequest()
+        request.requestHeader = this.createRequestHeader()
+        request.subscriptionIds = subscriptionIds
+        request.sendInitialValues = false
+
+        this.logger.debug('Sending TransferSubscriptionsRequest...')
+        const response = await this.secureChannel.issueServiceRequest(request) as TransferSubscriptionsResponse
+
+        this.checkServiceResult(response.responseHeader?.serviceResult, 'TransferSubscriptionsRequest')
+        return response.results ?? []
     }
 
     constructor(authToken: NodeId, secureChannel: ISecureChannel) {

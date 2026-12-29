@@ -29,6 +29,7 @@ import { DataTypeIds, ReferenceTypeIds } from '../src/addressSpace/wellKnownIds.
 import { MonitoredItemService } from '../src/services/monitoredItemService.js'
 import { MonitoredItem } from '../src/subscription/monitoredItem.js'
 import { SubscriptionManager } from '../src/subscription/subscriptionManager.js'
+import { makeOwner } from './subscriptionOwner.js'
 
 const { Status, StatusValue, StatusValueTimestamp } = DataChangeTriggerEnum
 const { None, Absolute, Percent } = DeadbandTypeEnum
@@ -71,7 +72,7 @@ function makeStack(initial: Variant = Variant.newFrom(uaDouble(0)), dataType: nu
   }
   const manager = new SubscriptionManager(addressSpace)
   const subscription = manager.createSubscription({
-    ownerAuthToken: authToken,
+    owner: makeOwner(authToken),
     requestedPublishingInterval: 100,
     requestedMaxKeepAliveCount: 5,
     requestedLifetimeCount: 100,

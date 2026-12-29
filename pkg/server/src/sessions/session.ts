@@ -31,6 +31,8 @@ export type Session = {
   ephemeralKey?: EphemeralKeyPair
   /** Name of the user; undefined if the user is anonymous or has not logged in yet. */
   userName?: string
+  /** URI of the client application as it was stated, verified with its certificate on a secured channel. */
+  readonly clientApplicationUri: string
   /** Policy, mode and certificates of the secure channel that created this session. */
   readonly security: ChannelSecurity
   /** Negotiated session timeout in milliseconds. */

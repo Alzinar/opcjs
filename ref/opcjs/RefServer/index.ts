@@ -87,6 +87,9 @@ async function executeCommand(
     case 'CloseSessions':
       server.closeAllSessions();
       return '';
+    case 'ExpireSessions':
+      server.closeAllSessions({ deleteSubscriptions: false });
+      return '';
     case 'SessionCount':
       return String(server.sessionCount);
     case 'WriteCount':

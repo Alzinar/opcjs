@@ -87,6 +87,9 @@ internal sealed class ControlServer(
             case ["CloseSessions"]:
                 await server.CloseSessions();
                 return string.Empty;
+            case ["ExpireSessions"]:
+                await server.ExpireSessions();
+                return string.Empty;
             case ["SessionCount"]:
                 return server.SessionCount.ToString();
             case ["WriteCount"]:

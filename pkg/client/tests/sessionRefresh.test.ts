@@ -59,7 +59,7 @@ function setupClientMocks(client: Client) {
   c.methodService = methodService
   c.subscriptionHandler = {
     subscribe: vi.fn(),
-    dropLostSubscriptions: vi.fn(),
+    handleSessionReplaced: vi.fn(),
     restartPublishLoop: vi.fn(),
     stop: vi.fn(),
   }

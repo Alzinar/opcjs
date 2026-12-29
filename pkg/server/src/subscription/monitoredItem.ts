@@ -85,8 +85,8 @@ export class MonitoredItem {
   private readonly indexRange?: string
   private settings: MonitoredItemSettings
   private mode: MonitoringModeEnum
-  /** Last value that was queued, for the detection of changes. */
-  private lastValue?: DataValue
+  /** Last value that was queued, for the detection of changes and {@link repeatLastValue}. */
+  private lastSample?: Sample
   private readonly queue: Sample[] = []
   /** Number of values at the start of the queue that are reported although the mode is `Sampling`. */
   private releasedCount = 0
@@ -123,7 +123,7 @@ export class MonitoredItem {
     this.releasedCount = 0
     if (mode === MonitoringModeEnum.Disabled) {
       this.queue.length = 0
-      this.lastValue = undefined
+      this.lastSample = undefined
       this.semanticsChangedPending = false
     }
   }
@@ -152,13 +152,14 @@ export class MonitoredItem {
       applyIndexRange(this.addressSpace.read(this.nodeId, this.attributeId), this.indexRange),
     )
     const { detector = DataChangeDetector.default } = this.settings
-    if (!this.semanticsChangedPending && !detector.hasChanged(this.lastValue, dataValue)) {
+    if (!this.semanticsChangedPending && !detector.hasChanged(this.lastSample?.dataValue, dataValue)) {
       return false
     }
-    this.lastValue = dataValue
+    const time = new Date()
+    this.lastSample = { dataValue, time }
     this.queue.push({
       dataValue: this.semanticsChangedPending ? addStatusBits(dataValue, SEMANTICS_CHANGED_BIT) : dataValue,
-      time: new Date(),
+      time,
     })
     this.semanticsChangedPending = false
     this.discardExcess()
@@ -168,6 +169,16 @@ export class MonitoredItem {
   /** Lets the values in the queue be reported although the mode is `Sampling` (triggering, §5.13.1.6). */
   release(): void {
     this.releasedCount = this.queue.length
+  }
+
+  /**
+   * Queues the last value again, unless there is a value to report anyway. For clients that take over
+   * the Subscription and need the current values (`TransferSubscriptions`, §5.14.7.2).
+   */
+  repeatLastValue(): void {
+    if (this.mode === MonitoringModeEnum.Reporting && this.queue.length === 0 && this.lastSample !== undefined) {
+      this.queue.push(this.lastSample)
+    }
   }
 
   /** Whether there are values to report. */

@@ -110,12 +110,12 @@ Retries begin after `minReconnectDelayMs`; the delay doubles up to `maxReconnect
 
 If the server rejects the Hello message (OPC 10000-6 §7.1.2.5), the attempt is repeated after 2 seconds. After 10 rejections in a row the client gives up: waiting and later requests fail with a `HelloRejectedError` until `connect()` is called.
 
-A new session has no subscriptions. The client then forgets the previous ones and calls `onRecoveryFailed`, instead of sending Publish requests that can only fail. It does the same if a `StatusChangeNotification` ends a subscription, and if the server answers Publish with `Bad_NoSubscription` or another error that is not temporary, e.g. `Bad_ServiceUnsupported`. After `Bad_TooManyPublishRequests` it continues with fewer Publish requests at a time (§5.14.5.3).
+A new session has no subscriptions, so the client transfers the previous ones to it (`TransferSubscriptions` with `sendInitialValues = false`, §5.14.7). Then, as after every reconnect, it requests lost messages (`Republish`) before it publishes again (§6.7). If the server does not transfer a subscription, the client forgets it and calls `onRecoveryFailed`, instead of sending Publish requests that can only fail. It does the same if a `StatusChangeNotification` ends a subscription, and if the server answers Publish with `Bad_NoSubscription` or another error that is not temporary, e.g. `Bad_ServiceUnsupported`. After `Bad_TooManyPublishRequests` it continues with fewer Publish requests at a time (§5.14.5.3).
 
 ## Backlog
 
 - [ ] Configurable delay after a rejected Hello message (currently 2 seconds).
-- [ ] Call `Republish` after a reconnect, and `TransferSubscriptions` for a new session (OPC 10000-4 §6.7).
+- [x] Call `Republish` after a reconnect, and `TransferSubscriptions` for a new session (OPC 10000-4 §6.7).
 - [ ] Restore MonitoredItems after a full session re-creation.
 
 ## Related Conformance Units

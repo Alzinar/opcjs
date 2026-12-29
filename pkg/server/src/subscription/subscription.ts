@@ -19,6 +19,7 @@ import { AttributeId } from '../addressSpace/node.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import type { ServerEvent } from '../events/serverEvent.js'
 import { makeResponseHeader } from '../services/responseHeader.js'
+import type { Session } from '../sessions/session.js'
 import { EventMonitoredItem, type EventMonitoredItemArgs } from './eventMonitoredItem.js'
 import { MonitoredItem, type MonitoredItemArgs, type MonitoredItemSettings } from './monitoredItem.js'
 import { answer, type PendingPublishRequest, type Publisher, type PublishRequestQueue } from './publishRequestQueue.js'
@@ -38,6 +39,15 @@ const MAX_KEEP_ALIVE_COUNT = Math.floor(MAX_LIFETIME_COUNT / 3)
 const RETAINED_MESSAGES_PER_REQUEST = 2
 
 const MAX_SEQUENCE_NUMBER = 0xffff_ffff
+
+/**
+ * What a Subscription has to know about its Session. It outlives the Session, so that another one of
+ * the same client can take it over.
+ */
+export type SubscriptionOwner = Pick<
+  Session,
+  'authenticationToken' | 'userName' | 'clientApplicationUri' | 'security'
+>
 
 /**
  * Server-side state for a single OPC UA Subscription.
@@ -85,8 +95,8 @@ export class Subscription implements Publisher {
 
   constructor(
     public readonly subscriptionId: number,
-    /** authenticationToken of the session that owns this subscription. */
-    public readonly ownerAuthToken: string,
+    /** Session that the Subscription belongs to, or belonged to if it has ended. */
+    private currentOwner: SubscriptionOwner,
     /** Revised publishingInterval (ms). Mutable — {@link modify} may re-arm the timer. */
     public revisedPublishingInterval: number,
     public revisedMaxKeepAliveCount: number,
@@ -95,7 +105,7 @@ export class Subscription implements Publisher {
     private publishingEnabled: boolean,
     public priority: number,
     /** Publish requests of the Session, shared with its other Subscriptions. */
-    private readonly publishQueue: PublishRequestQueue,
+    private publishQueue: PublishRequestQueue,
     private readonly addressSpace: IAddressSpace,
     /** Invoked when the subscription lifetime expires; the manager removes us. */
     private readonly onExpired: (subscriptionId: number) => void,
@@ -152,6 +162,51 @@ export class Subscription implements Publisher {
     if (!this.isLate) {
       // What did not fit into the last message is not sent before the next cycle (§5.14.1.2, row 19).
       this.publishQueue.stopWaiting(this)
+    }
+  }
+
+  /** Session that the Subscription belongs to, or belonged to if it has ended. */
+  get owner(): SubscriptionOwner {
+    return this.currentOwner
+  }
+
+  /** authenticationToken of {@link owner}. */
+  get ownerAuthToken(): string {
+    return this.currentOwner.authenticationToken.toString()
+  }
+
+  /** Sequence numbers of the messages that the client can request again. */
+  get availableSequenceNumbers(): number[] {
+    return this.retained.map(message => message.sequenceNumber)
+  }
+
+  /**
+   * Continues in another Session (`TransferSubscriptions`, Part 4 §5.14.7). Whatever is due is sent
+   * with the next publishing cycle.
+   *
+   * @param publishQueue - Publish requests of that Session.
+   */
+  transferTo(owner: SubscriptionOwner, publishQueue: PublishRequestQueue): void {
+    this.publishQueue.stopWaiting(this)
+    this.currentOwner = owner
+    this.publishQueue = publishQueue
+    this.isLate = false
+    this.resetLifetime()
+  }
+
+  /** Creates the message that tells the previous Session that the Subscription was transferred. */
+  createTransferNotice(): PublishResponse {
+    // The number is not used up, as the client that continues must not miss a message.
+    const response = this.createStatusChange(StatusCode.GoodSubscriptionTransferred, this.nextSequenceNumber)
+    response.availableSequenceNumbers = []
+    response.moreNotifications = false
+    return response
+  }
+
+  /** Reports the last value of all items that would not report one anyway. */
+  repeatLastValues(): void {
+    for (const item of this.monitoredItems.values()) {
+      if (item instanceof MonitoredItem) item.repeatLastValue()
     }
   }
 
@@ -412,7 +467,7 @@ export class Subscription implements Publisher {
   /** Ends the Subscription because the client seems to be gone, but tells it in case it is not. */
   private expire(): void {
     this.logger.warn(`Subscription ${this.subscriptionId} lifetime expired`)
-    this.publishQueue.sendStatusChange(this.createStatusChange(StatusCode.BadTimeout))
+    this.publishQueue.sendStatusChange(this.createStatusChange(StatusCode.BadTimeout, this.takeSequenceNumber()))
     this.onExpired(this.subscriptionId)
   }
 
@@ -484,7 +539,7 @@ export class Subscription implements Publisher {
     const response = new PublishResponse()
     response.responseHeader = makeResponseHeader(0)
     response.subscriptionId = this.subscriptionId
-    response.availableSequenceNumbers = this.retained.map(m => m.sequenceNumber)
+    response.availableSequenceNumbers = this.availableSequenceNumbers
     response.moreNotifications = this.hasPendingNotifications()
     response.notificationMessage = message
     response.results = []
@@ -492,12 +547,12 @@ export class Subscription implements Publisher {
     return response
   }
 
-  private createStatusChange(status: StatusCode): PublishResponse {
+  private createStatusChange(status: StatusCode, sequenceNumber: number): PublishResponse {
     const notification = new StatusChangeNotification()
     notification.status = status
     notification.diagnosticInfo = new DiagnosticInfo()
     return this.buildPublishResponse(
-      this.createMessage(this.takeSequenceNumber(), [ExtensionObject.newBinary(notification)]),
+      this.createMessage(sequenceNumber, [ExtensionObject.newBinary(notification)]),
     )
   }
 }

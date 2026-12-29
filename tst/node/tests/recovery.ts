@@ -198,7 +198,7 @@ export async function verifyRejectedHelloReported(endpointUrl: string, control: 
     });
 }
 
-/** Subscriptions end with their Session. The application can create them again when it is told. */
+/** Subscriptions that the server has deleted with their Session cannot be transferred. The application can create them again when it is told. */
 export async function verifyLostSubscriptionsReported(endpointUrl: string, control: ControlCommand): Promise<void> {
     await withClient(endpointUrl, control, () => undefined, async (client, failures) => {
         const options = { requestedPublishingInterval: 100 };

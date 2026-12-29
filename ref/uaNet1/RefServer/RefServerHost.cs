@@ -136,14 +136,22 @@ internal sealed class RefServerHost : StandardServer
     /// </summary>
     public async Task CloseSessions()
     {
-        foreach (ISession session in ServerInternal.SessionManager.GetSessions())
-        {
-            var context = new OperationContext(session, DiagnosticsMasks.None);
-            ServerInternal.CloseSession(context, session.Id, deleteSubscriptions: true);
-        }
+        CloseSessions(deleteSubscriptions: true);
         foreach (ISubscription subscription in ServerInternal.SubscriptionManager.GetSubscriptions())
         {
             await ServerInternal.DeleteSubscriptionAsync(subscription.Id);
+        }
+    }
+
+    /// <summary>Closes every session like after its timeout: the subscriptions stay until their lifetime ends.</summary>
+    public void ExpireSessions() => CloseSessions(deleteSubscriptions: false);
+
+    private void CloseSessions(bool deleteSubscriptions)
+    {
+        foreach (ISession session in ServerInternal.SessionManager.GetSessions())
+        {
+            var context = new OperationContext(session, DiagnosticsMasks.None);
+            ServerInternal.CloseSession(context, session.Id, deleteSubscriptions);
         }
     }
 

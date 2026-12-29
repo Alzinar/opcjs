@@ -19,8 +19,9 @@ import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMoni
 import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { type ChannelSettings, interoperableAesGcmPolicies, rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { verifySubscriptionTransferred, verifyTransferRefused } from './transferSubscriptions.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadCurrentTime, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { describeTcp } from './tcp.js';
 import { hasTcpSockets, redialsAfterTlsHello, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
 
@@ -316,9 +317,27 @@ describe('forced disconnect', () => {
   });
 });
 
+describe('transferring subscriptions', () => {
+  it('is refused for unknown subscriptions and those of other users', async () => {
+    await verifyTransferRefused(endpointUrl);
+  });
+
+  it('lets the client keep its subscription if its session has expired', async () => {
+    await verifySubscriptionTransferred(endpointUrl, control, { isConnectionLost: false });
+  }, 20_000);
+
+  it('lets the client keep its subscription if its session has expired while it was disconnected', async () => {
+    await verifySubscriptionTransferred(endpointUrl, control, { isConnectionLost: true });
+  }, 20_000);
+});
+
 describe('attribute read', () => {
   it('reads NamespaceArray', async () => {
     await verifyReadNamespaceArray(endpointUrl);
+  });
+
+  it('reads CurrentTime', async () => {
+    await verifyReadCurrentTime(endpointUrl);
   });
 
   it('reads ServerArray', async () => {

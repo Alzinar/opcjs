@@ -27,6 +27,7 @@ function makeSession(): Session {
     authenticationToken: new NodeId(0, 2),
     clientNonce: new Uint8Array(0),
     serverNonce: new Uint8Array(32),
+    clientApplicationUri: '',
     security: ChannelSecurity.none,
     revisedTimeoutMs: 60_000,
     boundChannelId: 1,

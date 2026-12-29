@@ -89,12 +89,14 @@ export class SessionManager {
    * @param requestedTimeoutMs - client-requested session timeout in milliseconds
    * @param security - security of that channel
    * @param nonces - nonces of the CreateSession request and response
+   * @param clientApplicationUri - URI of the client application
    */
   createSession(
     channelId: number,
     requestedTimeoutMs: number,
     security = ChannelSecurity.none,
     nonces: SessionNonces = { clientNonce: new Uint8Array(0), serverNonce: createSessionNonce() },
+    clientApplicationUri = '',
   ): Session {
     if (this.sessions.size >= this.config.maxSessions) {
       throw new SessionError(
@@ -116,6 +118,7 @@ export class SessionManager {
       sessionId,
       authenticationToken,
       ...nonces,
+      clientApplicationUri,
       security,
       revisedTimeoutMs,
       boundChannelId: channelId,

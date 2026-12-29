@@ -8,7 +8,7 @@ namespace RefServer;
 /// Minimal, localhost-only, raw-TCP control listener used exclusively by the ref test suite
 /// (tst/node/tests/uaNet1.test.ts). Not part of the OPC UA protocol: a client
 /// connects, sends a single line (<c>"Shutdown &lt;estimatedReturnTimeEpochMs&gt;"</c>, <c>"Running"</c>,
-/// <c>"DropConnections"</c>, <c>"CloseSessions"</c>, <c>"SessionCount"</c>, <c>"AddNamespace &lt;uri&gt;"</c>,
+/// <c>"DropConnections"</c>, <c>"CloseSessions"</c>, <c>"ExpireSessions"</c>, <c>"SessionCount"</c>, <c>"AddNamespace &lt;uri&gt;"</c>,
 /// <c>"SetMaxSessions &lt;n&gt;"</c>, <c>"SetMaxSessionTimeout &lt;ms&gt;"</c>, <c>"WriteCount"</c>,
 /// <c>"CallCount"</c>, <c>"RefuseLogins &lt;on|off&gt;"</c>, <c>"RequireTrustedClients &lt;on|off&gt;"</c>
 /// or <c>"TrustClient &lt;base64&gt;"</c>),
@@ -78,6 +78,9 @@ internal static class ControlServer
                 return string.Empty;
             case "CloseSessions":
                 await host.CloseSessions();
+                return string.Empty;
+            case "ExpireSessions":
+                host.ExpireSessions();
                 return string.Empty;
             case "SessionCount":
                 return host.SessionCount.ToString();

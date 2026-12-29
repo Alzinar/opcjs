@@ -23,6 +23,7 @@ import {
   SetPublishingModeRequest,
   SetTriggeringRequest,
   StatusCode,
+  TransferSubscriptionsRequest,
   TranslateBrowsePathsToNodeIdsRequest,
   UnregisterNodesRequest,
   WriteRequest,
@@ -188,6 +189,10 @@ export class ServiceDispatcher {
     }
     if (request instanceof RepublishRequest) {
       return this.subscriptionSvc.republish(request, authToken)
+    }
+    if (request instanceof TransferSubscriptionsRequest) {
+      const session = this.sessionManager.validateSession(authToken)
+      return this.subscriptionSvc.transferSubscriptions(request, session)
     }
     if (request instanceof CreateMonitoredItemsRequest) {
       return this.monitoredItemSvc.createMonitoredItems(request, authToken)

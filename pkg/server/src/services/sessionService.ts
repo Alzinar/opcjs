@@ -109,6 +109,7 @@ export class SessionService {
       request.requestedSessionTimeout ?? this.config.maxSessionTimeoutMs,
       security,
       nonces,
+      request.clientDescription?.applicationUri ?? '',
     )
     session.ephemeralKey = newKey?.keyPair
 

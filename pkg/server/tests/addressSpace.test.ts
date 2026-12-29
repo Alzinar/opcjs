@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 
 import {
   DataValue,
@@ -56,6 +56,23 @@ describe('AddressSpace – pre-populated nodes', () => {
     const as = new AddressSpace()
     const dv = as.read(NodeId.newNumeric(0, 2256), AttributeId.NodeId)
     expect(dv.statusCode).toBe(StatusCode.Good)
+  })
+
+  it('ServerStatus/CurrentTime node (i=2258) is a component of ServerStatus with the current time', () => {
+    vi.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') })
+    try {
+      const as = new AddressSpace()
+      const currentTimeId = NodeId.newNumeric(0, 2258)
+      expect(as.read(currentTimeId, AttributeId.DataType).value?.value).toEqual(NodeId.newNumeric(0, 294)) // UtcTime
+
+      vi.setSystemTime(new Date('2026-01-01T00:00:05Z'))
+
+      expect(as.read(currentTimeId, AttributeId.Value).value?.value).toEqual(new Date('2026-01-01T00:00:05Z'))
+      const components = as.getNode(NodeId.newNumeric(0, 2256))?.getReferences() ?? []
+      expect(components.map(({ targetNodeId }) => targetNodeId.toString())).toContain(currentTimeId.toString())
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ServerStatus/State node (i=2259) follows setServerState', () => {

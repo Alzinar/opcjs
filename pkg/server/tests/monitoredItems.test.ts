@@ -32,6 +32,7 @@ import { AttributeId } from '../src/addressSpace/node.js'
 import { MonitoredItemService } from '../src/services/monitoredItemService.js'
 import { SubscriptionService } from '../src/services/subscriptionService.js'
 import { SubscriptionManager } from '../src/subscription/subscriptionManager.js'
+import { makeOwner } from './subscriptionOwner.js'
 
 const PUBLISHING_INTERVAL_MS = 1000
 /** Sampling interval of the items unless a test needs another one. */
@@ -86,7 +87,7 @@ function makeServer() {
   const subscriptions = new SubscriptionService(manager)
   const service = new MonitoredItemService(manager)
   const subscription = manager.createSubscription({
-    ownerAuthToken: authToken,
+    owner: makeOwner(authToken),
     requestedPublishingInterval: PUBLISHING_INTERVAL_MS,
     requestedMaxKeepAliveCount: 1000,
     requestedLifetimeCount: 3000,

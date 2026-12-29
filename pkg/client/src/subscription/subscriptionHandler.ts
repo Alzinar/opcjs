@@ -15,6 +15,7 @@ import {
     StatusCode,
     StatusCodeToString,
     SubscriptionAcknowledgement,
+    TransferResult,
     Variant,
     uaUint32,
 } from 'opcjs-base'
@@ -44,6 +45,9 @@ const NODE_ID_EVENT_NOTIFICATION_LIST_BINARY = 916
  */
 const DEFAULT_PUBLISH_PIPELINE_DEPTH = 2
 
+const SESSION_REPLACED_MESSAGE =
+    'The server did not keep the Session of the client, and did not transfer its subscriptions to the new one'
+
 export class SubscriptionHandler {
     private logger = getLogger('SubscriptionHandler')
     private subscriptions = new Map<number, SubscriptionHandlerEntry[]>()
@@ -57,6 +61,10 @@ export class SubscriptionHandler {
     private expectedSequenceNumbers = new Map<number, number>()
     /** Whether messages may have been lost together with a connection. */
     private hasToRepublish = false
+    /** Whether the subscriptions may still belong to a previous Session. */
+    private hasToTransfer = false
+    /** Settles, without an error, when {@link transferSubscriptions} has ended. */
+    private transfer?: Promise<void>
     /** Expires if the server does not answer Publish requests any more, see {@link watchPublishing}. */
     private watchdog?: ReturnType<typeof setTimeout>
     private nextHandle = 0
@@ -166,6 +174,7 @@ export class SubscriptionHandler {
         this.keepAliveIntervals.clear()
         this.expectedSequenceNumbers.clear()
         this.hasToRepublish = false
+        this.hasToTransfer = false
         clearTimeout(this.watchdog)
         this.acknowledgementQueue = []
     }
@@ -183,15 +192,29 @@ export class SubscriptionHandler {
     }
 
     /**
+     * To be called when the client has a new Session because the server did not know the previous one
+     * any more. The subscriptions may have outlived it, so {@link restartPublishLoop} transfers them
+     * to the new one (OPC UA Part 4, §6.7).
+     */
+    handleSessionReplaced(): void {
+        if (!this.hasEntries()) return
+        this.hasToTransfer = true
+        // Requests that are still under way belong to the previous Session.
+        this.isRunning = false
+        this.generation++
+        clearTimeout(this.watchdog)
+    }
+
+    /**
      * Restarts the publish pipeline if there are entries and it is not already running.
      * Call this after `updateServices()` to resume notifications on a re-established channel
-     * where the server-side subscriptions are still alive (session reactivation path). It first
-     * requests the messages that were lost together with the previous channel.
+     * where the server-side subscriptions are still alive. It first transfers them to the current
+     * Session if necessary, and requests the messages that were lost with the previous channel.
      */
     restartPublishLoop(): void {
         if (this.isRunning || !this.hasEntries()) return
         this.isRunning = true
-        if (this.hasToRepublish) {
+        if (this.hasToTransfer || this.hasToRepublish) {
             void this.resumePublishing(++this.generation)
         } else {
             this.startPublishPipeline()
@@ -203,6 +226,11 @@ export class SubscriptionHandler {
      * (OPC UA Part 4, §6.7).
      */
     private async resumePublishing(myGeneration: number): Promise<void> {
+        if (this.hasToTransfer) {
+            this.transfer = this.transferSubscriptions(myGeneration)
+            await this.transfer
+            if (this.generation !== myGeneration || !this.isRunning) return
+        }
         for (const subscriptionId of [...this.subscriptions.keys()]) {
             try {
                 await this.republishLostMessages(subscriptionId, myGeneration)
@@ -219,6 +247,67 @@ export class SubscriptionHandler {
         }
         this.hasToRepublish = false
         this.startPublishPipeline()
+    }
+
+    /**
+     * Moves all subscriptions to the current Session. Those that the server refuses to move are lost.
+     * If the connection is lost, the next one starts all over.
+     */
+    private async transferSubscriptions(myGeneration: number): Promise<void> {
+        const ids = [...this.subscriptions.keys()]
+        let results: TransferResult[]
+        try {
+            results = await this.subscriptionService.transferSubscriptions(ids)
+        } catch (error) {
+            if (this.generation !== myGeneration) return
+            if (isConnectionLost(error) || isTemporary(error)) {
+                this.stopPublishing(error as Error)
+            } else {
+                this.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE, { cause: error }))
+            }
+            return
+        }
+        if (this.generation !== myGeneration) return
+
+        this.hasToTransfer = false
+        const lost: number[] = []
+        let reason: ServiceError | undefined
+        ids.forEach((id, index) => {
+            const result = results[index] as TransferResult | undefined
+            if (result?.statusCode === StatusCode.Good) {
+                this.acknowledgeReceivedMessages(id, result.availableSequenceNumbers ?? [])
+            } else if (result?.statusCode !== StatusCode.BadNothingToDo && this.subscriptions.has(id)) {
+                // BadNothingToDo: the subscription belongs to the current Session already.
+                const status = result ? StatusCodeToString(result.statusCode) : 'missing operation result'
+                reason ??= new ServiceError(`TransferSubscriptions failed for ${id}: ${status}`, result?.statusCode)
+                lost.push(id)
+            }
+        })
+        if (lost.length === 0) return
+        lost.forEach(id => this.removeSubscription(id))
+        this.onSubscriptionsLost?.(lost, new Error(SESSION_REPLACED_MESSAGE, { cause: reason }))
+    }
+
+    /**
+     * Acknowledges the messages the server still has although the client has received them. The
+     * acknowledgements may have been lost with the previous Session.
+     */
+    private acknowledgeReceivedMessages(subscriptionId: number, availableSequenceNumbers: number[]): void {
+        const expected = this.getExpectedSequenceNumber(subscriptionId)
+        this.acknowledgementQueue = this.acknowledgementQueue.filter(ack => ack.subscriptionId !== subscriptionId)
+        for (const sequenceNumber of availableSequenceNumbers) {
+            if (sequenceNumber !== expected && getMissedCount(expected, sequenceNumber) === 0) {
+                this.acknowledge(subscriptionId, sequenceNumber)
+            }
+        }
+    }
+
+    /** Lets the next Publish request acknowledge a message. */
+    private acknowledge(subscriptionId: number, sequenceNumber: number): void {
+        const ack = new SubscriptionAcknowledgement()
+        ack.subscriptionId = subscriptionId
+        ack.sequenceNumber = sequenceNumber
+        this.acknowledgementQueue.push(ack)
     }
 
     /** Requests one message after the other, until the server has no more of them. */
@@ -335,6 +424,8 @@ export class SubscriptionHandler {
                 }
             },
             delete: async () => {
+                // Until then, the server would refuse the current Session to delete it.
+                if (this.hasToTransfer) await this.transfer
                 if (deletion) return deletion
                 if (!isActive()) return
                 this.removeSubscription(subscriptionId)
@@ -363,6 +454,7 @@ export class SubscriptionHandler {
             this.isRunning = false
             this.generation++
             this.hasToRepublish = false
+            this.hasToTransfer = false
         }
         this.watchPublishing()
     }
@@ -513,10 +605,7 @@ export class SubscriptionHandler {
             // Acknowledge only if the server still lists this sequence number as available.
             const isAvailable = !availableSequenceNumbers || availableSequenceNumbers.includes(seqNumber)
             if (isAvailable) {
-                const ack = new SubscriptionAcknowledgement()
-                ack.subscriptionId = subscriptionId
-                ack.sequenceNumber = seqNumber
-                this.acknowledgementQueue.push(ack)
+                this.acknowledge(subscriptionId, seqNumber)
             }
         }
 

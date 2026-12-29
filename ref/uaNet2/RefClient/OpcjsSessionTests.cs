@@ -283,6 +283,87 @@ public sealed class OpcjsSessionTests(OpcjsServerFixture server)
     }
 
     /// <summary>
+    /// Another session of the same application takes over a subscription, and gets the current values if it
+    /// wants to. The previous one is told (OPC 10000-4 §5.14.7).
+    /// </summary>
+    [Fact]
+    public async Task TransfersASubscription()
+    {
+        using ISession previous = await server.Connect(MessageSecurityMode.SignAndEncrypt);
+        using ISession next = await server.Connect(MessageSecurityMode.SignAndEncrypt);
+        try
+        {
+            uint id = await CreateSubscription(previous);
+            PublishResponse first = await previous.PublishAsync(null, [], CancellationToken.None);
+            Assert.True(first.NotificationMessage.NotificationData[0].TryGetValue(out DataChangeNotification? changes));
+            Assert.Equal(7, changes.MonitoredItems[0].Value.WrappedValue.GetInt32());
+
+            TransferSubscriptionsResponse transfer =
+                await next.TransferSubscriptionsAsync(null, [id], true, CancellationToken.None);
+
+            TransferResult result = transfer.Results[0];
+            Assert.Equal(StatusCodes.Good, result.StatusCode);
+            Assert.Equal([1u], result.AvailableSequenceNumbers.ToArray()!);
+            PublishResponse notice = await previous.PublishAsync(null, [], CancellationToken.None);
+            Assert.True(notice.NotificationMessage.NotificationData[0].TryGetValue(out StatusChangeNotification? change));
+            Assert.Equal(id, notice.SubscriptionId);
+            Assert.Equal(StatusCodes.GoodSubscriptionTransferred, change.Status);
+            PublishResponse repeated = await next.PublishAsync(null, [], CancellationToken.None);
+            Assert.Equal(id, repeated.SubscriptionId);
+            Assert.Equal(2u, repeated.NotificationMessage.SequenceNumber);
+            Assert.True(repeated.NotificationMessage.NotificationData[0].TryGetValue(out DataChangeNotification? repeatedChanges));
+            Assert.Equal(7, repeatedChanges.MonitoredItems[0].Value.WrappedValue.GetInt32());
+        }
+        finally
+        {
+            await previous.CloseAsync(CancellationToken.None);
+            await next.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>Without security, anybody could claim to be the same application (OPC 10000-4 §5.14.7.1).</summary>
+    [Fact]
+    public async Task TransfersNoSubscriptionWithoutSecurity()
+    {
+        using ISession previous = await server.Connect();
+        using ISession next = await server.Connect();
+        try
+        {
+            uint id = await CreateSubscription(previous);
+
+            TransferSubscriptionsResponse transfer =
+                await next.TransferSubscriptionsAsync(null, [id], true, CancellationToken.None);
+
+            Assert.Equal(StatusCodes.BadUserAccessDenied, transfer.Results[0].StatusCode);
+        }
+        finally
+        {
+            await previous.CloseAsync(CancellationToken.None);
+            await next.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>Creates a subscription for a value that never changes, without the publishing of the stack.</summary>
+    private static async Task<uint> CreateSubscription(ISession session)
+    {
+        CreateSubscriptionResponse subscription = await session.CreateSubscriptionAsync(
+            null, 100, 1000, 100, 0, true, 0, CancellationToken.None);
+        var item = new MonitoredItemCreateRequest
+        {
+            ItemToMonitor = new ReadValueId
+            {
+                NodeId = new NodeId("Static_Int32", NamespaceIndex(session)),
+                AttributeId = Attributes.Value,
+            },
+            MonitoringMode = MonitoringMode.Reporting,
+            RequestedParameters = new MonitoringParameters { ClientHandle = 1, SamplingInterval = 100, QueueSize = 1 },
+        };
+        await session.CreateMonitoredItemsAsync(
+            null, subscription.SubscriptionId, TimestampsToReturn.Both, [item], CancellationToken.None);
+        return subscription.SubscriptionId;
+    }
+
+    /// <summary>
     /// Changes up to the deadband are not reported (OPC 10000-4 §7.22.2). A deadband in percent needs an
     /// EURange (OPC 10000-8 §7.2).
     /// </summary>

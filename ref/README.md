@@ -80,6 +80,7 @@ tests manipulate the running server. The protocol is one command line per reques
 | `Shutdown <epochMs>` / `Running` | Announce / revert a server shutdown in `ServerStatus/State` | — |
 | `DropConnections` | Abruptly close every open SecureChannel/connection; sessions stay alive | — |
 | `CloseSessions` | Close every session and delete all subscriptions server-side without notifying clients | — |
+| `ExpireSessions` | Close every session like after its timeout: the subscriptions stay until their lifetime ends | — |
 | `SessionCount` | Number of sessions currently open | the count |
 | `AddNamespace <uri>` | Append a URI to `Server/NamespaceArray` | its index |
 | `SetMaxSessions <n>` | Limit concurrent sessions (default 100) | — |
@@ -137,7 +138,8 @@ no manual server setup is required.
 | reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported`, `verifyRejectedHelloReported` (through the relay `busyEndpoint.ts`), `verifyLostSubscriptionsReported` in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect or subscribe again from within the callback |
 | lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and does not reconnect again because of the lost subscriptions; it can subscribe again |
 | forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two through the relay `busyEndpoint.ts`) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
-| attribute read | `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
+| transferring subscriptions | `verifyTransferRefused`, `verifySubscriptionTransferred` in `transferSubscriptions.ts` | Unknown and foreign subscriptions are refused; the client keeps its subscription if its session has expired, with and without a lost connection, and gets every value once |
+| attribute read | `verifyReadCurrentTime`, `verifyReadNamespaceArray`, `verifyReadServerArray`, `verifyReadUnknownNode`, `verifyReadMultipleNodes`, `verifyTimestampsToReturn` | Standard nodes, `BadNodeIdUnknown`, per-node results, every `timestampsToReturn` |
 | publish | `verifyPublishDataChanges`, `verifyMonitorUnknownSubscription`, `verifyPublishWithoutSubscription`, `verifyFirstMessage`, `verifyAcknowledgementResults`, `verifyIdleSubscriptionsKept`, `verifyKeepAlive` | Publish/acknowledge cycle, keep-alive, subscription error codes |
 | write | `verifyReadWriteInt64Array` | Write and read back `Int64Array` |
 | monitored items | `verifyInvalidItems`, `verifyQueueOverflow`, `verifyMonitoringModes`, `verifyTriggering`, `verifyItemTimestamps`, `verifyFailedItems` in `monitoredItems.ts` | Errors of single items, full queues with both discard policies, monitoring modes, triggering, timestamps; the client lists refused items |

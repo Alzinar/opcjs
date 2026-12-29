@@ -120,7 +120,7 @@ client.onRecoveryFailed = (failure) => {
 ```
 
 - With `affected: 'connection'`, it is called once each time the client stops. The next request still tries to connect, except after 10 rejections in a row; if it succeeds, the client monitors the connection again.
-- With `affected: 'subscriptions'`, the session was replaced by a new one, the server ended the subscriptions, or it refuses to report anything for them. The client does not create them again.
+- With `affected: 'subscriptions'`, the session was replaced by a new one and the server did not transfer the subscriptions to it, the server ended them, or it refuses to report anything for them. The client does not create them again.
 - It is not called after `disconnect()`, nor if `connect()` itself fails.
 - `connect()` and `subscribe()` can be called from within the callback, and errors it throws do not affect the client. If no callback is set, the client logs an error.
 
@@ -330,11 +330,12 @@ be retried.
 
 ### Subscription limits
 
-- Subscriptions survive a reconnect as long as the server still has the session. If the client has to create a new session, or if the server reports that it has no subscription any more, they are lost: the client logs an error, and their callbacks are not called any more. Call `subscribe()` again.
+- Subscriptions survive a reconnect. If the client has to create a new session, it transfers them to it (`TransferSubscriptions`, OPC UA Part 4 §6.7). This only works as long as the server still has them, i.e. until their lifetime ends, and usually only for users with a name or on secured channels: servers must refuse it to anonymous users without security.
+- If the server does not transfer a subscription, or reports that it has none any more, it is lost: the client calls [`onRecoveryFailed`](#lost-connections), and the callback of the subscription is not called any more. Call `subscribe()` again.
 - After such a reconnect, the client first requests the notifications that were lost with the connection (`Republish`, OPC UA Part 4 §6.7), so none are missing unless the queues of the server overflow meanwhile. If some are lost for good, it logs a warning.
 - A subscription is created for the batch of NodeIds supplied to either method.
 - Value and event monitoring are mutually exclusive on the same subscription.
-- The client currently does not expose modify, transfer, or republish.
+- The client currently does not expose modify. It transfers subscriptions and requests lost notifications on its own only.
 
 ## Authentication
 

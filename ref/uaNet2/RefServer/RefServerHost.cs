@@ -43,14 +43,22 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     /// </summary>
     public async Task CloseSessions()
     {
-        foreach (ISession session in Sessions.GetSessions())
-        {
-            var context = new OperationContext(session, DiagnosticsMasks.None);
-            await ServerInternal.CloseSessionAsync(context, session.Id, deleteSubscriptions: true);
-        }
+        await CloseSessions(deleteSubscriptions: true);
         foreach (ISubscription subscription in ServerInternal.SubscriptionManager.GetSubscriptions())
         {
             await ServerInternal.DeleteSubscriptionAsync(subscription.Id);
+        }
+    }
+
+    /// <summary>Closes every session like after its timeout: the subscriptions stay until their lifetime ends.</summary>
+    public Task ExpireSessions() => CloseSessions(deleteSubscriptions: false);
+
+    private async Task CloseSessions(bool deleteSubscriptions)
+    {
+        foreach (ISession session in Sessions.GetSessions())
+        {
+            var context = new OperationContext(session, DiagnosticsMasks.None);
+            await ServerInternal.CloseSessionAsync(context, session.Id, deleteSubscriptions);
         }
     }
 

@@ -1,9 +1,11 @@
 import {
   type ILogger,
   type NodeId,
+  MessageSecurityModeEnum,
   MonitoringModeEnum,
   SamplingIntervalDiagnosticsDataType,
   StatusCode,
+  TransferResult,
   getLogger,
 } from 'opcjs-base'
 
@@ -18,6 +20,7 @@ import {
 import {
   type RevisedSubscriptionParameters,
   Subscription,
+  type SubscriptionOwner,
   reviseSubscriptionParameters,
 } from './subscription.js'
 
@@ -56,7 +59,7 @@ export class SubscriptionManager {
    * The requested parameters are revised by {@link reviseSubscriptionParameters}.
    */
   createSubscription(args: {
-    ownerAuthToken: NodeId
+    owner: SubscriptionOwner
     requestedPublishingInterval: number
     requestedMaxKeepAliveCount: number
     requestedLifetimeCount: number
@@ -71,17 +74,12 @@ export class SubscriptionManager {
     })
 
     const subscriptionId = this.takeSubscriptionId()
-    const tokenKey = args.ownerAuthToken.toString()
-
-    let publishQueue = this.publishQueues.get(tokenKey)
-    if (publishQueue === undefined) {
-      publishQueue = new PublishRequestQueue()
-      this.publishQueues.set(tokenKey, publishQueue)
-    }
+    const tokenKey = args.owner.authenticationToken.toString()
+    const publishQueue = this.ensureQueue(tokenKey)
 
     const subscription = new Subscription(
       subscriptionId,
-      tokenKey,
+      args.owner,
       revised.publishingInterval,
       revised.maxKeepAliveCount,
       revised.lifetimeCount,
@@ -94,13 +92,7 @@ export class SubscriptionManager {
     )
 
     this.subscriptions.set(subscriptionId, subscription)
-    let owned = this.bySession.get(tokenKey)
-    if (owned === undefined) {
-      owned = new Set()
-      this.bySession.set(tokenKey, owned)
-    }
-    owned.add(subscriptionId)
-    publishQueue.subscriptionCount = owned.size
+    this.link(subscriptionId, tokenKey, publishQueue)
 
     this.logger.debug(
       `Subscription ${subscriptionId} created (publishingInterval=${revised.publishingInterval}ms)`,
@@ -182,6 +174,70 @@ export class SubscriptionManager {
   }
 
   /**
+   * Moves a Subscription with its messages and monitored items to the Session `owner`
+   * (`TransferSubscriptions`, Part 4 §5.14.7). Its previous Session may have ended.
+   *
+   * @param sendInitialValues - Whether to report the current values of items even if nothing changed.
+   */
+  transferSubscription(subscriptionId: number, owner: SubscriptionOwner, sendInitialValues: boolean): TransferResult {
+    const subscription = this.subscriptions.get(subscriptionId)
+    if (subscription === undefined) {
+      return makeTransferResult(StatusCode.BadSubscriptionIdInvalid)
+    }
+    const key = owner.authenticationToken.toString()
+    const previousKey = subscription.ownerAuthToken
+    if (previousKey === key) {
+      subscription.resetLifetime()
+      return makeTransferResult(StatusCode.BadNothingToDo)
+    }
+    if (!isSameClient(subscription.owner, owner)) {
+      return makeTransferResult(StatusCode.BadUserAccessDenied)
+    }
+
+    const queue = this.ensureQueue(key)
+    subscription.transferTo(owner, queue)
+    this.link(subscriptionId, key, queue)
+    this.publishQueues.get(previousKey)?.sendStatusChange(subscription.createTransferNotice())
+    this.unlink(subscriptionId, previousKey)
+    if (sendInitialValues) {
+      subscription.repeatLastValues()
+    }
+    this.logger.debug(`Subscription ${subscriptionId} transferred`)
+    return makeTransferResult(StatusCode.Good, subscription.availableSequenceNumbers)
+  }
+
+  private ensureQueue(key: string): PublishRequestQueue {
+    let queue = this.publishQueues.get(key)
+    if (queue === undefined) {
+      queue = new PublishRequestQueue()
+      this.publishQueues.set(key, queue)
+    }
+    return queue
+  }
+
+  private link(subscriptionId: number, key: string, queue: PublishRequestQueue): void {
+    const owned = this.bySession.get(key) ?? new Set<number>()
+    this.bySession.set(key, owned)
+    owned.add(subscriptionId)
+    queue.subscriptionCount = owned.size
+  }
+
+  /** Reverts {@link link}. Does nothing if the Session has ended. */
+  private unlink(subscriptionId: number, key: string): void {
+    const owned = this.bySession.get(key)
+    if (owned === undefined) return
+    owned.delete(subscriptionId)
+    const queue = this.publishQueues.get(key)
+    if (queue !== undefined) {
+      queue.subscriptionCount = owned.size
+      this.removeUnusedQueue(key, queue)
+    }
+    if (owned.size === 0) {
+      this.bySession.delete(key)
+    }
+  }
+
+  /**
    * Deletes one subscription, releases its resources, and unlinks it from the
    * owning session. When this was the session's last Subscription, any
    * Publish requests still parked on the session's queue are resolved with
@@ -192,18 +248,7 @@ export class SubscriptionManager {
     if (sub === undefined) return StatusCode.BadSubscriptionIdInvalid
     sub.dispose()
     this.subscriptions.delete(subscriptionId)
-    const owned = this.bySession.get(sub.ownerAuthToken)
-    if (owned !== undefined) {
-      owned.delete(subscriptionId)
-      const queue = this.publishQueues.get(sub.ownerAuthToken)
-      if (queue !== undefined) {
-        queue.subscriptionCount = owned.size
-        this.removeUnusedQueue(sub.ownerAuthToken, queue)
-      }
-      if (owned.size === 0) {
-        this.bySession.delete(sub.ownerAuthToken)
-      }
-    }
+    this.unlink(subscriptionId, sub.ownerAuthToken)
     this.logger.debug(`Subscription ${subscriptionId} deleted`)
     return StatusCode.Good
   }
@@ -299,4 +344,27 @@ export class SubscriptionManager {
   get count(): number {
     return this.subscriptions.size
   }
+}
+
+/**
+ * Whether two Sessions belong to the same client, so that one may take over the Subscriptions of the
+ * other. Anonymous users can only be told apart by their application, whose URI is only proven on
+ * secured channels (Part 4 §5.14.7.1).
+ */
+function isSameClient(a: SubscriptionOwner, b: SubscriptionOwner): boolean {
+  if (a.userName !== undefined || b.userName !== undefined) {
+    return a.userName === b.userName
+  }
+  return isSecured(a) && isSecured(b) && a.clientApplicationUri === b.clientApplicationUri
+}
+
+function isSecured({ security: { mode } }: SubscriptionOwner): boolean {
+  return mode === MessageSecurityModeEnum.Sign || mode === MessageSecurityModeEnum.SignAndEncrypt
+}
+
+function makeTransferResult(statusCode: StatusCode, availableSequenceNumbers: number[] = []): TransferResult {
+  const result = new TransferResult()
+  result.statusCode = statusCode
+  result.availableSequenceNumbers = availableSequenceNumbers
+  return result
 }

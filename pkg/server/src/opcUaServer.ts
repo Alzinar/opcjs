@@ -97,10 +97,15 @@ export class OpcUaServer {
     return this.sessionManager?.sessionCount ?? 0
   }
 
-  /** Closes every session (and its subscriptions) without notifying the clients. */
-  closeAllSessions(): void {
+  /**
+   * Closes every session without notifying the clients.
+   *
+   * @param options.deleteSubscriptions - `false` keeps the subscriptions until their lifetime ends, as
+   *   if the sessions had timed out. The clients can transfer them to a new session until then.
+   */
+  closeAllSessions({ deleteSubscriptions = true } = {}): void {
     for (const token of this.sessionManager?.getAuthenticationTokens() ?? []) {
-      this.subscriptionManager?.endSession(token, { deleteSubscriptions: true })
+      this.subscriptionManager?.endSession(token, { deleteSubscriptions })
       this.sessionManager?.closeSession(token)
     }
   }

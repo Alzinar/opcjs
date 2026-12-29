@@ -63,6 +63,8 @@ import {
   SignatureData,
   StatusCode,
   SubscriptionAcknowledgement,
+  TransferSubscriptionsRequest,
+  TransferSubscriptionsResponse,
   TimestampsToReturnEnum,
   TcpConnectionHandler,
   TcpMessageDecoupler,
@@ -411,6 +413,15 @@ export class RawClient {
     req.requestHeader = makeRequestHeader(this.authToken)
     req.subscriptionIds = subscriptionIds
     return await this.sc!.issueServiceRequest(req) as DeleteSubscriptionsResponse
+  }
+
+  /** Moves subscriptions of other Sessions to this one. */
+  async transferSubscriptions(subscriptionIds: number[], sendInitialValues = false): Promise<TransferSubscriptionsResponse> {
+    const req = new TransferSubscriptionsRequest()
+    req.requestHeader = makeRequestHeader(this.authToken)
+    req.subscriptionIds = subscriptionIds
+    req.sendInitialValues = sendInitialValues
+    return await this.sc!.issueServiceRequest(req) as TransferSubscriptionsResponse
   }
 
   /** Closes the Session with the current {@link authenticationToken}, but not the connection. */

@@ -765,6 +765,17 @@ export class AddressSpace implements IAddressSpace {
     serverStatus.setValueProvider(() => Variant.newFrom(makeServerStatusExtensionObject(startTime, buildInfo, this.serverState)))
     this.addReference(server.nodeId, hasComponent, serverStatus.nodeId)
 
+    // ns=0;i=2258   ServerStatus/CurrentTime  (Variable, UtcTime)
+    const currentTime = this.addVariable(
+      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus_CurrentTime),
+      'CurrentTime',
+      NodeIdClass.newNumeric(0, DataTypeIds.UtcTime),
+      Variant.newFrom(startTime),
+      -1,
+    )
+    currentTime.setValueProvider(() => Variant.newFrom(new Date()))
+    this.addReference(serverStatus.nodeId, hasComponent, currentTime.nodeId)
+
     // ns=0;i=2259   ServerStatus/State  (Variable, ServerState) — the node most clients'
     // keep-alive reads (e.g. UA-.NETStandard) to detect a shutdown announcement.
     const serverStatusState = this.addVariable(
