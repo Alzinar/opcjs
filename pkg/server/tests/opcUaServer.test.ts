@@ -5,6 +5,7 @@ import { AddressSpace } from '../src/addressSpace/addressSpace.js'
 import { AttributeId } from '../src/addressSpace/node.js'
 import { ConfigurationServer, type ServerOptions } from '../src/configuration/configurationServer.js'
 import { OpcUaServer } from '../src/opcUaServer.js'
+import { makeEndpointDescriptions } from '../src/services/endpointDescriptions.js'
 
 /** Starts a server with the options and returns the value of a variable of the standard namespace. */
 async function readWhileRunning(options: ServerOptions, id: number): Promise<unknown> {
@@ -44,6 +45,22 @@ describe('OpcUaServer', () => {
   it('has its applicationUri as the first entry of ServerArray', async () => {
     expect(await readWhileRunning({ productName: 'MyServer', applicationUri: 'urn:my:server' }, 2254)).toEqual(['urn:my:server'])
     expect(await readWhileRunning({ productName: 'MyServer', company: 'myco' }, 2254)).toEqual(['urn:myco:MyServer'])
+  })
+
+  it('has its applicationUri as the URI of namespace 1', async () => {
+    expect(await readWhileRunning({ productName: 'MyServer', applicationUri: 'urn:my:server' }, 2255))
+      .toEqual(['http://opcfoundation.org/UA/', 'urn:my:server'])
+  })
+
+  it('tells its applicationUri and productUri in the endpoints', async () => {
+    const configuration = ConfigurationServer.fromOptions({
+      productName: 'MyServer', applicationUri: 'urn:my:server', productUri: 'urn:my:product',
+    })
+    const endpoints = await makeEndpointDescriptions(configuration, ['opc.tcp://localhost:4840/opcua'])
+    expect(endpoints.length).toBeGreaterThan(0)
+    for (const { server } of endpoints) {
+      expect(server).toMatchObject({ applicationUri: 'urn:my:server', productUri: 'urn:my:product' })
+    }
   })
 
   describe('BuildInfo', () => {

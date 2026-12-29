@@ -100,8 +100,8 @@ export abstract class OpcUaNode {
 
   readonly nodeId: NodeId
   readonly nodeClass: NodeClassEnum
-  readonly browseName: QualifiedName
-  readonly displayName: LocalizedText
+  private currentBrowseName: QualifiedName
+  private currentDisplayName: LocalizedText
 
   constructor(
     nodeId: NodeId,
@@ -112,8 +112,8 @@ export abstract class OpcUaNode {
   ) {
     this.nodeId = nodeId
     this.nodeClass = nodeClass
-    this.browseName = browseName
-    this.displayName = displayName
+    this.currentBrowseName = browseName
+    this.currentDisplayName = displayName
 
     this.attributes.set(AttributeId.NodeId, dv(Variant.newFrom(nodeId)))
     this.attributes.set(AttributeId.NodeClass, dv(Variant.newFrom(uaUint32(nodeClass))))
@@ -122,6 +122,24 @@ export abstract class OpcUaNode {
     this.attributes.set(AttributeId.Description, dv(Variant.newFrom(description ?? displayName)))
     this.attributes.set(AttributeId.WriteMask, dv(Variant.newFrom(uaUint32(0))))
     this.attributes.set(AttributeId.UserWriteMask, dv(Variant.newFrom(uaUint32(0))))
+  }
+
+  get browseName(): QualifiedName {
+    return this.currentBrowseName
+  }
+
+  get displayName(): LocalizedText {
+    return this.currentDisplayName
+  }
+
+  /** Changes the BrowseName, and uses its text as DisplayName and Description. */
+  rename(browseName: QualifiedName): void {
+    const displayName = new LocalizedText(undefined, browseName.name)
+    this.currentBrowseName = browseName
+    this.currentDisplayName = displayName
+    this.attributes.set(AttributeId.BrowseName, dv(Variant.newFrom(browseName)))
+    this.attributes.set(AttributeId.DisplayName, dv(Variant.newFrom(displayName)))
+    this.attributes.set(AttributeId.Description, dv(Variant.newFrom(displayName)))
   }
 
   /**

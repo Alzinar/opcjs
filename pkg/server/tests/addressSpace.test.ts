@@ -247,9 +247,32 @@ describe('AddressSpace – addNamespace', () => {
     const dv = as.read(NodeId.newNumeric(0, 2255), AttributeId.Value)
     expect(dv.value?.value).toEqual([
       'http://opcfoundation.org/UA/',
-      'urn:opcjs-server:default-namespace',
+      'urn:opcjs-server:default-instance',
       'http://example.com/UA/Test/',
     ])
+  })
+
+  it('keeps the added namespaces if the ApplicationUri is set', () => {
+    const as = new AddressSpace()
+    as.addNamespace('http://example.com/UA/Test/')
+    as.setApplicationUri('urn:my:server')
+    const dv = as.read(NodeId.newNumeric(0, 2255), AttributeId.Value)
+    expect(dv.value?.value).toEqual([
+      'http://opcfoundation.org/UA/',
+      'urn:my:server',
+      'http://example.com/UA/Test/',
+    ])
+  })
+
+  it('describes namespace 1 with the ApplicationUri in the namespace metadata', () => {
+    const as = new AddressSpace()
+    as.setApplicationUri('urn:my:server')
+    const metadata = NodeId.newNumeric(1, 12)
+    expect(as.getNode(metadata)?.browseName).toMatchObject({ namespaceIndex: 1, name: 'urn:my:server' })
+    expect(as.read(metadata, AttributeId.BrowseName).value?.value).toMatchObject({ namespaceIndex: 1, name: 'urn:my:server' })
+    expect(as.getNode(metadata)?.displayName.text).toBe('urn:my:server')
+    expect(as.read(metadata, AttributeId.DisplayName).value?.value).toMatchObject({ text: 'urn:my:server' })
+    expect(as.read(NodeId.newNumeric(1, 13), AttributeId.Value).value?.value).toBe('urn:my:server')
   })
 
   it('assigns increasing indexes across multiple calls', () => {

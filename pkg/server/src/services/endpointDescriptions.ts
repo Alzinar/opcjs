@@ -28,7 +28,7 @@ export function makeApplicationDescription(
 ): ApplicationDescription {
   const desc = new ApplicationDescription()
   desc.applicationUri = config.applicationUri
-  desc.productUri = config.applicationUri
+  desc.productUri = config.productUri
   desc.applicationName = new LocalizedText('en', config.productName)
   desc.applicationType = ApplicationTypeEnum.Server
   desc.gatewayServerUri = null

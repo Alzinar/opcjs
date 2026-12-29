@@ -58,10 +58,9 @@ export type BuildDescription = {
 const MAX_UINT32 = 0xffff_ffff
 /** OPC UA `MinDateTime`, which stands for a time that is not known. */
 const MIN_DATE_TIME = new Date(-11_644_473_600_000)
-/** Entry of the server itself in `ServerArray` until {@link AddressSpace.setApplicationUri} is called. */
-const DEFAULT_SERVER_URI = 'urn:opcjs-server:default-instance'
+/** ApplicationUri of the server until {@link AddressSpace.setApplicationUri} is called. */
+const DEFAULT_APPLICATION_URI = 'urn:opcjs-server:default-instance'
 const OPCUA_NAMESPACE_URI = 'http://opcfoundation.org/UA/'
-const SERVER_NAMESPACE_URI = 'urn:opcjs-server:default-namespace'
 const CORE_2022_SERVER_FACET_URI = 'http://opcfoundation.org/UA-Profile/Server/Core2022Facet'
 
 const stringTypeId = NodeIdClass.newNumeric(0, DataTypeIds.String)
@@ -103,6 +102,8 @@ export class AddressSpace implements IAddressSpace {
   private namespaceArray!: VariableNode
   /** `Server/ServerArray`, written to by {@link setApplicationUri}. */
   private serverArray!: VariableNode
+  /** Metadata of namespace 1 in `Server/Namespaces`, written to by {@link setApplicationUri}. */
+  private serverNamespace!: { readonly metadata: ObjectNode; readonly uri: VariableNode }
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
   private serverState: ServerStateEnum = ServerStateEnum.Running
   /** Value of `Server/ServerStatus/BuildInfo`. */
@@ -170,14 +171,14 @@ export class AddressSpace implements IAddressSpace {
   /**
    * Registers `uri` as an additional namespace, appending it to
    * `Server/NamespaceArray` (ns=0;i=2255) and returning its assigned
-   * namespace index. ns=0 (`http://opcfoundation.org/UA/`) and ns=1 (this
-   * server's own default namespace) are pre-registered, so the first call
-   * returns `2`.
+   * namespace index. ns=0 (`http://opcfoundation.org/UA/`) and ns=1 (the
+   * ApplicationUri of this server, see {@link setApplicationUri}) are
+   * pre-registered, so the first call returns `2`.
    *
    * @see OPC UA Part 3 \u00a76.3.4 (NamespaceArray); Part 5 \u00a78.2.2.
    */
   addNamespace(uri: string): number {
-    const uris = [...((this.namespaceArray.read(AttributeId.Value).value as Variant).value as string[])]
+    const uris = this.getNamespaceUris()
     const index = uris.length
     uris.push(uri)
     this.namespaceArray.setValue(Variant.newFrom(uris))
@@ -212,11 +213,20 @@ export class AddressSpace implements IAddressSpace {
   }
 
   /**
-   * Sets the first entry of `Server/ServerArray`, which has to be the ApplicationUri of the server
-   * (OPC UA Part 5 §6.3.1). `OpcUaServer.start()` calls it with its configuration.
+   * Sets the ApplicationUri of the server, which is the first entry of `Server/ServerArray` and the URI
+   * of namespace 1 (OPC UA Part 5 §6.3.1). `OpcUaServer.start()` calls it with its configuration.
    */
   setApplicationUri(applicationUri: string): void {
     this.serverArray.setValue(Variant.newFrom([applicationUri]))
+    const uris = this.getNamespaceUris()
+    uris[1] = applicationUri
+    this.namespaceArray.setValue(Variant.newFrom(uris))
+    this.serverNamespace.metadata.rename(new QualifiedName(1, applicationUri))
+    this.serverNamespace.uri.setValue(Variant.newFrom(applicationUri))
+  }
+
+  private getNamespaceUris(): string[] {
+    return [...((this.namespaceArray.read(AttributeId.Value).value as Variant).value as string[])]
   }
 
   /**
@@ -856,7 +866,7 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ObjectIds.Server_ServerArray),
       'ServerArray',
       stringTypeId,
-      Variant.newFrom([DEFAULT_SERVER_URI]),
+      Variant.newFrom([DEFAULT_APPLICATION_URI]),
       1,
     )
     this.addReference(server.nodeId, hasProperty, this.serverArray.nodeId)
@@ -866,7 +876,7 @@ export class AddressSpace implements IAddressSpace {
       NodeIdClass.newNumeric(0, ObjectIds.Server_NamespaceArray),
       'NamespaceArray',
       stringTypeId,
-      Variant.newFrom([OPCUA_NAMESPACE_URI, SERVER_NAMESPACE_URI]),
+      Variant.newFrom([OPCUA_NAMESPACE_URI, DEFAULT_APPLICATION_URI]),
       1,
     )
     this.addReference(server.nodeId, hasProperty, this.namespaceArray.nodeId)
@@ -1200,7 +1210,7 @@ export class AddressSpace implements IAddressSpace {
     const namespaces = this.addObject(NodeIdClass.newNumeric(1, CustomIds.Server_Namespaces), 'Namespaces')
     this.addReference(serverId, hasComponent, namespaces.nodeId)
     const addNamespaceMetadata = (metaId: number, uriId: number, subsetId: number, uri: string) => {
-      const meta = this.addObject(NodeIdClass.newNumeric(1, metaId), uri === OPCUA_NAMESPACE_URI ? 'http://opcfoundation.org/UA/' : uri)
+      const meta = this.addObject(NodeIdClass.newNumeric(1, metaId), uri)
       this.addReference(namespaces.nodeId, organizes, meta.nodeId)
       const namespaceUri = this.addVariable(
         NodeIdClass.newNumeric(1, uriId),
@@ -1218,7 +1228,7 @@ export class AddressSpace implements IAddressSpace {
         -1,
       )
       this.addReference(meta.nodeId, hasProperty, isNamespaceSubset.nodeId)
-      return meta
+      return { metadata: meta, uri: namespaceUri }
     }
     addNamespaceMetadata(
       CustomIds.NamespaceMetadata_Opcua,
@@ -1226,11 +1236,11 @@ export class AddressSpace implements IAddressSpace {
       CustomIds.NamespaceMetadata_Opcua_IsNamespaceSubset,
       OPCUA_NAMESPACE_URI,
     )
-    addNamespaceMetadata(
+    this.serverNamespace = addNamespaceMetadata(
       CustomIds.NamespaceMetadata_Server,
       CustomIds.NamespaceMetadata_Server_NamespaceUri,
       CustomIds.NamespaceMetadata_Server_IsNamespaceSubset,
-      SERVER_NAMESPACE_URI,
+      DEFAULT_APPLICATION_URI,
     )
 
     // ── Address Space NonVolatile and Constant: a Constant + NonVolatile demo Variable.
