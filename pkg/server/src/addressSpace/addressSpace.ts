@@ -92,8 +92,8 @@ export class AddressSpace implements IAddressSpace {
   private namespaceArray!: VariableNode
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
   private serverState: ServerStateEnum = ServerStateEnum.Running
-  /** When the server will shut down; undefined if that is not planned. Set by {@link setServerState}. */
-  private shutdownTime?: Date
+  /** What is known about a planned shutdown. Set by {@link setServerState}. */
+  private shutdown: { readonly time?: Date; readonly reason?: string } = {}
   /** `Server/EstimatedReturnTime`, written to by {@link setServerState}. */
   private estimatedReturnTime!: VariableNode
 
@@ -175,23 +175,94 @@ export class AddressSpace implements IAddressSpace {
    *
    * @param estimatedReturnTime - When the server expects to be running again. Without it, the
    *   property stays as it is, unless the server is running: then there is none (Part 5 §9.4).
-   * @param shutdownTime - When the server will shut down, for `ServerStatus/SecondsTillShutdown`. Only
-   *   relevant for the state `Shutdown`. The server does not shut down on its own then.
+   * @param shutdown - Only relevant for the state `Shutdown`. The server does not shut down on its own.
+   * @param shutdown.time - When the server will shut down, for `ServerStatus/SecondsTillShutdown`.
+   * @param shutdown.reason - Text for `ServerStatus/ShutdownReason`.
    *
    * @see OPC UA Part 5 \u00a712.6
    */
-  setServerState(state: ServerStateEnum, estimatedReturnTime?: Date, shutdownTime?: Date): void {
+  setServerState(
+    state: ServerStateEnum,
+    estimatedReturnTime?: Date,
+    shutdown: { time?: Date; reason?: string } = {},
+  ): void {
     this.serverState = state
-    this.shutdownTime = state === ServerStateEnum.Shutdown ? shutdownTime : undefined
+    this.shutdown = state === ServerStateEnum.Shutdown ? shutdown : {}
     const returnTime = state === ServerStateEnum.Running ? MIN_DATE_TIME : estimatedReturnTime
     if (returnTime !== undefined) {
       this.estimatedReturnTime.setValue(Variant.newFrom(returnTime))
     }
   }
 
+  /** Adds `Server/ServerStatus` with a variable for each of its fields (OPC UA Part 5 §7.6 and §7.7). */
+  private populateServerStatus(serverId: NodeId): void {
+    const startTime = new Date()
+    const buildInfo = new BuildInfo()
+    buildInfo.productUri = SERVER_URI
+    buildInfo.manufacturerName = 'opcjs'
+    buildInfo.productName = 'opcjs-server'
+    buildInfo.softwareVersion = '0.0.0'
+    buildInfo.buildNumber = ''
+    buildInfo.buildDate = startTime
+
+    const createStatus = (): ServerStatusDataType => {
+      const status = new ServerStatusDataType()
+      status.startTime = startTime
+      status.currentTime = new Date()
+      status.state = this.serverState
+      status.buildInfo = buildInfo
+      status.secondsTillShutdown = this.getSecondsTillShutdown()
+      status.shutdownReason = new LocalizedText(undefined, this.shutdown.reason ?? '')
+      return status
+    }
+
+    const add = (parentId: NodeId, id: number, browseName: string, dataTypeId: number, value: Variant): VariableNode => {
+      const node = this.addVariable(
+        NodeIdClass.newNumeric(0, id), browseName, NodeIdClass.newNumeric(0, dataTypeId), value, -1,
+      )
+      this.addReference(parentId, NodeIdClass.newNumeric(0, ReferenceTypeIds.HasComponent), node.nodeId)
+      return node
+    }
+    /** Adds a variable whose value is determined whenever it is read. */
+    const addLive = (parentId: NodeId, id: number, browseName: string, dataTypeId: number, getValue: () => Variant) => {
+      const node = add(parentId, id, browseName, dataTypeId, getValue())
+      node.setValueProvider(getValue)
+      return node
+    }
+
+    const { nodeId: statusId } = addLive(
+      serverId, ObjectIds.Server_ServerStatus, 'ServerStatus', DataTypeIds.ServerStatusDataType,
+      () => Variant.newFrom(ExtensionObject.newBinary(createStatus())),
+    )
+    add(statusId, ObjectIds.Server_ServerStatus_StartTime, 'StartTime', DataTypeIds.UtcTime, Variant.newFrom(startTime))
+    addLive(statusId, ObjectIds.Server_ServerStatus_CurrentTime, 'CurrentTime', DataTypeIds.UtcTime,
+      () => Variant.newFrom(new Date()))
+    // Most clients' keep-alive reads it (e.g. UA-.NETStandard) to detect a shutdown announcement.
+    addLive(statusId, ObjectIds.Server_ServerStatus_State, 'State', DataTypeIds.ServerState,
+      () => Variant.newFrom(uaInt32(this.serverState)))
+    addLive(statusId, ObjectIds.Server_ServerStatus_SecondsTillShutdown, 'SecondsTillShutdown', DataTypeIds.UInt32,
+      () => Variant.newFrom(uaUint32(this.getSecondsTillShutdown())))
+    addLive(statusId, ObjectIds.Server_ServerStatus_ShutdownReason, 'ShutdownReason', DataTypeIds.LocalizedText,
+      () => Variant.newFrom(createStatus().shutdownReason))
+
+    const { nodeId: buildInfoId } = add(
+      statusId, ObjectIds.Server_ServerStatus_BuildInfo, 'BuildInfo', DataTypeIds.BuildInfo,
+      Variant.newFrom(ExtensionObject.newBinary(buildInfo)),
+    )
+    const addBuildField = (id: number, browseName: string, value: string): void => {
+      add(buildInfoId, id, browseName, DataTypeIds.String, Variant.newFrom(value))
+    }
+    addBuildField(ObjectIds.BuildInfo_ProductName, 'ProductName', buildInfo.productName)
+    addBuildField(ObjectIds.BuildInfo_ProductUri, 'ProductUri', buildInfo.productUri)
+    addBuildField(ObjectIds.BuildInfo_ManufacturerName, 'ManufacturerName', buildInfo.manufacturerName)
+    addBuildField(ObjectIds.BuildInfo_SoftwareVersion, 'SoftwareVersion', buildInfo.softwareVersion)
+    addBuildField(ObjectIds.BuildInfo_BuildNumber, 'BuildNumber', buildInfo.buildNumber)
+    add(buildInfoId, ObjectIds.BuildInfo_BuildDate, 'BuildDate', DataTypeIds.UtcTime, Variant.newFrom(buildInfo.buildDate))
+  }
+
   /** Rounded up, so that 0 means that the server may shut down at any moment, or that nothing is planned. */
   private getSecondsTillShutdown(): number {
-    const seconds = Math.ceil(((this.shutdownTime?.getTime() ?? 0) - Date.now()) / 1_000)
+    const seconds = Math.ceil(((this.shutdown.time?.getTime() ?? 0) - Date.now()) / 1_000)
     return Math.min(Math.max(seconds, 0), MAX_UINT32)
   }
 
@@ -763,62 +834,7 @@ export class AddressSpace implements IAddressSpace {
     )
     this.addReference(server.nodeId, hasProperty, this.namespaceArray.nodeId)
 
-    // ns=0;i=2256   ServerStatus  (Variable, ServerStatusDataType)
-    const startTime = new Date()
-    const buildInfo = new BuildInfo()
-    buildInfo.productUri = SERVER_URI
-    buildInfo.manufacturerName = 'opcjs'
-    buildInfo.productName = 'opcjs-server'
-    buildInfo.softwareVersion = '0.0.0'
-    buildInfo.buildNumber = ''
-    buildInfo.buildDate = startTime
-
-    const makeServerStatus = () => Variant.newFrom(
-      makeServerStatusExtensionObject(startTime, buildInfo, this.serverState, this.getSecondsTillShutdown()),
-    )
-    const serverStatus = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus),
-      'ServerStatus',
-      NodeIdClass.newNumeric(0, 862 /* ServerStatusDataType */),
-      makeServerStatus(),
-      -1,
-    )
-    serverStatus.setValueProvider(makeServerStatus)
-    this.addReference(server.nodeId, hasComponent, serverStatus.nodeId)
-
-    // ns=0;i=2258   ServerStatus/CurrentTime  (Variable, UtcTime)
-    const currentTime = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus_CurrentTime),
-      'CurrentTime',
-      NodeIdClass.newNumeric(0, DataTypeIds.UtcTime),
-      Variant.newFrom(startTime),
-      -1,
-    )
-    currentTime.setValueProvider(() => Variant.newFrom(new Date()))
-    this.addReference(serverStatus.nodeId, hasComponent, currentTime.nodeId)
-
-    // ns=0;i=2259   ServerStatus/State  (Variable, ServerState) — the node most clients'
-    // keep-alive reads (e.g. UA-.NETStandard) to detect a shutdown announcement.
-    const serverStatusState = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus_State),
-      'State',
-      NodeIdClass.newNumeric(0, 852 /* ServerState */),
-      Variant.newFrom(uaInt32(this.serverState)),
-      -1,
-    )
-    serverStatusState.setValueProvider(() => Variant.newFrom(uaInt32(this.serverState)))
-    this.addReference(serverStatus.nodeId, hasComponent, serverStatusState.nodeId)
-
-    // ns=0;i=2992   ServerStatus/SecondsTillShutdown  (Variable, UInt32)
-    const secondsTillShutdown = this.addVariable(
-      NodeIdClass.newNumeric(0, ObjectIds.Server_ServerStatus_SecondsTillShutdown),
-      'SecondsTillShutdown',
-      uint32TypeId,
-      Variant.newFrom(uaUint32(0)),
-      -1,
-    )
-    secondsTillShutdown.setValueProvider(() => Variant.newFrom(uaUint32(this.getSecondsTillShutdown())))
-    this.addReference(serverStatus.nodeId, hasComponent, secondsTillShutdown.nodeId)
+    this.populateServerStatus(server.nodeId)
 
     // ns=0;i=2267   ServiceLevel  (Variable, Byte) — 255 = fully available.
     const serviceLevel = this.addVariable(
@@ -1410,23 +1426,4 @@ function makeArgument({ name, dataType, valueRank = -1, description }: MethodArg
   argument.arrayDimensions = new Array<number>(Math.max(0, valueRank)).fill(0)
   argument.description = new LocalizedText(undefined, description ?? '')
   return argument
-}
-
-/** Builds the `ServerStatus` value: an ExtensionObject wrapping `ServerStatusDataType`. */
-function makeServerStatusExtensionObject(
-  startTime: Date,
-  buildInfo: BuildInfo,
-  state: ServerStateEnum,
-  secondsTillShutdown: number,
-): ExtensionObject {
-  const status = new ServerStatusDataType()
-  status.startTime = startTime
-  status.currentTime = new Date()
-  status.state = state
-  status.buildInfo = buildInfo
-  status.secondsTillShutdown = secondsTillShutdown
-  status.shutdownReason = new LocalizedText(undefined, '')
-  // ExtensionObject.typeId must be the binary *encoding* ID (864), not the DataType ID
-  // (862) — decodeWithEncodingId() looks up the former in the decoder's encodingIdMap.
-  return new ExtensionObject(NodeIdClass.newNumeric(0, 864), 1 /* ExtensionObjectEncoding.Binary */, status)
 }

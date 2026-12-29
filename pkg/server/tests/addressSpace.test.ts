@@ -144,7 +144,7 @@ describe('AddressSpace – ServerStatus/SecondsTillShutdown (i=2992)', () => {
   it('counts down to the shutdown', () => {
     expect(readSeconds()).toBe(0)
 
-    as.setServerState(ServerStateEnum.Shutdown, undefined, new Date(now.getTime() + 10_000))
+    as.setServerState(ServerStateEnum.Shutdown, undefined, { time: new Date(now.getTime() + 10_000) })
     expect(readSeconds()).toBe(10)
     vi.advanceTimersByTime(3_500)
     expect(readSeconds()).toBe(7)
@@ -157,9 +157,55 @@ describe('AddressSpace – ServerStatus/SecondsTillShutdown (i=2992)', () => {
     as.setServerState(ServerStateEnum.Shutdown)
     expect(readSeconds()).toBe(0)
 
-    as.setServerState(ServerStateEnum.Shutdown, undefined, shutdownTime)
-    as.setServerState(ServerStateEnum.Running, undefined, shutdownTime)
+    as.setServerState(ServerStateEnum.Shutdown, undefined, { time: shutdownTime })
+    as.setServerState(ServerStateEnum.Running, undefined, { time: shutdownTime })
     expect(readSeconds()).toBe(0)
+  })
+})
+
+describe('AddressSpace – components of ServerStatus (i=2256)', () => {
+  const numeric = (id: number): NodeId => NodeId.newNumeric(0, id)
+
+  const readValue = (as: AddressSpace, id: number): unknown =>
+    as.read(numeric(id), AttributeId.Value).value?.value
+
+  const readStatus = (as: AddressSpace): ServerStatusDataType =>
+    (readValue(as, 2256) as ExtensionObject).data as ServerStatusDataType
+
+  it.each<[string, number, number, number, (status: ServerStatusDataType) => unknown]>([
+    ['StartTime', 2256, 2257, 294, ({ startTime }) => startTime],
+    ['State', 2256, 2259, 852, ({ state }) => state],
+    ['ShutdownReason', 2256, 2993, 21, ({ shutdownReason }) => shutdownReason],
+    ['ProductName', 2260, 2261, 12, ({ buildInfo }) => buildInfo.productName],
+    ['ProductUri', 2260, 2262, 12, ({ buildInfo }) => buildInfo.productUri],
+    ['ManufacturerName', 2260, 2263, 12, ({ buildInfo }) => buildInfo.manufacturerName],
+    ['SoftwareVersion', 2260, 2264, 12, ({ buildInfo }) => buildInfo.softwareVersion],
+    ['BuildNumber', 2260, 2265, 12, ({ buildInfo }) => buildInfo.buildNumber],
+    ['BuildDate', 2260, 2266, 294, ({ buildInfo }) => buildInfo.buildDate],
+  ])('%s has the value of the structure', (browseName, parentId, id, dataTypeId, getExpected) => {
+    const as = new AddressSpace()
+
+    expect(readValue(as, id)).toEqual(getExpected(readStatus(as)))
+    expect(as.read(numeric(id), AttributeId.BrowseName).value?.value).toMatchObject({ name: browseName })
+    expect(as.read(numeric(id), AttributeId.DataType).value?.value).toEqual(numeric(dataTypeId))
+    const reference = as.getNode(numeric(parentId))?.getReferences()
+      .find(({ targetNodeId }) => targetNodeId.toString() === numeric(id).toString())
+    expect(reference?.referenceTypeId).toEqual(numeric(47)) // HasComponent
+  })
+
+  it('BuildInfo has the value of the structure', () => {
+    const as = new AddressSpace()
+    expect((readValue(as, 2260) as ExtensionObject).data).toEqual(readStatus(as).buildInfo)
+  })
+
+  it('ShutdownReason has the reason until the server is running again', () => {
+    const as = new AddressSpace()
+    as.setServerState(ServerStateEnum.Shutdown, undefined, { reason: 'Maintenance' })
+    expect(readValue(as, 2993)).toMatchObject({ text: 'Maintenance' })
+    expect(readStatus(as).shutdownReason).toMatchObject({ text: 'Maintenance' })
+
+    as.setServerState(ServerStateEnum.Running)
+    expect(readValue(as, 2993)).toMatchObject({ text: '' })
   })
 })
 
