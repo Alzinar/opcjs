@@ -879,7 +879,7 @@ export async function verifyReadEstimatedReturnTime(endpointUrl: string): Promis
     });
 }
 
-/** Reads `Server/ServerArray`, which must not be empty. */
+/** The first entry of `Server/ServerArray` and the URI of namespace 1 are the ApplicationUri that the server tells in its endpoints (OPC 10000-5 §6.3.1). */
 export async function verifyReadServerArray(endpointUrl: string): Promise<void> {
     await withRawClient(endpointUrl, async (client) => {
         const results = await client.read([SERVER_ARRAY]);
@@ -888,6 +888,12 @@ export async function verifyReadServerArray(endpointUrl: string): Promise<void> 
         const uris = results[0].value?.value as string[];
         expect(Array.isArray(uris)).toBe(true);
         expect(uris.length).toBeGreaterThan(0);
+
+        const [endpoint] = await (await createClientFor(endpointUrl)).getEndpoints();
+        expect(uris[0]).toBe(endpoint.server?.applicationUri);
+        // Namespace 1 has the same URI.
+        const [namespaceArray] = await client.read([NAMESPACE_ARRAY]);
+        expect((namespaceArray.value?.value as string[])[1]).toBe(endpoint.server?.applicationUri);
     });
 }
 
