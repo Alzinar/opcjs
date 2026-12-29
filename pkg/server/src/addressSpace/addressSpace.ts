@@ -58,7 +58,8 @@ export type BuildDescription = {
 const MAX_UINT32 = 0xffff_ffff
 /** OPC UA `MinDateTime`, which stands for a time that is not known. */
 const MIN_DATE_TIME = new Date(-11_644_473_600_000)
-const SERVER_URI = 'urn:opcjs-server:default-instance'
+/** Entry of the server itself in `ServerArray` until {@link AddressSpace.setApplicationUri} is called. */
+const DEFAULT_SERVER_URI = 'urn:opcjs-server:default-instance'
 const OPCUA_NAMESPACE_URI = 'http://opcfoundation.org/UA/'
 const SERVER_NAMESPACE_URI = 'urn:opcjs-server:default-namespace'
 const CORE_2022_SERVER_FACET_URI = 'http://opcfoundation.org/UA-Profile/Server/Core2022Facet'
@@ -100,6 +101,8 @@ export class AddressSpace implements IAddressSpace {
   private conditionRefresh?: ConditionRefresh
   /** `Server/NamespaceArray` (ns=0;i=2255) \u2014 appended to by {@link addNamespace}. */
   private namespaceArray!: VariableNode
+  /** `Server/ServerArray`, written to by {@link setApplicationUri}. */
+  private serverArray!: VariableNode
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
   private serverState: ServerStateEnum = ServerStateEnum.Running
   /** Value of `Server/ServerStatus/BuildInfo`. */
@@ -206,6 +209,14 @@ export class AddressSpace implements IAddressSpace {
     if (returnTime !== undefined) {
       this.estimatedReturnTime.setValue(Variant.newFrom(returnTime))
     }
+  }
+
+  /**
+   * Sets the first entry of `Server/ServerArray`, which has to be the ApplicationUri of the server
+   * (OPC UA Part 5 §6.3.1). `OpcUaServer.start()` calls it with its configuration.
+   */
+  setApplicationUri(applicationUri: string): void {
+    this.serverArray.setValue(Variant.newFrom([applicationUri]))
   }
 
   /**
@@ -841,14 +852,14 @@ export class AddressSpace implements IAddressSpace {
     this.addReference(NodeIdClass.newNumeric(0, ObjectIds.ObjectsFolder), organizes, server.nodeId)
 
     // ns=0;i=2254   ServerArray  (Variable, String[])
-    const serverArray = this.addVariable(
+    this.serverArray = this.addVariable(
       NodeIdClass.newNumeric(0, ObjectIds.Server_ServerArray),
       'ServerArray',
       stringTypeId,
-      Variant.newFrom([SERVER_URI]),
+      Variant.newFrom([DEFAULT_SERVER_URI]),
       1,
     )
-    this.addReference(server.nodeId, hasProperty, serverArray.nodeId)
+    this.addReference(server.nodeId, hasProperty, this.serverArray.nodeId)
 
     // ns=0;i=2255   NamespaceArray  (Variable, String[])
     this.namespaceArray = this.addVariable(
