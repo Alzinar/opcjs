@@ -166,6 +166,15 @@ describe('AddressSpace – ServerStatus/SecondsTillShutdown (i=2992)', () => {
 describe('AddressSpace – components of ServerStatus (i=2256)', () => {
   const numeric = (id: number): NodeId => NodeId.newNumeric(0, id)
 
+  const description = {
+    productUri: 'urn:product',
+    manufacturerName: 'Manufacturer',
+    productName: 'Product',
+    softwareVersion: '1.2.3',
+    buildNumber: '45',
+    buildDate: new Date('2026-01-01T00:00:00Z'),
+  }
+
   const readValue = (as: AddressSpace, id: number): unknown =>
     as.read(numeric(id), AttributeId.Value).value?.value
 
@@ -184,6 +193,7 @@ describe('AddressSpace – components of ServerStatus (i=2256)', () => {
     ['BuildDate', 2260, 2266, 294, ({ buildInfo }) => buildInfo.buildDate],
   ])('%s has the value of the structure', (browseName, parentId, id, dataTypeId, getExpected) => {
     const as = new AddressSpace()
+    as.setBuildInfo(description)
 
     expect(readValue(as, id)).toEqual(getExpected(readStatus(as)))
     expect(as.read(numeric(id), AttributeId.BrowseName).value?.value).toMatchObject({ name: browseName })
@@ -195,7 +205,20 @@ describe('AddressSpace – components of ServerStatus (i=2256)', () => {
 
   it('BuildInfo has the value of the structure', () => {
     const as = new AddressSpace()
+    as.setBuildInfo(description)
     expect((readValue(as, 2260) as ExtensionObject).data).toEqual(readStatus(as).buildInfo)
+    expect(readStatus(as).buildInfo).toMatchObject(description)
+  })
+
+  it('BuildInfo has no made-up values', () => {
+    expect(readStatus(new AddressSpace()).buildInfo).toMatchObject({
+      productUri: '',
+      manufacturerName: '',
+      productName: '',
+      softwareVersion: '',
+      buildNumber: '',
+      buildDate: new Date('1601-01-01T00:00:00Z'),
+    })
   })
 
   it('ShutdownReason has the reason until the server is running again', () => {

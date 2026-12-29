@@ -19,6 +19,7 @@ export type { UserAuthenticator, UserCredentials } from './security/userNameAuth
 export type { IAddressSpace } from './addressSpace/iAddressSpace.js'
 export { StubAddressSpace } from './addressSpace/stubAddressSpace.js'
 export { AddressSpace } from './addressSpace/addressSpace.js'
+export type { BuildDescription } from './addressSpace/addressSpace.js'
 export {
   AttributeId,
   AccessLevelFlags,

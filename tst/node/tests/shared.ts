@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
-import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
+import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, type DataValue, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, type ServerStatusDataType, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
     ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
@@ -803,6 +803,60 @@ export async function verifyReadCurrentTime(endpointUrl: string): Promise<void> 
         expect(Math.abs(first - Date.now())).toBeLessThan(5_000);
         // The .NET servers may update the value only once per second.
         await vi.waitFor(async () => expect(await readTime()).toBeGreaterThan(first), { timeout: 5_000, interval: 100 });
+    });
+}
+
+/** Reads variables of the standard namespace, which all must have a value. */
+async function readStandardValues(client: RawClient, ids: number[]): Promise<unknown[]> {
+    const results: DataValue[] = await client.read(ids.map((id) => NodeId.newNumeric(0, id)));
+    expect(results.map(({ statusCode }) => statusCode)).toEqual(ids.map(() => StatusCode.Good));
+    return results.map(({ value }) => value?.value);
+}
+
+/** The components of `Server/ServerStatus` have the values of its structure (OPC 10000-5 §7.6 and §7.7). */
+export async function verifyReadServerStatus(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [status, buildInfo, ...values] = await readStandardValues(
+            client, [2256, 2260, 2257, 2259, 2261, 2262, 2263, 2264, 2265, 2266]);
+
+        const expected = (status as ExtensionObject).data as ServerStatusDataType;
+        expect((buildInfo as ExtensionObject).data).toEqual(expected.buildInfo);
+        const { productName, productUri, manufacturerName, softwareVersion, buildNumber, buildDate } = expected.buildInfo;
+        expect(values).toEqual([
+            expected.startTime, expected.state,
+            productName, productUri, manufacturerName, softwareVersion, buildNumber, buildDate,
+        ]);
+        expect(expected.startTime.getTime()).toBeLessThanOrEqual(Date.now());
+        // Has no text while the server is running.
+        const [shutdownReason] = await client.read([NodeId.newNumeric(0, 2993)]);
+        expect(shutdownReason.statusCode).toBe(StatusCode.Good);
+        expect((shutdownReason.value?.value as LocalizedText | undefined)?.text ?? '').toBe('');
+    });
+}
+
+/** `Server/ServerStatus/BuildInfo` has the values that the server was configured with (OPC 10000-5 §12.4). */
+export async function verifyReadBuildInfo(endpointUrl: string, expected: Record<string, unknown>): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [buildInfo] = await readStandardValues(client, [2260]);
+        expect((buildInfo as ExtensionObject).data).toMatchObject(expected);
+    });
+}
+
+/** A server that announces its shutdown tells the time that is left, and the reason (OPC 10000-5 §12.10). */
+export async function verifyReadShutdownAnnouncement(
+    endpointUrl: string,
+    setServerState: (state: ServerState) => Promise<void>,
+): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        await setServerState('Shutdown');
+        try {
+            const [seconds, reason] = await readStandardValues(client, [2992, 2993]);
+            expect(seconds).toBeGreaterThan(50);
+            expect(seconds).toBeLessThanOrEqual(60);
+            expect(reason).toMatchObject({ text: 'Simulated by a test' });
+        } finally {
+            await setServerState('Running');
+        }
     });
 }
 

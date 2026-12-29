@@ -44,6 +44,16 @@ import {
 import { ObjectIds, ObjectTypeIds, ReferenceTypeIds, VariableTypeIds, DataTypeIds, CustomIds, MethodIds } from './wellKnownIds.js'
 import { MAX_MONITORED_ITEMS_QUEUE_SIZE, MIN_SAMPLING_INTERVAL_MS } from '../subscription/monitoredItem.js'
 
+/** What is known about the software of the server (OPC UA Part 5 §12.4). */
+export type BuildDescription = {
+  readonly productUri?: string
+  readonly manufacturerName?: string
+  readonly productName?: string
+  readonly softwareVersion?: string
+  readonly buildNumber?: string
+  readonly buildDate?: Date
+}
+
 // Authoritative server identity strings used in standard address-space nodes.
 const MAX_UINT32 = 0xffff_ffff
 /** OPC UA `MinDateTime`, which stands for a time that is not known. */
@@ -92,6 +102,10 @@ export class AddressSpace implements IAddressSpace {
   private namespaceArray!: VariableNode
   /** `Server/ServerStatus/State` \u2014 mutated by {@link setServerState} to simulate a shutdown announcement. */
   private serverState: ServerStateEnum = ServerStateEnum.Running
+  /** Value of `Server/ServerStatus/BuildInfo`. */
+  private buildInfo = createBuildInfo({})
+  /** Set the nodes of `BuildInfo` and its fields to the value. */
+  private readonly buildInfoSetters: ((buildInfo: BuildInfo) => void)[] = []
   /** What is known about a planned shutdown. Set by {@link setServerState}. */
   private shutdown: { readonly time?: Date; readonly reason?: string } = {}
   /** `Server/EstimatedReturnTime`, written to by {@link setServerState}. */
@@ -194,23 +208,25 @@ export class AddressSpace implements IAddressSpace {
     }
   }
 
+  /**
+   * Sets `Server/ServerStatus/BuildInfo`. `OpcUaServer.start()` calls it with its configuration. What is
+   * not given is not known: the texts are empty then, and `BuildDate` is `MinDateTime`.
+   */
+  setBuildInfo(description: BuildDescription): void {
+    this.buildInfo = createBuildInfo(description)
+    this.buildInfoSetters.forEach(set => set(this.buildInfo))
+  }
+
   /** Adds `Server/ServerStatus` with a variable for each of its fields (OPC UA Part 5 §7.6 and §7.7). */
   private populateServerStatus(serverId: NodeId): void {
     const startTime = new Date()
-    const buildInfo = new BuildInfo()
-    buildInfo.productUri = SERVER_URI
-    buildInfo.manufacturerName = 'opcjs'
-    buildInfo.productName = 'opcjs-server'
-    buildInfo.softwareVersion = '0.0.0'
-    buildInfo.buildNumber = ''
-    buildInfo.buildDate = startTime
 
     const createStatus = (): ServerStatusDataType => {
       const status = new ServerStatusDataType()
       status.startTime = startTime
       status.currentTime = new Date()
       status.state = this.serverState
-      status.buildInfo = buildInfo
+      status.buildInfo = this.buildInfo
       status.secondsTillShutdown = this.getSecondsTillShutdown()
       status.shutdownReason = new LocalizedText(undefined, this.shutdown.reason ?? '')
       return status
@@ -245,19 +261,29 @@ export class AddressSpace implements IAddressSpace {
     addLive(statusId, ObjectIds.Server_ServerStatus_ShutdownReason, 'ShutdownReason', DataTypeIds.LocalizedText,
       () => Variant.newFrom(createStatus().shutdownReason))
 
-    const { nodeId: buildInfoId } = add(
-      statusId, ObjectIds.Server_ServerStatus_BuildInfo, 'BuildInfo', DataTypeIds.BuildInfo,
-      Variant.newFrom(ExtensionObject.newBinary(buildInfo)),
-    )
-    const addBuildField = (id: number, browseName: string, value: string): void => {
-      add(buildInfoId, id, browseName, DataTypeIds.String, Variant.newFrom(value))
+    const addBuildInfo = (
+      parentId: NodeId, id: number, browseName: string, dataTypeId: number, getValue: (buildInfo: BuildInfo) => Variant,
+    ): NodeId => {
+      const node = add(parentId, id, browseName, dataTypeId, getValue(this.buildInfo))
+      this.buildInfoSetters.push(buildInfo => node.setValue(getValue(buildInfo)))
+      return node.nodeId
     }
-    addBuildField(ObjectIds.BuildInfo_ProductName, 'ProductName', buildInfo.productName)
-    addBuildField(ObjectIds.BuildInfo_ProductUri, 'ProductUri', buildInfo.productUri)
-    addBuildField(ObjectIds.BuildInfo_ManufacturerName, 'ManufacturerName', buildInfo.manufacturerName)
-    addBuildField(ObjectIds.BuildInfo_SoftwareVersion, 'SoftwareVersion', buildInfo.softwareVersion)
-    addBuildField(ObjectIds.BuildInfo_BuildNumber, 'BuildNumber', buildInfo.buildNumber)
-    add(buildInfoId, ObjectIds.BuildInfo_BuildDate, 'BuildDate', DataTypeIds.UtcTime, Variant.newFrom(buildInfo.buildDate))
+    const buildInfoId = addBuildInfo(
+      statusId, ObjectIds.Server_ServerStatus_BuildInfo, 'BuildInfo', DataTypeIds.BuildInfo,
+      buildInfo => Variant.newFrom(ExtensionObject.newBinary(buildInfo)),
+    )
+    addBuildInfo(buildInfoId, ObjectIds.BuildInfo_ProductName, 'ProductName', DataTypeIds.String,
+      ({ productName }) => Variant.newFrom(productName))
+    addBuildInfo(buildInfoId, ObjectIds.BuildInfo_ProductUri, 'ProductUri', DataTypeIds.String,
+      ({ productUri }) => Variant.newFrom(productUri))
+    addBuildInfo(buildInfoId, ObjectIds.BuildInfo_ManufacturerName, 'ManufacturerName', DataTypeIds.String,
+      ({ manufacturerName }) => Variant.newFrom(manufacturerName))
+    addBuildInfo(buildInfoId, ObjectIds.BuildInfo_SoftwareVersion, 'SoftwareVersion', DataTypeIds.String,
+      ({ softwareVersion }) => Variant.newFrom(softwareVersion))
+    addBuildInfo(buildInfoId, ObjectIds.BuildInfo_BuildNumber, 'BuildNumber', DataTypeIds.String,
+      ({ buildNumber }) => Variant.newFrom(buildNumber))
+    addBuildInfo(buildInfoId, ObjectIds.BuildInfo_BuildDate, 'BuildDate', DataTypeIds.UtcTime,
+      ({ buildDate }) => Variant.newFrom(buildDate))
   }
 
   /** Rounded up, so that 0 means that the server may shut down at any moment, or that nothing is planned. */
@@ -1426,4 +1452,15 @@ function makeArgument({ name, dataType, valueRank = -1, description }: MethodArg
   argument.arrayDimensions = new Array<number>(Math.max(0, valueRank)).fill(0)
   argument.description = new LocalizedText(undefined, description ?? '')
   return argument
+}
+
+function createBuildInfo(description: BuildDescription): BuildInfo {
+  const buildInfo = new BuildInfo()
+  buildInfo.productUri = description.productUri ?? ''
+  buildInfo.manufacturerName = description.manufacturerName ?? ''
+  buildInfo.productName = description.productName ?? ''
+  buildInfo.softwareVersion = description.softwareVersion ?? ''
+  buildInfo.buildNumber = description.buildNumber ?? ''
+  buildInfo.buildDate = description.buildDate ?? MIN_DATE_TIME
+  return buildInfo
 }

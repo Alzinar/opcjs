@@ -27,8 +27,19 @@ import type { UserAuthenticator } from '../security/userNameAuthentication.js'
 export type ServerOptions = {
   /** Human-readable product name. Also used to derive `applicationUri` when that is omitted. */
   productName: string
-  /** Company name used to derive `applicationUri` when that is omitted. Default: `'opcua'`. */
+  /**
+   * Company name, which clients can read as `ManufacturerName` of the `BuildInfo`. Also used to derive
+   * `applicationUri` and `productUri` when they are omitted, with the default `'opcua'`.
+   */
   company?: string
+  /** URI that identifies the software. Derived from `productName` + `company` when omitted. */
+  productUri?: string
+  /** Version of the software for the `BuildInfo`, e.g. `'1.2.0'`. Default: empty, i.e. not known. */
+  softwareVersion?: string
+  /** Number of the build for the `BuildInfo`. Default: empty, i.e. not known. */
+  buildNumber?: string
+  /** Time of the build for the `BuildInfo`. Default: not known. */
+  buildDate?: Date
   /** Application URI identifying this server instance. Derived from `productName` + `company` when omitted. */
   applicationUri?: string
   /** Port for WebSocket connections (`opc.wss://`). Default: 4840. */
@@ -118,6 +129,18 @@ const USER_IDENTITY_TOKENS = [
  * for a quick development/test setup.
  */
 export class ConfigurationServer extends Configuration {
+  /** Name of the software manufacturer. Empty if it is not known. */
+  public manufacturerName = ''
+
+  /** Version of the software. Empty if it is not known. */
+  public softwareVersion = ''
+
+  /** Number of the build. Empty if it is not known. */
+  public buildNumber = ''
+
+  /** Time of the build. Unset if it is not known. */
+  public buildDate?: Date
+
   /** Port for WebSocket connections. Default: 4840. */
   public port = 4840
 
@@ -175,6 +198,11 @@ export class ConfigurationServer extends Configuration {
     const company = options.company ?? 'opcua'
     const cfg = ConfigurationServer.getSimple(options.productName, company, options.loggerFactory)
     if (options.applicationUri !== undefined) cfg.applicationUri = options.applicationUri
+    if (options.productUri !== undefined) cfg.productUri = options.productUri
+    cfg.manufacturerName = options.company ?? ''
+    if (options.softwareVersion !== undefined) cfg.softwareVersion = options.softwareVersion
+    if (options.buildNumber !== undefined) cfg.buildNumber = options.buildNumber
+    if (options.buildDate !== undefined) cfg.buildDate = options.buildDate
     if (options.port !== undefined) cfg.port = options.port
     if (options.tcpPort !== undefined) cfg.tcpPort = options.tcpPort
     if (options.allowWebSocket !== undefined) cfg.allowWebSocket = options.allowWebSocket
@@ -228,7 +256,7 @@ export class ConfigurationServer extends Configuration {
     registerTypeDecoders(decoder)
     registerBinaryDecoders(decoder)
 
-    return new ConfigurationServer(
+    const configuration = new ConfigurationServer(
       name,
       applicationUri,
       name,
@@ -237,6 +265,8 @@ export class ConfigurationServer extends Configuration {
       decoder,
       loggerFactory,
     )
+    configuration.manufacturerName = company
+    return configuration
   }
 
   constructor(

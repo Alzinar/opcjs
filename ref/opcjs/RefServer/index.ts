@@ -75,7 +75,11 @@ async function executeCommand(
   switch (command) {
     case 'Shutdown': {
       const estimatedReturnTime = Number(args[0]);
-      addressSpace.setServerState(ServerStateEnum.Shutdown, estimatedReturnTime > 0 ? new Date(estimatedReturnTime) : undefined);
+      addressSpace.setServerState(
+        ServerStateEnum.Shutdown,
+        estimatedReturnTime > 0 ? new Date(estimatedReturnTime) : undefined,
+        { time: new Date(Date.now() + 60_000), reason: 'Simulated by a test' },
+      );
       return '';
     }
     case 'Running':
@@ -202,6 +206,9 @@ export async function createServer(): Promise<RefServer> {
   const configuration = ConfigurationServer.fromOptions({
     productName: 'RefServer',
     company: 'opcjs',
+    softwareVersion: '1.2.3',
+    buildNumber: '45',
+    buildDate: new Date('2026-01-01T00:00:00Z'),
     applicationUri,
     // Test convenience only; never trust unknown certificates in production.
     certificateStore: await openCertificateStore('pki', 'trust'),

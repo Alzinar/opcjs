@@ -7,7 +7,7 @@ OPC UA 1.05 server library for Node.js.
 - Transports: WebSocket without TLS (via `ws`), and [TCP](#transports) (`opc.tcp://`)
 - SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
 - Anonymous users, and [logins with user name and password](#user-authentication). Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
-- Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus` with `CurrentTime`, `State` and `SecondsTillShutdown`, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`)
+- Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus` with all its components, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`)
 - Service set support:
   - **Discovery**: `GetEndpoints`, `FindServers`
   - **Session**: `CreateSession`, `ActivateSession` (including re-activating with a new identity token), `CloseSession` (also before the activation)
@@ -52,6 +52,29 @@ addressSpace.addVariable(
   Variant.newFrom(uaInt32(0)),
 )
 ```
+
+## Build information
+
+Clients can read what software the server is from `Server/ServerStatus/BuildInfo`. Its values come from the options:
+
+```ts
+const server = new OpcUaServer({
+  productName: 'MyServer',
+  company: 'example',
+  softwareVersion: '1.2.0',
+  buildNumber: '345',
+  buildDate: new Date('2026-01-31T12:00:00Z'),
+})
+```
+
+| Option | Field | If omitted |
+|--------|-------|------------|
+| `productName` | `ProductName` | required |
+| `company` | `ManufacturerName` | empty |
+| `productUri` | `ProductUri` | `urn:<company>:<productName>:product`, with `opcua` if `company` is omitted too |
+| `softwareVersion` | `SoftwareVersion` | empty |
+| `buildNumber` | `BuildNumber` | empty |
+| `buildDate` | `BuildDate` | `1601-01-01`, which means not known in OPC UA |
 
 ## Transports
 

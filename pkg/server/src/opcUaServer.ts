@@ -170,6 +170,7 @@ export class OpcUaServer {
     const eventDispatcher = new EventDispatcher(this.addressSpace, subscriptionManager)
     this.eventDispatcher = eventDispatcher
     if (this.addressSpace instanceof AddressSpace) {
+      this.addressSpace.setBuildInfo(this.config)
       this.addressSpace.wireConditionRefresh(eventDispatcher.refreshConditions)
       this.addressSpace.wireSubscriptionDiagnostics(() => subscriptionManager.getSamplingIntervalDiagnostics())
     }

@@ -20,7 +20,7 @@ import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionCl
 import { verifyLoginLockout } from './loginLockout.js';
 import { verifySubscriptionTransferred, verifyTransferRefused } from './transferSubscriptions.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReconnectAfterShutdown, verifyReadCurrentTime, verifyReadEstimatedReturnTime, verifyReadSecondsTillShutdown, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReconnectAfterShutdown, verifyReadCurrentTime, verifyReadEstimatedReturnTime, verifyReadSecondsTillShutdown, verifyReadServerStatus, verifyReadBuildInfo, verifyReadShutdownAnnouncement, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { describeTcp, describeTcpRejections } from './tcp.js';
 import { hasTcpSockets, downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
 import { Client } from 'opcjs-client';
@@ -334,6 +334,10 @@ describe('attribute read', () => {
         await verifyReadSecondsTillShutdown(endpointUrl);
     });
 
+    it('reads the components of ServerStatus', async () => {
+        await verifyReadServerStatus(endpointUrl);
+    });
+
     it('reads ServerArray', async () => {
         await verifyReadServerArray(endpointUrl);
     });
@@ -439,6 +443,21 @@ describe('detect shutdown', () => {
 
         await verifyDetectShutdown(client, setServerState);
     }, 20_000);
+
+    it('reads the configured BuildInfo', async () => {
+        await verifyReadBuildInfo(endpointUrl, {
+            productName: 'RefServer',
+            productUri: 'urn:opcjs:RefServer:product',
+            manufacturerName: 'opcjs',
+            softwareVersion: '1.2.3',
+            buildNumber: '45',
+            buildDate: new Date('2026-01-01T00:00:00Z'),
+        });
+    });
+
+    it('reads when and why the server shuts down', async () => {
+        await verifyReadShutdownAnnouncement(endpointUrl, setServerState);
+    });
 
     it('reconnects at the estimated return time', async () => {
         await verifyReconnectAfterShutdown(endpointUrl, setServerState, { hasEstimate: true });
