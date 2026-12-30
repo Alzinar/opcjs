@@ -62,6 +62,8 @@ export class EventMonitoredItem {
     private readonly addressSpace: IAddressSpace,
     /** Whether the user, who may change, has the permission to receive the Event. */
     private readonly canReceive: (event: ServerEvent) => boolean = () => true,
+    /** Called for each event that tells the client about lost ones. */
+    private readonly onOverflow?: () => void,
   ) {
     this.nodeId = args.nodeId
     this.clientHandle = args.clientHandle
@@ -167,6 +169,9 @@ export class EventMonitoredItem {
         ? Math.max(0, this.releasedCount - 1)
         : Math.min(this.releasedCount, this.queue.length)
       this.hasLostCondition ||= lost?.isCondition === true
+      if (this.overflowEvent === undefined) {
+        this.onOverflow?.()
+      }
       this.overflowEvent ??= this.evaluator.selectFields(
         createServerEvent(this.addressSpace, {
           eventType: NodeId.newNumeric(0, ObjectTypeIds.EventQueueOverflowEventType),

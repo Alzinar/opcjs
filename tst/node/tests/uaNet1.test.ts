@@ -13,6 +13,7 @@ import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 import { isBusyCommand } from './busyCommands.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { verifyReturnDiagnostics } from './diagnostics.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
 import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyEncryptionRequired, verifyGetPermissions } from './permissions.js';
@@ -155,6 +156,13 @@ describe('permissions', () => {
 
   it('can require an encrypted channel', async () => {
     await verifyEncryptionRequired(endpointUrl);
+  });
+});
+
+// This stack only shows Server/ServerDiagnostics to administrators, and its test user is none; see uaNet2.test.ts.
+describe('diagnostics', () => {
+  it('explain failed operations if the client asks for it', async () => {
+    await verifyReturnDiagnostics(endpointUrl);
   });
 });
 

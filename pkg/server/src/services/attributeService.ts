@@ -1,6 +1,5 @@
 import {
   DataValue,
-  DiagnosticInfo,
   NodeId,
   NumericRange,
   ReadRequest,
@@ -109,7 +108,7 @@ export class AttributeService {
     const response = new ReadResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -136,7 +135,7 @@ export class AttributeService {
     const response = new WriteResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 

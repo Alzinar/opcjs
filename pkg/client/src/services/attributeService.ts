@@ -1,13 +1,15 @@
 import {
-    DataValue, DiagnosticInfo, getLogger, ISecureChannel, NodeId, QualifiedName, ReadRequest, ReadResponse,
-    ReadValueId, StatusCode, TimestampsToReturnEnum, Variant, WriteRequest, WriteResponse, WriteValue,
+    DataValue, DiagnosticDetails, DiagnosticInfo, getLogger, ISecureChannel, NodeId, QualifiedName, ReadRequest, ReadResponse,
+    ReadValueId, resolveDiagnosticInfo, StatusCode, TimestampsToReturnEnum, Variant, WriteRequest, WriteResponse, WriteValue,
 } from 'opcjs-base'
 
 import { AttrIdValue } from './attributeServiceAttributes.js'
 import { MAX_NODES_PER_READ_NODE_ID, OperationLimit } from './operationLimit.js'
 import { ServiceBase } from './serviceBase.js'
 
-type ReadResult = { statusCode: number, value: unknown, diagnosticInfo?: DiagnosticInfo }
+type ReadResult = {
+    statusCode: number, value: unknown, diagnosticInfo?: DiagnosticInfo, diagnostics?: DiagnosticDetails
+}
 
 // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.10.2
 export class AttributeService extends ServiceBase {
@@ -39,6 +41,7 @@ export class AttributeService extends ServiceBase {
                 statusCode: dataValue.statusCode ?? StatusCode.Good,
                 value: dataValue.value as unknown,
                 diagnosticInfo: response.diagnosticInfos?.[i],
+                diagnostics: resolveDiagnosticInfo(response.diagnosticInfos?.[i], response.responseHeader?.stringTable),
             }));
             // Otherwise, the results of the following parts would belong to the wrong Nodes.
             if (parts.length > 1 && partResults.length !== part.length) {

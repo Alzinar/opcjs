@@ -24,6 +24,9 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     /// <summary>Name of the user who has the role Operator, once the tests have created it.</summary>
     private const string OperatorName = "operator";
 
+    /// <summary>Name of the user who has the role SecurityAdmin, and may see the diagnostics.</summary>
+    private const string AdministratorName = "admin";
+
     private readonly TimeProvider timeProvider = timeProvider;
     private LimitedSessionManager? sessionManager;
 
@@ -111,13 +114,18 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     protected override void OnServerStarted(IServerInternal server)
     {
         base.OnServerStarted(server);
+        AssignRole(server, ObjectIds.WellKnownRole_Operator, OperatorName);
+        AssignRole(server, ObjectIds.WellKnownRole_SecurityAdmin, AdministratorName);
+        onStarted(this);
+    }
+
+    private static void AssignRole(IServerInternal server, NodeId roleId, string userName)
+    {
         ServiceResult result = server.RoleManager.AddIdentity(
-            ObjectIds.WellKnownRole_Operator,
-            new IdentityMappingRuleType { CriteriaType = IdentityCriteriaType.UserName, Criteria = OperatorName });
+            roleId, new IdentityMappingRuleType { CriteriaType = IdentityCriteriaType.UserName, Criteria = userName });
         if (ServiceResult.IsBad(result))
         {
-            throw new InvalidOperationException($"The role Operator cannot be assigned: {result}");
+            throw new InvalidOperationException($"The role {roleId} cannot be assigned to {userName}: {result}");
         }
-        onStarted(this);
     }
 }

@@ -6,6 +6,7 @@ import type { IAddressSpace } from './addressSpace/iAddressSpace.js'
 import { checkServerLimits } from './configuration/serverLimits.js'
 import { AddressSpace } from './addressSpace/addressSpace.js'
 import { ConfigurationServer, type ServerOptions } from './configuration/configurationServer.js'
+import { ServerDiagnostics } from './diagnostics/serverDiagnostics.js'
 import type { EventDescription } from './events/eventDescription.js'
 import { EventDispatcher } from './events/eventDispatcher.js'
 import { AttributeService } from './services/attributeService.js'
@@ -50,6 +51,7 @@ export class OpcUaServer {
   private sessionManager?: SessionManager
   private subscriptionManager?: SubscriptionManager
   private eventDispatcher?: EventDispatcher
+  private removeDiagnostics?: () => void
 
   /** Address space used by the Attribute service. Replace before {@link start}. */
   public addressSpace: IAddressSpace = new AddressSpace()
@@ -158,6 +160,9 @@ export class OpcUaServer {
     this.subscriptionManager = subscriptionManager
     sessionManager.onSessionExpired = (authToken) =>
       subscriptionManager.endSession(authToken, { deleteSubscriptions: false })
+    const { addressSpace } = this
+    const diagnostics = new ServerDiagnostics(sessionManager, subscriptionManager, () =>
+      addressSpace instanceof AddressSpace ? addressSpace.getViewCount() : 0)
     const subscriptionSvc = new SubscriptionService(subscriptionManager)
     const monitoredItemSvc = new MonitoredItemService(subscriptionManager)
     const sessionSvc = new SessionService(
@@ -165,6 +170,7 @@ export class OpcUaServer {
       this.config,
       this.endpointUrls,
       subscriptionManager,
+      diagnostics,
     )
     const attributeSvc = new AttributeService(this.addressSpace, subscriptionManager)
     const discoverySvc = new DiscoveryService(this.config, this.endpointUrls)
@@ -177,6 +183,7 @@ export class OpcUaServer {
       this.addressSpace.setBuildInfo(this.config)
       this.addressSpace.wireLimits(() => ({ ...limits, maxSessions: this.config.maxSessions }))
       this.addressSpace.wireConditionRefresh(eventDispatcher.refreshConditions)
+      this.removeDiagnostics = this.addressSpace.wireDiagnostics(diagnostics, this.config.enableDiagnostics)
       this.addressSpace.wireSubscriptionDiagnostics(() => subscriptionManager.getSamplingIntervalDiagnostics())
     }
     const dispatcher = new ServiceDispatcher(
@@ -189,6 +196,7 @@ export class OpcUaServer {
       viewSvc,
       methodSvc,
       limits,
+      diagnostics,
     )
 
     const accept = (transport: MessageTransport, endpointUrl: string, clientAddress?: string): void => {
@@ -247,6 +255,9 @@ export class OpcUaServer {
       return
     }
     this.logger.info('Stopping OPC UA server')
+
+    this.removeDiagnostics?.()
+    this.removeDiagnostics = undefined
 
     this.subscriptionManager?.disposeAll()
     this.subscriptionManager = undefined

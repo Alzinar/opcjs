@@ -98,6 +98,8 @@ export class MonitoredItem {
     { nodeId, attributeId, indexRange, monitoringMode, ...settings }: MonitoredItemArgs,
     /** Reads with the permissions of the user, which may change. */
     private readonly addressSpace: Pick<IAddressSpace, 'read'>,
+    /** Called for each value that is lost because the queue is full. */
+    private readonly onOverflow?: () => void,
   ) {
     this.nodeId = nodeId
     this.attributeId = attributeId
@@ -215,6 +217,9 @@ export class MonitoredItem {
       const [{ dataValue: lost }] = this.queue.splice(index, 1)
       if (index < this.releasedCount) {
         this.releasedCount--
+      }
+      if (queueSize > 1) {
+        this.onOverflow?.()
       }
       const semanticsChanged = (lost.statusCode ?? StatusCode.Good) & SEMANTICS_CHANGED_BIT
       const next = this.queue[index]

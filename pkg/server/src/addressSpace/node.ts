@@ -198,6 +198,18 @@ export abstract class OpcUaNode {
     this.references.push({ referenceTypeId, isForward, targetNodeId })
   }
 
+  /** Removes the References to a node, of one type and direction or all of them. */
+  removeReferences(
+    targetNodeId: NodeId,
+    { referenceTypeId, isForward }: { referenceTypeId?: NodeId; isForward?: boolean } = {},
+  ): void {
+    const remaining = this.references.filter(reference =>
+      reference.targetNodeId.toString() !== targetNodeId.toString() ||
+      (referenceTypeId !== undefined && reference.referenceTypeId.toString() !== referenceTypeId.toString()) ||
+      (isForward !== undefined && reference.isForward !== isForward))
+    this.references.splice(0, this.references.length, ...remaining)
+  }
+
   /** All References (forward and inverse) held by this node. */
   getReferences(): readonly ReferenceRecord[] {
     return this.references
@@ -227,6 +239,8 @@ export class ObjectNode extends OpcUaNode {
 export class VariableNode extends OpcUaNode {
   private valueProvider?: () => Variant
   private roleValueProvider?: (roles: readonly NodeId[]) => Variant
+  /** Called after a client has written the Value. */
+  onValueWritten?: (value: DataValue) => void
 
   constructor(
     nodeId: NodeId,
@@ -296,6 +310,14 @@ export class VariableNode extends OpcUaNode {
       return new DataValue(this.valueProvider(), StatusCode.Good, new Date())
     }
     return super.read(attributeId)
+  }
+
+  override write(attributeId: number, value: DataValue): StatusCode {
+    const statusCode = super.write(attributeId, value)
+    if (attributeId === AttributeId.Value && statusCode === StatusCode.Good) {
+      this.onValueWritten?.(value)
+    }
+    return statusCode
   }
 }
 

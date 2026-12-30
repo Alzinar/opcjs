@@ -16,7 +16,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | [user-token-user-name-password-server/](./user-token-user-name-password-server/) | User Token – User Name Password Server | Core 2022 Server Facet (dependency) | 2 / 2 ✅ | 1 ✅ |
 | [minimum-ua-2025-client-facet/](./minimum-ua-2025-client-facet/) | Minimum UA 2025 Client Facet | Minimum UA Client 2025 Profile | 2 / 2 ✅ | 1 ✅ |
 | [base-client-behaviour-facet/](./base-client-behaviour-facet/) | Base Client Behaviour Facet | Standard UA Client Profiles | 7 / 7 ✅ | — |
-| [core-2022-server-facet/](./core-2022-server-facet/) | Core 2022 Server Facet | Nano/Standard UA Server Profiles | 15 / 15 ✅ | 19 ✅ · 3 ❌ |
+| [core-2022-server-facet/](./core-2022-server-facet/) | Core 2022 Server Facet | Nano/Standard UA Server Profiles | 15 / 15 ✅ | 21 ✅ · 1 ❌ |
 | [embedded-datachange-subscription-2022-server-facet/](./embedded-datachange-subscription-2022-server-facet/) | Embedded DataChange Subscription 2022 Server Facet | Micro/Standard UA Server Profiles | 10 / 10 ✅ | — |
 
 ### Conformance Unit Detail
@@ -154,7 +154,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | ✅ | [Attribute Write Values](./core-2022-server-facet/attribute-write-values.md) |
 | ✅ | [Base Info Core Views Folder](./core-2022-server-facet/base-info-core-views-folder.md) |
 | ✅ | [Base Info Currency](./core-2022-server-facet/base-info-currency.md) |
-| ❌ | [Base Info Diagnostics](./core-2022-server-facet/base-info-diagnostics.md) |
+| ✅ | [Base Info Diagnostics](./core-2022-server-facet/base-info-diagnostics.md) |
 | ✅ | [Base Info Engineering Units](./core-2022-server-facet/base-info-engineering-units.md) |
 | ✅ | [Base Info Estimated Return Time](./core-2022-server-facet/base-info-estimated-return-time.md) |
 | ✅ | [Base Info LocalTime](./core-2022-server-facet/base-info-local-time.md) |
@@ -163,7 +163,7 @@ Each facet has its own folder; each conformance unit has its own document.
 | ✅ | [Base Info OptionSet](./core-2022-server-facet/base-info-option-set.md) |
 | ✅ | [Base Info Selection List](./core-2022-server-facet/base-info-selection-list.md) |
 | ✅ | [Base Info ValueAsText](./core-2022-server-facet/base-info-value-as-text.md) |
-| ❌ | [Base Services Diagnostics](./core-2022-server-facet/base-services-diagnostics.md) |
+| ✅ | [Base Services Diagnostics](./core-2022-server-facet/base-services-diagnostics.md) |
 | ❌ | [Security Administration](./core-2022-server-facet/security-administration.md) |
 | ✅ | [Security Role Server Authorization](./core-2022-server-facet/security-role-server-authorization.md) |
 | ✅ | [Session Change User](./core-2022-server-facet/session-change-user.md) |

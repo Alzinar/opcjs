@@ -10,6 +10,7 @@ import {
   RequestHeader,
 } from "../schema/types";
 import { BinaryReader } from "../codecs/binary/binaryReader";
+import { resolveDiagnosticInfo } from "../types/diagnosticDetails";
 import { ExtensionObject } from "../types/extensionObject";
 import { IOpcType } from "../types/iOpcType";
 import { NodeId } from "../types/nodeId";
@@ -347,6 +348,10 @@ export class SecureChannelFacade implements ISecureChannel {
               new ServiceError(
                 `ServiceFault: ${JSON.stringify(response)}`,
                 response.responseHeader?.serviceResult,
+                resolveDiagnosticInfo(
+                  response.responseHeader?.serviceDiagnostics,
+                  response.responseHeader?.stringTable,
+                ),
               ),
             )
           } else {

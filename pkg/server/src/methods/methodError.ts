@@ -12,12 +12,18 @@ export type MethodErrorDetails = {
   readonly inputArgumentResults?: readonly StatusCode[]
   /** All output arguments, with more information about the failure. Only sent with an Uncertain StatusCode. */
   readonly outputArguments?: readonly Variant[]
+  /**
+   * Explanation in English for clients that ask for diagnostics with `returnDiagnostics`. It must not
+   * contain anything about security.
+   */
+  readonly clientMessage?: string
 }
 
 /**
  * Thrown by a `MethodHandler` to answer the call with a certain StatusCode.
  *
- * The message is only logged by the server; the client gets the StatusCode.
+ * The message is only logged by the server; the client gets the StatusCode, and the `clientMessage` of the
+ * details if it asks for it.
  *
  * @see OPC UA Part 4 §5.12.2.4
  */

@@ -248,7 +248,7 @@ describe('authenticationToken', () => {
     almost[31] ^= 1
     const guesses = [
       sessionId,
-      ...[1, 2, 3].map((offset) => NodeId.newNumeric(0, (sessionId.identifier as number) + offset)),
+      ...[1, 2, 3].map((id) => NodeId.newNumeric(0, id)),
       new NodeId(0, almost),
       new NodeId(1, authenticationToken.identifier),
       // The text form of the right identifier, but as a String instead of a ByteString.

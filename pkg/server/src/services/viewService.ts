@@ -8,7 +8,6 @@ import {
   BrowseResponse,
   BrowseResult,
   BrowseResultMaskEnum,
-  DiagnosticInfo,
   ExpandedNodeId,
   LocalizedText,
   NodeClassEnum,
@@ -88,7 +87,7 @@ export class ViewService {
     const response = new BrowseResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -115,7 +114,7 @@ export class ViewService {
     const response = new BrowseNextResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -135,7 +134,7 @@ export class ViewService {
     const response = new TranslateBrowsePathsToNodeIdsResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 

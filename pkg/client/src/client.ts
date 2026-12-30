@@ -1194,7 +1194,7 @@ export class Client {
     const requestHandle = nextRequestHandle()
     const promise = this.withSessionRefresh(async () => {
       const result = await this.attributeService!.ReadValue(ids, 0, undefined, options?.returnDiagnostics, requestHandle)
-      return result.map(r => new ReadValueResult(r.value, r.statusCode, r.diagnosticInfo))
+      return result.map(r => new ReadValueResult(r.value, r.statusCode, r.diagnosticInfo, r.diagnostics))
     }, { isRepeatable: true })
     return Object.assign(promise, { requestHandle })
   }
@@ -1265,7 +1265,7 @@ export class Client {
 
       const responses = await this.methodService!.call([request], options?.returnDiagnostics, requestHandle)
       const response = responses[0]
-      return new CallMethodResult(response.value, response.statusCode, response.diagnosticInfo)
+      return new CallMethodResult(response.value, response.statusCode, response.diagnosticInfo, response.diagnostics)
     })
     return Object.assign(promise, { requestHandle })
   }

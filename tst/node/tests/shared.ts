@@ -786,8 +786,10 @@ export async function verifySecretAuthenticationTokens(endpointUrl: string): Pro
             expect(tokens[0]?.toString()).not.toBe(tokens[1]?.toString());
 
             // The victim's sessionId is public, and Sessions used to have the next number as token.
-            const sessionNumber = Number(victim.sessionId?.identifier);
-            const guesses = [0, 1, 2, 3].map((offset) => NodeId.newNumeric(0, sessionNumber + offset));
+            const sessionId = victim.sessionId!;
+            const sessionNumber = Number(/\d+$/.exec(String(sessionId.identifier))?.[0]);
+            expect(sessionNumber).toBeGreaterThan(0);
+            const guesses = [sessionId, ...[0, 1, 2, 3].map((offset) => NodeId.newNumeric(0, sessionNumber + offset))];
             try {
                 for (const guess of guesses) {
                     attacker.authenticationToken = guess;

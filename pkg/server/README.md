@@ -8,6 +8,7 @@ OPC UA 1.05 server library for Node.js.
 - SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
 - Anonymous users, and [logins with user name and password](#user-authentication). Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
 - [Roles and permissions](#roles-and-permissions) for nodes and namespaces
+- [Diagnostics](#diagnostics) of the server, its Sessions and Subscriptions
 - Full in-memory address space: all eight NodeClasses (`Object`, `ObjectType`, `Variable`, `VariableType`, `ReferenceType`, `DataType`, `Method`, `View`), a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, and the standard `Server` object (`ServerStatus` with all its components, `ServiceLevel`, `Auditing`, `VendorServerInfo`, `ServerRedundancy`, `LocalTime`, `EstimatedReturnTime`, `ServerCapabilities`/`OperationLimits`, `ServerDiagnostics`, `Namespaces`)
 - Service set support:
   - **Discovery**: `GetEndpoints`, `FindServers`
@@ -318,6 +319,29 @@ Clients get `BadUserAccessDenied`, or `BadSecurityModeInsufficient` if their cha
 
 Independently of Roles, reading a value whose `AccessLevel` lacks `CurrentRead` fails with `BadNotReadable`.
 
+## Diagnostics
+
+With `enableDiagnostics`, the server counts requests, Sessions and Subscriptions from the start, and publishes the counters in `Server/ServerDiagnostics`:
+
+```ts
+const configuration = ConfigurationServer.fromOptions({
+  // ...
+  enableDiagnostics: true, // default: false
+})
+```
+
+- Clients can turn the collection on and off with `EnabledFlag`. Turning it on resets the counters. To reserve that for some Roles, call `setRolePermissions()` for the node `i=2294`.
+- While it is on, all clients see the names, client descriptions and counters of all Sessions. User names, certificates and Roles are only visible for the Role `SecurityAdmin` on an encrypted channel.
+- The `SessionId` is the NodeId of the diagnostics of a Session, e.g. `ns=1;s=ServerDiagnostics.Session.1`.
+
+**Explaining errors.** Clients can ask with `returnDiagnostics` why an operation failed, whether or not the collection is on. The server answers with a text for the StatusCode. A Method can give a better one with `clientMessage`; the message of the error itself only appears in the log of the server:
+
+```ts
+throw new MethodError('Pump 7 did not start', StatusCode.BadInvalidState, {
+  clientMessage: 'The tank is empty.', // must not contain anything about security
+})
+```
+
 ## Server capacities
 
 Documented values for the Core 2022 Server Facet's "Documentation – Core Capacities" conformance unit:
@@ -355,7 +379,7 @@ const server = new OpcUaServer({
 
 ## Conformance status
 
-See the [doc/backlog/](../../doc/backlog/README.md) for the per-facet conformance breakdown. The **Core 2022 Server Facet** is fully implemented (15/15 required, 19/22 optional conformance units) — see [doc/backlog/core-2022-server-facet/README.md](../../doc/backlog/core-2022-server-facet/README.md).
+See the [doc/backlog/](../../doc/backlog/README.md) for the per-facet conformance breakdown. The **Core 2022 Server Facet** is fully implemented (15/15 required, 21/22 optional conformance units) — see [doc/backlog/core-2022-server-facet/README.md](../../doc/backlog/core-2022-server-facet/README.md).
 
 ## License
 

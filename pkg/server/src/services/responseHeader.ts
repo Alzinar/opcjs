@@ -29,9 +29,11 @@ export function makeResponseHeader(
  *
  * @param requestHandle - value from the incoming `RequestHeader.requestHandle`
  * @param statusCode - why the service failed
+ * @param message - explanation for clients that ask for diagnostics
  */
-export function makeServiceFault(requestHandle: number, statusCode: StatusCode): ServiceFault {
+export function makeServiceFault(requestHandle: number, statusCode: StatusCode, message?: string): ServiceFault {
   const fault = new ServiceFault()
   fault.responseHeader = makeResponseHeader(requestHandle, statusCode)
+  fault.responseHeader.serviceDiagnostics = new DiagnosticInfo({ additionalInfo: message })
   return fault
 }

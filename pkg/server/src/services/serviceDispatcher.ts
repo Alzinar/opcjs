@@ -29,9 +29,10 @@ import {
   WriteRequest,
   getLogger,
 } from 'opcjs-base'
-import type { IOpcType, ILogger } from 'opcjs-base'
+import type { IOpcType, ILogger, ResponseHeader } from 'opcjs-base'
 
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
+import type { ServerDiagnostics } from '../diagnostics/serverDiagnostics.js'
 import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { AttributeService } from './attributeService.js'
@@ -40,6 +41,7 @@ import type { MethodService } from './methodService.js'
 import type { MonitoredItemService } from './monitoredItemService.js'
 import { hasTooManyOperations } from './operationLimits.js'
 import { makeServiceFault } from './responseHeader.js'
+import { applyReturnDiagnostics } from './returnDiagnostics.js'
 import type { SessionService } from './sessionService.js'
 import type { SubscriptionService } from './subscriptionService.js'
 import type { ViewService } from './viewService.js'
@@ -71,6 +73,7 @@ export class ServiceDispatcher {
     /** Optional: without it, the Call service is not supported. */
     private readonly methodSvc?: MethodService,
     private readonly limits: Readonly<ServerLimits> = DEFAULT_SERVER_LIMITS,
+    private readonly diagnostics?: ServerDiagnostics,
   ) {
     this.logger = getLogger('services.ServiceDispatcher')
   }
@@ -89,12 +92,22 @@ export class ServiceDispatcher {
     security = ChannelSecurity.none,
     clientAddress?: string,
   ): Promise<IOpcType> {
+    const authToken = extractAuthToken(request)
+    const session = authToken && this.diagnostics && this.sessionManager.getSession(authToken)
+    const finish = this.diagnostics?.startRequest(request, session)
     try {
-      return await this.route(request, channelId, security, clientAddress)
+      const response = await this.route(request, channelId, security, clientAddress)
+      applyReturnDiagnostics(request, response)
+      finish?.(extractServiceResult(response))
+      return response
     } catch (err) {
       if (err instanceof SessionError) {
-        return makeServiceFault(extractRequestHandle(request), err.statusCode)
+        const fault = makeServiceFault(extractRequestHandle(request), err.statusCode, err.message)
+        applyReturnDiagnostics(request, fault)
+        finish?.(err.statusCode)
+        return fault
       }
+      finish?.(StatusCode.BadUnexpectedError)
       throw err
     }
   }
@@ -235,6 +248,10 @@ type RequestLike = {
 
 function extractAuthToken(request: IOpcType): NodeId | undefined {
   return (request as RequestLike).requestHeader?.authenticationToken
+}
+
+function extractServiceResult(response: IOpcType): StatusCode {
+  return (response as { responseHeader?: ResponseHeader }).responseHeader?.serviceResult ?? StatusCode.Good
 }
 
 function extractRequestHandle(request: IOpcType): number {

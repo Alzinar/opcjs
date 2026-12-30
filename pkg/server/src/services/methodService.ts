@@ -1,6 +1,7 @@
 import {
   CallMethodResult,
   CallResponse,
+  DiagnosticInfo,
   NodeClassEnum,
   NodeId,
   PermissionFlags,
@@ -55,18 +56,28 @@ export class MethodService {
     }
 
     const results: CallMethodResult[] = []
+    const diagnosticInfos: DiagnosticInfo[] = []
     for (const methodToCall of methodsToCall) {
-      results.push(await this.callMethod(methodToCall, session))
+      const explain = (additionalInfo?: string): void => {
+        diagnosticInfos[results.length] = new DiagnosticInfo({ additionalInfo })
+      }
+      explain()
+      results.push(await this.callMethod(methodToCall, session, explain))
     }
 
     const response = new CallResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = []
+    response.diagnosticInfos = diagnosticInfos
     return response
   }
 
-  private async callMethod(request: CallMethodRequest, session: Session): Promise<CallMethodResult> {
+  /** @param explain - Sets the explanation of an error for the client. */
+  private async callMethod(
+    request: CallMethodRequest,
+    session: Session,
+    explain: (message?: string) => void,
+  ): Promise<CallMethodResult> {
     const { objectId, methodId } = request
     const objectNode = this.addressSpace.getNode(objectId)
     if (objectNode === undefined) {
@@ -106,6 +117,9 @@ export class MethodService {
         ? makeResult(StatusCode.Good, outputArguments)
         : makeResult(StatusCode.BadInternalError)
     } catch (error) {
+      if (error instanceof MethodError) {
+        explain(error.details.clientMessage)
+      }
       return this.makeErrorResult(method, implementation, error)
     }
   }

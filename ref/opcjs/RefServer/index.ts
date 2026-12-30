@@ -222,6 +222,7 @@ export async function createServer(): Promise<RefServer> {
       return userName === 'admin' ? [WellKnownRoles.SecurityAdmin] : [];
     },
     maxFailedLogins,
+    enableDiagnostics: true,
   });
   configuration.minSessionTimeoutMs = minSessionTimeoutMs;
 

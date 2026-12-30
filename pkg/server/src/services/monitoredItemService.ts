@@ -4,7 +4,6 @@ import {
   DataChangeFilter,
   DeleteMonitoredItemsRequest,
   DeleteMonitoredItemsResponse,
-  DiagnosticInfo,
   EventFilter,
   ExtensionObject,
   type ILogger,
@@ -73,7 +72,7 @@ export class MonitoredItemService {
       sub !== undefined && serviceResult === StatusCode.Good
         ? this.createItems(sub, itemsToCreate, timestampsToReturn)
         : []
-    response.diagnosticInfos = makeDiagnosticInfos(response.results.length)
+    response.diagnosticInfos = []
     this.logger.debug(`Created ${response.results.length} monitored item(s) on subscription ${subscriptionId}`)
     return response
   }
@@ -170,7 +169,7 @@ export class MonitoredItemService {
       sub !== undefined && serviceResult === StatusCode.Good
         ? itemsToModify.map(item => this.modifyMonitoredItem(sub, item, timestampsToReturn))
         : []
-    response.diagnosticInfos = makeDiagnosticInfos(response.results.length)
+    response.diagnosticInfos = []
     return response
   }
 
@@ -395,9 +394,6 @@ function makeSettings(
   }
 }
 
-function makeDiagnosticInfos(count: number): DiagnosticInfo[] {
-  return new Array<DiagnosticInfo>(count).fill(new DiagnosticInfo())
-}
 
 function makeCreateResult(
   item: MonitoredItem | EventMonitoredItem,

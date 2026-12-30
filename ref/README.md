@@ -99,7 +99,10 @@ tests manipulate the running server. The protocol is one command line per reques
 | `IssueToken` | Create the only JSON Web Token that is accepted from now on | the token |
 
 On `opcjs/RefServer` and `uaNet2/RefServer`, the user `operator` has the Role `Operator`; on `uaNet1/RefServer`, the user of
-`OPCUA_REF_USERNAME` has it. On `opcjs/RefServer`, the user `admin` has the Role `SecurityAdmin`.
+`OPCUA_REF_USERNAME` has it. On `opcjs/RefServer` and `uaNet2/RefServer`, the user `admin` has the Role `SecurityAdmin`.
+
+All RefServers collect diagnostics (`Server/ServerDiagnostics`). The servers of UA-.NETStandard only show them to a
+`SecurityAdmin` on an encrypted channel. Tests must not write `EnabledFlag`, because all of them share the server.
 
 `DropConnections` also severs connections that earlier tests of the same file left open, so its test
 runs first in each test file. The tests use `sendControlCommandTcp`/`sendControlCommandHttp`

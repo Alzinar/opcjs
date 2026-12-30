@@ -62,7 +62,7 @@ A server claiming conformance to this facet must also conform to all **mandatory
 | ✅ | [attribute-write-values.md](./attribute-write-values.md) | Attribute Write Values |
 | ✅ | [base-info-core-views-folder.md](./base-info-core-views-folder.md) | Base Info Core Views Folder |
 | ✅ | [base-info-currency.md](./base-info-currency.md) | Base Info Currency |
-| ❌ | [base-info-diagnostics.md](./base-info-diagnostics.md) | Base Info Diagnostics |
+| ✅ | [base-info-diagnostics.md](./base-info-diagnostics.md) | Base Info Diagnostics |
 | ✅ | [base-info-engineering-units.md](./base-info-engineering-units.md) | Base Info Engineering Units |
 | ✅ | [base-info-estimated-return-time.md](./base-info-estimated-return-time.md) | Base Info Estimated Return Time |
 | ✅ | [base-info-local-time.md](./base-info-local-time.md) | Base Info LocalTime |
@@ -71,7 +71,7 @@ A server claiming conformance to this facet must also conform to all **mandatory
 | ✅ | [base-info-option-set.md](./base-info-option-set.md) | Base Info OptionSet |
 | ✅ | [base-info-selection-list.md](./base-info-selection-list.md) | Base Info Selection List |
 | ✅ | [base-info-value-as-text.md](./base-info-value-as-text.md) | Base Info ValueAsText |
-| ❌ | [base-services-diagnostics.md](./base-services-diagnostics.md) | Base Services Diagnostics |
+| ✅ | [base-services-diagnostics.md](./base-services-diagnostics.md) | Base Services Diagnostics |
 | ❌ | [security-administration.md](./security-administration.md) | Security Administration |
 | ✅ | [security-role-server-authorization.md](./security-role-server-authorization.md) | Security Role Server Authorization |
 | ✅ | [session-change-user.md](./session-change-user.md) | Session Change User |
@@ -81,7 +81,7 @@ A server claiming conformance to this facet must also conform to all **mandatory
 | Total | Implemented | Partial | Missing |
 |-------|-------------|---------|---------|
 | Required: 15 | 15 | 0 | 0 |
-| Optional: 22 | 19 | 0 | 3 |
+| Optional: 22 | 21 | 0 | 1 |
 
 ## Implementation Notes
 
@@ -93,5 +93,6 @@ A server claiming conformance to this facet must also conform to all **mandatory
   - `services/viewService.ts` — `Browse`/`BrowseNext` (with continuation points), `TranslateBrowsePathsToNodeIds`, `RegisterNodes`/`UnregisterNodes`.
   - `addressSpace/addressSpace.ts` + `addressSpace/node.ts` — full in-memory address space: all eight NodeClasses, a forward/inverse `References` graph with the built-in ReferenceType hierarchy, `Root`/`Objects`/`Types`/`Views` entry points, the `Server` object with `ServerStatus`/`ServiceLevel`/`Auditing`/`VendorServerInfo`/`ServerRedundancy`/`LocalTime`/`EstimatedReturnTime`, `ServerCapabilities` (with `OperationLimits`), and the standard nodes of the implemented optional CUs (`OptionSetType`, `SelectionListType`, `EUInformation`, `CurrencyUnitType`, `Locations`, `Namespaces`, `InterfaceTypes`/`BaseInterfaceType`/`HasInterface`, `HasAddIn`). `ref/opcjs/RefServer/addressSpace.ts` has examples of how to use them.
   - `security/roleAssignment.ts` + `security/accessControl.ts` — Roles of a Session, and the check of permissions and access restrictions that all services use.
-- Remaining gaps (all optional): **Base Info Diagnostics** and **Base Services Diagnostics** (no `ServerDiagnostics` object or `returnDiagnostics`-bitmask handling — `diagnosticInfos` arrays are always populated with empty `DiagnosticInfo` placeholders), and **Security Administration** (no configurable trust-list/certificate administration surface).
+  - `diagnostics/` + `addressSpace/diagnosticsNodes.ts` — counters of the server, its Sessions and Subscriptions in `Server/ServerDiagnostics`. `services/returnDiagnostics.ts` — explanations of errors for clients that ask for them.
+- Remaining gap (optional): **Security Administration** (no configurable trust-list/certificate administration surface).
 - Users are anonymous (see [../user-token-anonymous-server/](../user-token-anonymous-server/)) or log in with user name and password (see [../user-token-user-name-password-server/](../user-token-user-name-password-server/)).

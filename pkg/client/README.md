@@ -190,6 +190,7 @@ const [result] = await client.read([NodeId.newNumeric(0, 2258)])
 // result.value          — the read value
 // result.statusCode     — OPC UA StatusCode
 // result.diagnosticInfo — populated when returnDiagnostics > 0
+// result.diagnostics    — the same with its texts, e.g. diagnostics?.localizedText
 ```
 
 Any number of nodes can be passed, see [Large requests](#large-requests).
@@ -261,6 +262,7 @@ const result = await client.callMethod(
 // result.values         — output argument values
 // result.statusCode     — OPC UA StatusCode
 // result.diagnosticInfo — populated when returnDiagnostics > 0
+// result.diagnostics    — the same with its texts, e.g. diagnostics?.localizedText
 ```
 
 ### `client.subscribe(ids, callback, options?): Promise<Subscription>`

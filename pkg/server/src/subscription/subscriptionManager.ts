@@ -11,6 +11,7 @@ import {
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
+import { SubscriptionCounters } from '../diagnostics/subscriptionCounters.js'
 import type { ServerEvent } from '../events/serverEvent.js'
 import {
   answer,
@@ -30,6 +31,13 @@ const DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH = 1000
 
 const MAX_SUBSCRIPTION_ID = 0xffff_ffff
 
+/** Is told about changes of the Subscriptions, except when the server stops. */
+export type SubscriptionObserver = {
+  onCreated(subscription: Subscription): void
+  onTransferred(subscription: Subscription, previousSessionId: NodeId): void
+  onDeleted(subscription: Subscription): void
+}
+
 /**
  * Owns all live {@link Subscription} instances of a server.
  *
@@ -38,6 +46,10 @@ const MAX_SUBSCRIPTION_ID = 0xffff_ffff
  * session is closed (Part 4 §5.6.4 CloseSession with `deleteSubscriptions=true`).
  */
 export class SubscriptionManager {
+  /** Is told about changes, for the diagnostics. */
+  observer?: SubscriptionObserver
+  /** Whether the counters of the subscriptions are active. */
+  isCounting: () => boolean = () => false
   private readonly logger: ILogger
   private readonly subscriptions = new Map<number, Subscription>()
   /** authToken.toString() → set of subscriptionIds owned by that session. */
@@ -113,6 +125,7 @@ export class SubscriptionManager {
       publishQueue,
       this.addressSpace,
       id => this.deleteSubscription(id),
+      new SubscriptionCounters(() => this.isCounting()),
     )
 
     this.subscriptions.set(subscriptionId, subscription)
@@ -121,6 +134,7 @@ export class SubscriptionManager {
     this.logger.debug(
       `Subscription ${subscriptionId} created (publishingInterval=${revised.publishingInterval}ms)`,
     )
+    this.observer?.onCreated(subscription)
     return subscription
   }
 
@@ -176,6 +190,20 @@ export class SubscriptionManager {
     }
   }
 
+  /** All subscriptions, or those of one Session. */
+  getSubscriptions(authToken?: NodeId): Subscription[] {
+    if (authToken === undefined) {
+      return [...this.subscriptions.values()]
+    }
+    const ids = this.bySession.get(authToken.toString()) ?? []
+    return [...ids].map(id => this.subscriptions.get(id)).filter(subscription => subscription !== undefined)
+  }
+
+  /** Number of Publish requests of a Session that wait for an answer. */
+  getPublishRequestCount(authToken: NodeId): number {
+    return this.publishQueues.get(authToken.toString())?.requestCount ?? 0
+  }
+
   /** Returns the subscription, or undefined if not found. */
   get(subscriptionId: number): Subscription | undefined {
     return this.subscriptions.get(subscriptionId)
@@ -208,6 +236,7 @@ export class SubscriptionManager {
     if (subscription === undefined) {
       return makeTransferResult(StatusCode.BadSubscriptionIdInvalid)
     }
+    subscription.counters.add('transferRequestCount')
     const key = owner.authenticationToken.toString()
     const previousKey = subscription.ownerAuthToken
     if (previousKey === key) {
@@ -222,6 +251,10 @@ export class SubscriptionManager {
     }
 
     const queue = this.ensureQueue(key)
+    const { sessionId: previousSessionId, clientApplicationUri } = subscription.owner
+    subscription.counters.add(
+      clientApplicationUri === owner.clientApplicationUri ? 'transferredToSameClientCount' : 'transferredToAltClientCount',
+    )
     subscription.transferTo(owner, queue)
     this.link(subscriptionId, key, queue)
     this.publishQueues.get(previousKey)?.sendStatusChange(subscription.createTransferNotice())
@@ -229,6 +262,7 @@ export class SubscriptionManager {
     if (sendInitialValues) {
       subscription.repeatLastValues()
     }
+    this.observer?.onTransferred(subscription, previousSessionId)
     this.logger.debug(`Subscription ${subscriptionId} transferred`)
     return makeTransferResult(StatusCode.Good, subscription.availableSequenceNumbers)
   }
@@ -276,6 +310,7 @@ export class SubscriptionManager {
     sub.dispose()
     this.subscriptions.delete(subscriptionId)
     this.unlink(subscriptionId, sub.ownerAuthToken)
+    this.observer?.onDeleted(sub)
     this.logger.debug(`Subscription ${subscriptionId} deleted`)
     return StatusCode.Good
   }

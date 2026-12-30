@@ -112,6 +112,11 @@ export type ServerOptions = {
    */
   allowUnencryptedPasswords?: boolean
   /**
+   * Whether the server collects diagnostics from the start, and publishes them in
+   * `Server/ServerDiagnostics`. Clients can change it with `EnabledFlag`. Default: `false`.
+   */
+  enableDiagnostics?: boolean
+  /**
    * Number of failed logins with a user name after which a client is locked out. Clients are
    * identified by their certificate, or by their network address on a channel without security. All
    * clients behind the same proxy share its address. Default: 5.
@@ -204,6 +209,9 @@ export class ConfigurationServer extends Configuration {
   /** Whether clients may send passwords in clear text, see {@link ServerOptions}. Default: `false`. */
   public allowUnencryptedPasswords = false
 
+  /** Whether the server collects diagnostics from the start, see {@link ServerOptions}. Default: `false`. */
+  public enableDiagnostics = false
+
   /** Number of failed logins after which a client is locked out. Default: 5. */
   public maxFailedLogins = 5
 
@@ -235,6 +243,7 @@ export class ConfigurationServer extends Configuration {
     }
     if (options.authenticateUser !== undefined) cfg.authenticateUser = options.authenticateUser
     if (options.assignRoles !== undefined) cfg.assignRoles = options.assignRoles
+    if (options.enableDiagnostics !== undefined) cfg.enableDiagnostics = options.enableDiagnostics
     if (options.allowAnonymous !== undefined) cfg.allowAnonymous = options.allowAnonymous
     if (options.allowUnencryptedPasswords !== undefined) {
       cfg.allowUnencryptedPasswords = options.allowUnencryptedPasswords

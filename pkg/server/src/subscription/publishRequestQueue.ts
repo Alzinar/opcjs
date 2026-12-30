@@ -46,6 +46,11 @@ export class PublishRequestQueue {
     return Math.max(MIN_CAPACITY, REQUESTS_PER_SUBSCRIPTION * this.subscriptionCount)
   }
 
+  /** Number of requests that wait for an answer. */
+  get requestCount(): number {
+    return this.requests.length
+  }
+
   /** Whether the client has to be told about Subscriptions that have ended. */
   get hasStatusChanges(): boolean {
     return this.statusChanges.length > 0

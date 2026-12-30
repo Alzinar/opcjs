@@ -24,6 +24,7 @@ import {
 import type { EphemeralKeyPair, ExtensionObject, ILogger, RequestHeader, ServiceFault } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
+import type { ServerDiagnostics } from '../diagnostics/serverDiagnostics.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
 import { isUserNameToken } from '../security/userAuthenticator.js'
 import { SessionError } from '../sessions/sessionManager.js'
@@ -46,6 +47,7 @@ export class SessionService {
     private readonly config: ConfigurationServer,
     private endpointUrls: readonly string[],
     private readonly subscriptionManager?: SubscriptionManager,
+    private readonly diagnostics?: ServerDiagnostics,
   ) {
     this.logger = getLogger('services.SessionService')
   }
@@ -112,6 +114,7 @@ export class SessionService {
       request.clientDescription?.applicationUri ?? '',
     )
     session.ephemeralKey = newKey?.keyPair
+    this.diagnostics?.onSessionCreated(session, request)
 
     const response = new CreateSessionResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
@@ -193,6 +196,7 @@ export class SessionService {
       )
       this.subscriptionManager?.onChannelChanged(authToken, channelId)
       session.ephemeralKey = newKey?.keyPair ?? session.ephemeralKey
+      this.diagnostics?.onSessionActivated(session, request)
 
       const response = new ActivateSessionResponse()
       response.responseHeader = makeResponseHeader(requestHandle)

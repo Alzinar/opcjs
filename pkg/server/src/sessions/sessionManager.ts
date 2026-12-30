@@ -71,6 +71,8 @@ export class SessionManager {
   private readonly userAuthenticator: SessionUserAuthenticator
   /** Called when a session ends because its client has not sent anything for too long. */
   onSessionExpired?: (authToken: NodeId) => void
+  /** Called whenever a session ends, except when the server stops. */
+  onSessionEnded?: (session: Session, isTimeout: boolean) => void
 
   constructor(private readonly config: ConfigurationServer) {
     this.userAuthenticator = new SessionUserAuthenticator(config)
@@ -111,7 +113,9 @@ export class SessionManager {
       Math.min(requestedTimeoutMs, this.config.maxSessionTimeoutMs),
     )
 
-    const sessionId = NodeId.newNumeric(0, nextSessionNumericId++)
+    // Also the NodeId of the diagnostics of the session (OPC UA Part 4 §5.7.2.2), so it must not be the
+    // one of a standard node or of the application.
+    const sessionId = NodeId.newString(1, `ServerDiagnostics.Session.${nextSessionNumericId++}`)
     const authenticationToken = createAuthenticationToken()
 
     const now = new Date()
@@ -247,6 +251,7 @@ export class SessionManager {
     this.cancelTimeout(key)
     this.sessions.delete(key)
     this.logger.debug(`Session closed: ${session.sessionId.toString()}`)
+    this.onSessionEnded?.(session, false)
   }
 
   /**
@@ -313,6 +318,16 @@ export class SessionManager {
     return this.sessions.size
   }
 
+  /** All sessions currently held (activated or not). */
+  getSessions(): Session[] {
+    return [...this.sessions.values()]
+  }
+
+  /** The session of a token, whatever its state is; undefined if there is none. */
+  getSession(authToken: NodeId): Session | undefined {
+    return this.sessions.get(authToken.toString())
+  }
+
   /** Authentication tokens of every session currently held. */
   getAuthenticationTokens(): NodeId[] {
     return [...this.sessions.values()].map(session => session.authenticationToken)
@@ -352,6 +367,7 @@ export class SessionManager {
       this.timers.delete(key)
       this.logger.debug(`Session timed out and removed: ${session.sessionId.toString()}`)
       this.onSessionExpired?.(session.authenticationToken)
+      this.onSessionEnded?.(session, true)
     }, session.revisedTimeoutMs)
     this.timers.set(key, timer)
   }

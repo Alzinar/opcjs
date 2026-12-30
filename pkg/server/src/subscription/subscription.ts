@@ -13,11 +13,13 @@ import {
   PublishResponse,
   StatusChangeNotification,
   StatusCode,
+  SubscriptionDiagnosticsDataType,
   getLogger,
 } from 'opcjs-base'
 
 import { AttributeId } from '../addressSpace/node.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import { SubscriptionCounters } from '../diagnostics/subscriptionCounters.js'
 import type { ServerEvent } from '../events/serverEvent.js'
 import { checkAccess, readAs } from '../security/accessControl.js'
 import { makeResponseHeader } from '../services/responseHeader.js'
@@ -48,7 +50,7 @@ const MAX_SEQUENCE_NUMBER = 0xffff_ffff
  */
 export type SubscriptionOwner = Pick<
   Session,
-  'authenticationToken' | 'userName' | 'roles' | 'clientApplicationUri' | 'security'
+  'sessionId' | 'authenticationToken' | 'userName' | 'roles' | 'clientApplicationUri' | 'security'
 >
 
 /**
@@ -77,6 +79,8 @@ export class Subscription implements Publisher {
   private lifetimeCounter = 0
   /** Whether the client knows that the Subscription works. */
   private hasSentMessage = false
+  /** Whether the last publishing cycle was in the state KEEPALIVE: there was nothing to send. */
+  private isIdle = false
   /** Whether a message is due, but there was no Publish request for it. */
   private isLate = false
   /**
@@ -111,6 +115,8 @@ export class Subscription implements Publisher {
     private readonly addressSpace: IAddressSpace,
     /** Invoked when the subscription lifetime expires; the manager removes us. */
     private readonly onExpired: (subscriptionId: number) => void,
+    /** For the diagnostics. */
+    readonly counters = new SubscriptionCounters(),
   ) {
     this.logger = getLogger(`subscription.${subscriptionId}`)
     this.start()
@@ -138,6 +144,7 @@ export class Subscription implements Publisher {
    */
   modify(revised: RevisedSubscriptionParameters, maxNotificationsPerPublish: number, priority: number): void {
     if (this.disposed) return
+    this.counters.add('modifyCount')
     this.revisedPublishingInterval = revised.publishingInterval
     this.revisedMaxKeepAliveCount = revised.maxKeepAliveCount
     this.revisedLifetimeCount = revised.lifetimeCount
@@ -160,6 +167,9 @@ export class Subscription implements Publisher {
 
   /** Enables or disables NotificationMessages. The items are sampled and keep-alives are sent in any case. */
   setPublishingEnabled(isEnabled: boolean): void {
+    if (isEnabled !== this.publishingEnabled) {
+      this.counters.add(isEnabled ? 'enableCount' : 'disableCount')
+    }
     this.publishingEnabled = isEnabled
     if (!this.isLate) {
       // What did not fit into the last message is not sent before the next cycle (§5.14.1.2, row 19).
@@ -238,7 +248,7 @@ export class Subscription implements Publisher {
   addMonitoredItem(args: MonitoredItemArgs): MonitoredItem {
     const item = new MonitoredItem(this.nextMonitoredItemId++, args, {
       read: (nodeId, attributeId) => readAs(this.addressSpace, this.currentOwner, nodeId, attributeId),
-    })
+    }, () => this.counters.add('monitoringQueueOverflowCount'))
     this.monitoredItems.set(item.monitoredItemId, item)
     // The first sample is reported as soon as possible (§5.13.1.3).
     item.sample()
@@ -250,6 +260,7 @@ export class Subscription implements Publisher {
   addEventMonitoredItem(args: EventMonitoredItemArgs): EventMonitoredItem {
     const item = new EventMonitoredItem(
       this.nextMonitoredItemId++, args, this.addressSpace, event => this.canReceive(event),
+      () => this.counters.add('eventQueueOverflowCount'),
     )
     this.monitoredItems.set(item.monitoredItemId, item)
     return item
@@ -362,6 +373,48 @@ export class Subscription implements Publisher {
     return this.monitoredItems.size
   }
 
+  /** Returns the current state and the counters (OPC UA Part 5 §12.15). */
+  getDiagnostics(): SubscriptionDiagnosticsDataType {
+    const { counters } = this
+    const items = [...this.monitoredItems.values()]
+    const dataChangeNotificationsCount = counters.get('dataChangeNotificationsCount')
+    const eventNotificationsCount = counters.get('eventNotificationsCount')
+    return Object.assign(new SubscriptionDiagnosticsDataType(), {
+      sessionId: this.currentOwner.sessionId,
+      subscriptionId: this.subscriptionId,
+      priority: this.priority,
+      publishingInterval: this.revisedPublishingInterval,
+      maxKeepAliveCount: this.revisedMaxKeepAliveCount,
+      maxLifetimeCount: this.revisedLifetimeCount,
+      maxNotificationsPerPublish: this.maxNotificationsPerPublish,
+      publishingEnabled: this.publishingEnabled,
+      modifyCount: counters.get('modifyCount'),
+      enableCount: counters.get('enableCount'),
+      disableCount: counters.get('disableCount'),
+      republishRequestCount: counters.get('republishRequestCount'),
+      // A Republish request always asks for one message.
+      republishMessageRequestCount: counters.get('republishRequestCount'),
+      republishMessageCount: counters.get('republishMessageCount'),
+      transferRequestCount: counters.get('transferRequestCount'),
+      transferredToAltClientCount: counters.get('transferredToAltClientCount'),
+      transferredToSameClientCount: counters.get('transferredToSameClientCount'),
+      publishRequestCount: counters.get('publishRequestCount'),
+      dataChangeNotificationsCount,
+      eventNotificationsCount,
+      notificationsCount: dataChangeNotificationsCount + eventNotificationsCount,
+      latePublishRequestCount: counters.get('latePublishRequestCount'),
+      currentKeepAliveCount: counters.get('currentKeepAliveCount'),
+      currentLifetimeCount: this.lifetimeCounter,
+      unacknowledgedMessageCount: this.retained.length,
+      discardedMessageCount: counters.get('discardedMessageCount'),
+      monitoredItemCount: items.length,
+      disabledMonitoredItemCount: items.filter(item => item.monitoringMode === MonitoringModeEnum.Disabled).length,
+      monitoringQueueOverflowCount: counters.get('monitoringQueueOverflowCount'),
+      nextSequenceNumber: this.nextSequenceNumber,
+      eventQueueOverflowCount: counters.get('eventQueueOverflowCount'),
+    })
+  }
+
   // ── Sampling ───────────────────────────────────────────────────────────
 
   /** Starts the timer for the sampling interval of an item if it is needed. It ends on its own. */
@@ -422,6 +475,7 @@ export class Subscription implements Publisher {
     this.isLate = false
     let next: PendingPublishRequest | undefined = request
     while (next !== undefined) {
+      this.counters.add('publishRequestCount')
       answer(next, this.createNextMessage())
       if (!this.hasPendingNotifications()) return
       next = this.publishQueue.take()
@@ -443,7 +497,10 @@ export class Subscription implements Publisher {
    * sent, or evicted from the retransmission queue). Part 4 §5.14.6.
    */
   republish(sequenceNumber: number): NotificationMessage | undefined {
-    return this.retained.find(m => m.sequenceNumber === sequenceNumber)
+    const message = this.retained.find(m => m.sequenceNumber === sequenceNumber)
+    this.counters.add('republishRequestCount')
+    this.counters.add('republishMessageCount', Number(message !== undefined))
+    return message
   }
 
   // ── Publishing tick (the heart of the subscription) ───────────────────
@@ -464,11 +521,17 @@ export class Subscription implements Publisher {
       this.hasPendingNotifications() ||
       !this.hasSentMessage ||
       this.keepAliveCounter >= this.revisedMaxKeepAliveCount
+    if (!isMessageDue && !this.isIdle) {
+      this.isIdle = true
+      // Despite its name, it counts how often this state was entered (OPC UA Part 5 §12.15).
+      this.counters.add('currentKeepAliveCount')
+    }
     if (!isMessageDue || this.isLate) return
 
     const request = this.publishQueue.take()
     if (request === undefined) {
       this.isLate = true
+      this.counters.add('latePublishRequestCount')
       this.publishQueue.wait(this)
     } else {
       this.publish(request)
@@ -523,10 +586,14 @@ export class Subscription implements Publisher {
       }
     }
 
+    this.isIdle = false
+    this.counters.add('dataChangeNotificationsCount', changes.length)
+    this.counters.add('eventNotificationsCount', events.length)
     const message = this.createMessage(this.takeSequenceNumber(), makeNotificationData(changes, events))
     this.retained.push(message)
     if (this.retained.length > RETAINED_MESSAGES_PER_REQUEST * this.publishQueue.capacity) {
       this.retained.shift()
+      this.counters.add('discardedMessageCount')
     }
     return message
   }

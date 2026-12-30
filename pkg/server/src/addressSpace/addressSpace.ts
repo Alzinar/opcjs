@@ -29,7 +29,9 @@ import type { MethodArgument, MethodImplementation } from '../methods/methodImpl
 import { findBuiltInTypes, type ValueType } from './dataTypes.js'
 import type { IAddressSpace, NamespaceAccess } from './iAddressSpace.js'
 import { addRoleObject, addRoleSet, forSecurityAdmin } from './roleSet.js'
+import type { ServerDiagnostics } from '../diagnostics/serverDiagnostics.js'
 import { getUserRolePermissions } from '../security/accessControl.js'
+import { DiagnosticsNodes } from './diagnosticsNodes.js'
 import { addStandardEventTypes } from './standardEventTypes.js'
 import {
   ObjectNode,
@@ -157,6 +159,7 @@ export class AddressSpace implements IAddressSpace {
   private readonly nodes = new Map<string, OpcUaNode>()
   /** `Server/ServerDiagnostics/EnabledFlag` \u2014 gates {@link samplingIntervalDiagnosticsArray}. */
   private serverDiagnosticsEnabledFlag!: VariableNode
+  private diagnosticsNodes!: DiagnosticsNodes
   /** `Server/ServerDiagnostics/SamplingIntervalDiagnosticsArray` \u2014 wired to live data by {@link wireSubscriptionDiagnostics}. */
   private samplingIntervalDiagnosticsArray!: VariableNode
   /** Variables of `Server/ServerCapabilities` that tell a limit, wired to the configuration by {@link wireLimits}. */
@@ -200,6 +203,38 @@ export class AddressSpace implements IAddressSpace {
       const enabled = this.serverDiagnosticsEnabledFlag.read(AttributeId.Value).value?.value === true
       return samplingIntervalDiagnosticsVariant(enabled ? getDiagnostics() : [])
     })
+  }
+
+  /**
+   * Publishes the diagnostics of the running server in `Server/ServerDiagnostics`. Clients can enable and
+   * disable them with `EnabledFlag`. Called from `OpcUaServer.start()`.
+   *
+   * @param isEnabled - Whether to start with it, whatever `EnabledFlag` is at the moment
+   * @returns Function that removes the diagnostics again, for the end of the server
+   */
+  wireDiagnostics(diagnostics: ServerDiagnostics, isEnabled: boolean): () => void {
+    const flag = this.serverDiagnosticsEnabledFlag
+    const apply = (value: Variant | undefined): void => {
+      diagnostics.setEnabled(value?.value === true)
+      this.diagnosticsNodes.setDynamicNodes(diagnostics.isEnabled)
+    }
+    this.diagnosticsNodes.setSource(diagnostics)
+    diagnostics.observer = this.diagnosticsNodes
+    flag.onValueWritten = ({ value }) => apply(value)
+    if (isEnabled) {
+      flag.setValue(Variant.newFrom(true))
+    }
+    apply(flag.read(AttributeId.Value).value)
+    return () => {
+      flag.onValueWritten = undefined
+      diagnostics.observer = undefined
+      this.diagnosticsNodes.setSource(undefined)
+    }
+  }
+
+  /** Number of View nodes. */
+  getViewCount(): number {
+    return [...this.nodes.values()].filter(node => node instanceof ViewNode).length
   }
 
   /** Makes `Server/ServerCapabilities` tell the limits of the running server. Called from `OpcUaServer.start()`. */
@@ -829,6 +864,19 @@ export class AddressSpace implements IAddressSpace {
     }
   }
 
+  /** Reverts {@link addReference}. */
+  removeReference(sourceId: NodeId, referenceTypeId: NodeId, targetId: NodeId): void {
+    this.getNode(sourceId)?.removeReferences(targetId, { referenceTypeId, isForward: true })
+    this.getNode(targetId)?.removeReferences(sourceId, { referenceTypeId, isForward: false })
+  }
+
+  /** Removes a node together with all References from and to it. Does nothing if it does not exist. */
+  removeNode(nodeId: NodeId): void {
+    this.getNode(nodeId)?.getReferences()
+      .forEach(({ targetNodeId }) => this.getNode(targetNodeId)?.removeReferences(nodeId))
+    this.nodes.delete(nodeId.toString())
+  }
+
   // ---------------------------------------------------------------------------
   // Built-in ReferenceType hierarchy (OPC UA Part 3 §7, Part 5 §8.3)
   // ---------------------------------------------------------------------------
@@ -977,8 +1025,12 @@ export class AddressSpace implements IAddressSpace {
     addDataTypes('Double', ['Duration'])
     addDataTypes('DateTime', ['UtcTime'])
     addDataTypes('String', ['LocaleId', 'NumericRange'])
-    addDataTypes('Enumeration', ['IdType', 'IdentityCriteriaType'])
-    addDataTypes('Structure', ['Argument', 'TimeZoneDataType', 'RolePermissionType', 'IdentityMappingRuleType'])
+    addDataTypes('Enumeration', ['IdType', 'IdentityCriteriaType', 'MessageSecurityMode'])
+    addDataTypes('Structure', [
+      'Argument', 'TimeZoneDataType', 'RolePermissionType', 'IdentityMappingRuleType', 'ApplicationDescription',
+      'SamplingIntervalDiagnosticsDataType', 'ServerDiagnosticsSummaryDataType', 'SessionDiagnosticsDataType',
+      'SessionSecurityDiagnosticsDataType', 'ServiceCounterDataType', 'SubscriptionDiagnosticsDataType',
+    ])
 
     addStandardEventTypes(this)
   }
@@ -1250,11 +1302,18 @@ export class AddressSpace implements IAddressSpace {
     this.samplingIntervalDiagnosticsArray = this.addVariable(
       NodeIdClass.newNumeric(0, ObjectIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
       'SamplingIntervalDiagnosticsArray',
-      NodeIdClass.newNumeric(0, 856 /* SamplingIntervalDiagnosticsDataType */),
+      NodeIdClass.newNumeric(0, DataTypeIds.SamplingIntervalDiagnosticsDataType),
       samplingIntervalDiagnosticsVariant([]),
       1,
     )
     this.addReference(serverDiagnostics.nodeId, hasComponent, this.samplingIntervalDiagnosticsArray.nodeId)
+    this.diagnosticsNodes = new DiagnosticsNodes(this)
+    this.addReference(
+      this.samplingIntervalDiagnosticsArray.nodeId,
+      hasTypeDefinition,
+      NodeIdClass.newNumeric(0, VariableTypeIds.SamplingIntervalDiagnosticsArrayType),
+    )
+    this.addReference(this.serverDiagnosticsEnabledFlag.nodeId, hasTypeDefinition, PROPERTY_TYPE)
   }
 
   // ---------------------------------------------------------------------------

@@ -16,6 +16,8 @@ export { SecureChannelTypeDecoder as BinaryDecoderTransform } from './secureChan
 export { DataValue } from './types/dataValue.js';
 export { StatusCode, uaStatusCode, StatusCodeFlagBits, StatusCodeGetFlagBits, StatusCodeIs, StatusCodeToString, StatusCodeToStringNumber } from './types/statusCode.js';
 export { DiagnosticInfo } from './types/diagnosticInfo.js';
+export { resolveDiagnosticInfo } from './types/diagnosticDetails.js';
+export type { DiagnosticDetails } from './types/diagnosticDetails.js';
 export { ExpandedNodeId } from './types/expandedNodeId.js';
 export { ExtensionObject } from './types/extensionObject.js';
 export { ExtensionObjectEncoding } from './types/extensionObjectEncoding.js';

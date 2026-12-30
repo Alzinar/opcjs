@@ -13,6 +13,7 @@ import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 import { isBusyCommand } from './busyCommands.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { verifyDiagnosticsOfClosedSession, verifyReturnDiagnostics, verifySecurityDiagnostics, verifyServerDiagnostics } from './diagnostics.js';
 import { unsecuredChannel, verifyIssuedToken, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
@@ -175,6 +176,24 @@ describe('permissions', () => {
 
   it('make browse() fail for a hidden node', async () => {
     await verifyBrowseHiddenNode(endpointUrl);
+  });
+});
+
+describe('diagnostics', () => {
+  it('follow what a client does', async () => {
+    await verifyServerDiagnostics(endpointUrl, await createUser('admin'));
+  });
+
+  it('do not contain closed sessions', async () => {
+    await verifyDiagnosticsOfClosedSession(endpointUrl, await createUser('admin'));
+  });
+
+  it('only show administrators who is logged in', async () => {
+    await verifySecurityDiagnostics(endpointUrl, await createUser('admin'));
+  });
+
+  it('explain failed operations if the client asks for it', async () => {
+    await verifyReturnDiagnostics(endpointUrl);
   });
 });
 
