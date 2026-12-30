@@ -5,6 +5,7 @@
 import {
   ChannelClosedError,
   CreateSessionRequest,
+  CreateSubscriptionRequest,
   DeleteSubscriptionsRequest,
   ExtensionObject,
   NodeId,
@@ -449,21 +450,50 @@ describe('subscriptions', () => {
     })
   }
 
-  it('that ended with their Session are reported', async () => {
+  /** Makes the server refuse new subscriptions with this status. */
+  function refuseSubscriptions(statusCode: StatusCode): void {
+    const handle = server.handle.bind(server)
+    server.handle = async (request) => {
+      if (request instanceof CreateSubscriptionRequest) throw new ServiceError('refused', statusCode)
+      return handle(request)
+    }
+  }
+
+  it('that ended with their Session are created again', async () => {
+    const onSubscriptionRestored = vi.fn()
+    client.onSubscriptionRestored = onSubscriptionRestored
     server.openSessions.clear()
     await loseConnection()
     await vi.advanceTimersByTimeAsync(0)
 
-    expectSubscriptionsLost(expect.any(Error))
+    expect(onSubscriptionRestored).toHaveBeenCalledOnce()
+    expect(server.requests.filter((request) => request instanceof CreateSubscriptionRequest)).toHaveLength(1)
+    expect(server.requests.some((request) => request instanceof PublishRequest)).toBe(true)
     expect(server.openChannels).toHaveLength(1)
+    expect(onRecoveryFailed).not.toHaveBeenCalled()
+  })
+
+  it('that cannot be created again are reported', async () => {
+    refuseSubscriptions(StatusCode.BadTooManySubscriptions)
+    server.openSessions.clear()
+    await loseConnection()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expectSubscriptionsLost(expect.objectContaining({
+      cause: expect.objectContaining({ statusCode: StatusCode.BadTooManySubscriptions }) as unknown,
+    }))
+    expect(server.openChannels).toHaveLength(1)
+    expect(server.channels).toHaveLength(2)
   })
 
   it('can be created again from within the callback', async () => {
     let subscribed: Promise<unknown> | undefined
     onRecoveryFailed.mockImplementation(() => {
       server.requests.length = 0
+      server.handle = FakeServer.prototype.handle
       subscribed = subscribe()
     })
+    refuseSubscriptions(StatusCode.BadTooManySubscriptions)
     server.openSessions.clear()
     await loseConnection()
     await vi.advanceTimersByTimeAsync(0)
@@ -474,7 +504,7 @@ describe('subscriptions', () => {
     expect(server.requests.some((request) => request instanceof PublishRequest)).toBe(true)
   })
 
-  it('that expired on the server are reported', async () => {
+  it('that end before the server has sent anything are reported, instead of trying it forever', async () => {
     const error = new ServiceError('none', StatusCode.BadNoSubscription)
     publish(Promise.reject(error))
     await vi.advanceTimersByTimeAsync(100_000)

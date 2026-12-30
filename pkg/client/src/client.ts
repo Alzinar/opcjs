@@ -221,6 +221,22 @@ export class Client {
    */
   onRecoveryFailed?: (failure: RecoveryFailure) => void
 
+  /**
+   * Called when the client has created a subscription again because the server had lost it, e.g. after a
+   * restart. `subscription` is the object that `subscribe()` has returned, with a new `subscriptionId`.
+   *
+   * The values are reported again, but events that occurred in the meantime are missing. Nodes that the
+   * server does not monitor any more are in `failedItems`.
+   *
+   * @example
+   * ```ts
+   * client.onSubscriptionRestored = (subscription) => {
+   *   if (subscription === alarms) void alarms.conditionRefresh()
+   * }
+   * ```
+   */
+  onSubscriptionRestored?: (subscription: Subscription) => void
+
   getSession(): Session {
     if (!this.session) {
       throw new Error('No session available')
@@ -263,9 +279,15 @@ export class Client {
     this.subscriptionHandler.onPublishError = () => this.handlePublishLoopError()
     this.subscriptionHandler.onSubscriptionsLost = (subscriptionIds, error) =>
       this.recoveryFailures.report({ affected: 'subscriptions', subscriptionIds, error })
+    this.subscriptionHandler.onSubscriptionRestored = (subscription) => this.onSubscriptionRestored?.(subscription)
 
-    // Refresh the NamespaceArray after every session (re-)establishment; fire-and-forget.
-    void this.refreshNamespaceTable()
+    // Refresh the NamespaceArray after every session (re-)establishment. Only restoring
+    // subscriptions waits for it.
+    const refresh = this.refreshNamespaceTable()
+    this.subscriptionHandler.getNamespaceTable = async () => {
+      await refresh
+      return this.namespaceTable
+    }
   }
 
   /**

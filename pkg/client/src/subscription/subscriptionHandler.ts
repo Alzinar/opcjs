@@ -21,14 +21,17 @@ import {
 } from 'opcjs-base'
 
 import {
-    getStatusCode, isConnectionLost, isTemporary, needsNewConnection, toUnknownOutcome,
+    getStatusCode, isConnectionLost, isOutcomeUnknown, isServerHalted, isTemporary, needsNewConnection, toUnknownOutcome,
 } from '../failures.js'
+import type { NamespaceTable } from '../namespaceTable.js'
+import { callApplication } from '../recoveryFailure.js'
 import type { MethodService } from '../services/methodService.js'
 import { MonitoredItemService } from '../services/monitoredItemService'
 import { SubscriptionService } from '../services/subscriptionService'
-import type { FailedItem, Subscription } from './subscription.js'
+import type { Subscription } from './subscription.js'
 import type { EventSubscriptionOptions, SubscriptionOptions } from './subscriptionOptions.js'
 import { getMissedCount, getNextSequenceNumber } from './sequenceNumber.js'
+import { SubscriptionRecord } from './subscriptionRecord.js'
 import { SubscriptionHandlerEntry, type EventSubscriptionCallback, type ValueSubscriptionCallback } from './subscriptionHandlerEntry.js'
 
 // OPC UA Part 4, §5.14 — Subscriptions and Monitored Items
@@ -47,10 +50,16 @@ const DEFAULT_PUBLISH_PIPELINE_DEPTH = 2
 
 const SESSION_REPLACED_MESSAGE =
     'The server did not keep the Session of the client, and did not transfer its subscriptions to the new one'
+const NOT_RESTORED_MESSAGE = 'The server has lost subscriptions, and the client could not create them again'
 
 export class SubscriptionHandler {
     private logger = getLogger('SubscriptionHandler')
-    private subscriptions = new Map<number, SubscriptionHandlerEntry[]>()
+    /** The subscriptions that the server has, by their current id. */
+    private subscriptions = new Map<number, SubscriptionRecord>()
+    /** Those that the server has lost, and that the client will create again. */
+    private readonly lostSubscriptions = new Set<SubscriptionRecord>()
+    /** Service that {@link restoreSubscriptions} is working with, as long as it does. */
+    private restoringService?: SubscriptionService
     /**
      * Longest time (ms) between two responses to Publish requests, for each subscription: after
      * `maxKeepAliveCount` publishing intervals without a notification, the server has to send a
@@ -68,6 +77,8 @@ export class SubscriptionHandler {
     /** Expires if the server does not answer Publish requests any more, see {@link watchPublishing}. */
     private watchdog?: ReturnType<typeof setTimeout>
     private nextHandle = 0
+    /** What the application has got for each subscription. */
+    private readonly handles = new WeakMap<SubscriptionRecord, Subscription>()
     private isRunning = false
     /**
      * Acknowledgements for notifications received but not yet confirmed to the server.
@@ -107,13 +118,22 @@ export class SubscriptionHandler {
 
     /**
      * Optional callback invoked when the server does not report anything for subscriptions any
-     * more, and the client has forgotten them. The application has to create them again.
+     * more, and the client could not create them again and has forgotten them.
      */
     onSubscriptionsLost?: (subscriptionIds: number[], error: Error) => void
 
+    /** Optional callback invoked when the client has created a lost subscription again. */
+    onSubscriptionRestored?: (subscription: Subscription) => void
+
+    /**
+     * Returns the current namespaces of the server, after it has read them for the current Session.
+     * Without it, NodeIds are expected to stay the same.
+     */
+    getNamespaceTable?: () => Promise<NamespaceTable | undefined>
+
     /** Returns true when at least one subscription is active and the publish loop is running. */
     hasActiveSubscription(): boolean {
-        return this.isRunning && this.hasEntries()
+        return this.isRunning && this.subscriptions.size > 0
     }
 
     /** Whether a running subscription makes the server send something at least every `intervalMs`. */
@@ -121,9 +141,9 @@ export class SubscriptionHandler {
         return this.hasActiveSubscription() && this.getShortestKeepAliveInterval() <= intervalMs
     }
 
-    /** Returns true when there are registered subscription entries (even if the loop is not running). */
+    /** Returns true when there are subscriptions, even if they have to be restored first. */
     hasEntries(): boolean {
-        return this.subscriptions.size > 0
+        return this.subscriptions.size > 0 || this.lostSubscriptions.size > 0
     }
 
     /**
@@ -139,19 +159,34 @@ export class SubscriptionHandler {
         this.onShutdown = undefined
         this.onPublishError = undefined
         this.onSubscriptionsLost = undefined
+        this.onSubscriptionRestored = undefined
     }
 
     /**
-     * Forgets all subscriptions because the server does not have them any more. Publish requests for
-     * them would only fail, and make the client reconnect again and again.
+     * To be called when the server does not have subscriptions any more. Publish requests for them
+     * would only fail. The client creates them again if possible, otherwise the application is told.
      *
      * @param error - Reason for the application.
+     * @param isRestorable - Decides which of them the client creates again.
      */
-    dropLostSubscriptions(error: Error): void {
-        if (!this.hasEntries()) return
-        const ids = [...this.subscriptions.keys()]
-        this.clear()
-        this.onSubscriptionsLost?.(ids, error)
+    private handleLostSubscriptions(
+        ids: number[],
+        error: Error,
+        isRestorable: (record: SubscriptionRecord) => boolean = () => true,
+    ): void {
+        const givenUp: number[] = []
+        for (const id of ids) {
+            const record = this.subscriptions.get(id)
+            if (record === undefined) continue
+            this.removeSubscription(id)
+            if (record.isRestorable && isRestorable(record)) {
+                this.logger.warn(`Subscription ${id} is lost and will be created again: ${error}`)
+                this.lostSubscriptions.add(record)
+            } else {
+                givenUp.push(id)
+            }
+        }
+        if (givenUp.length > 0) this.onSubscriptionsLost?.(givenUp, error)
     }
 
     /**
@@ -160,7 +195,7 @@ export class SubscriptionHandler {
      */
     private abandonSubscriptions(error: Error): void {
         const ids = [...this.subscriptions.keys()]
-        this.dropLostSubscriptions(error)
+        this.handleLostSubscriptions(ids, error, () => false)
         // Otherwise the server would keep them, and their notifications, until their lifetime ends.
         this.subscriptionService.deleteSubscriptions(ids).catch((cleanupError: unknown) => {
             this.logger.debug(`Failed to delete subscriptions ${ids.join(', ')}: ${cleanupError}`)
@@ -171,6 +206,7 @@ export class SubscriptionHandler {
         this.isRunning = false
         this.generation++
         this.subscriptions.clear()
+        this.lostSubscriptions.clear()
         this.keepAliveIntervals.clear()
         this.expectedSequenceNumbers.clear()
         this.hasToRepublish = false
@@ -188,7 +224,7 @@ export class SubscriptionHandler {
         this.subscriptionService = subscriptionService
         this.monitoredItemService = monitoredItemService
         this.methodService = methodService
-        this.hasToRepublish = true
+        this.hasToRepublish = this.subscriptions.size > 0
     }
 
     /**
@@ -197,7 +233,7 @@ export class SubscriptionHandler {
      * to the new one (OPC UA Part 4, §6.7).
      */
     handleSessionReplaced(): void {
-        if (!this.hasEntries()) return
+        if (this.subscriptions.size === 0) return
         this.hasToTransfer = true
         // Requests that are still under way belong to the previous Session.
         this.isRunning = false
@@ -209,10 +245,12 @@ export class SubscriptionHandler {
      * Restarts the publish pipeline if there are entries and it is not already running.
      * Call this after `updateServices()` to resume notifications on a re-established channel
      * where the server-side subscriptions are still alive. It first transfers them to the current
-     * Session if necessary, and requests the messages that were lost with the previous channel.
+     * Session if necessary, and requests the messages that were lost with the previous channel. It also
+     * creates the subscriptions again that the server has lost.
      */
     restartPublishLoop(): void {
-        if (this.isRunning || !this.hasEntries()) return
+        void this.restoreSubscriptions()
+        if (this.isRunning || this.subscriptions.size === 0) return
         this.isRunning = true
         if (this.hasToTransfer || this.hasToRepublish) {
             void this.resumePublishing(++this.generation)
@@ -263,7 +301,8 @@ export class SubscriptionHandler {
             if (isConnectionLost(error) || isTemporary(error)) {
                 this.stopPublishing(error as Error)
             } else {
-                this.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE, { cause: error }))
+                this.handleLostSubscriptions(ids, new Error(SESSION_REPLACED_MESSAGE, { cause: error }))
+                void this.restoreSubscriptions()
             }
             return
         }
@@ -284,8 +323,66 @@ export class SubscriptionHandler {
             }
         })
         if (lost.length === 0) return
-        lost.forEach(id => this.removeSubscription(id))
-        this.onSubscriptionsLost?.(lost, new Error(SESSION_REPLACED_MESSAGE, { cause: reason }))
+        this.handleLostSubscriptions(lost, new Error(SESSION_REPLACED_MESSAGE, { cause: reason }))
+        void this.restoreSubscriptions()
+    }
+
+    /**
+     * Creates the lost subscriptions again, one after the other. If the connection is lost meanwhile,
+     * {@link restartPublishLoop} continues on the next one.
+     */
+    private async restoreSubscriptions(): Promise<void> {
+        const service = this.subscriptionService
+        if (this.lostSubscriptions.size === 0 || this.restoringService === service) return
+        this.restoringService = service
+        const isCurrent = () => this.subscriptionService === service
+        const givenUp: number[] = []
+        let reason: unknown
+
+        const namespaceTable = await this.getNamespaceTable?.()
+        while (isCurrent()) {
+            const [record] = this.lostSubscriptions
+            if (record === undefined) break
+            const previousId = record.subscriptionId
+            try {
+                await this.restoreSubscription(record, namespaceTable)
+            } catch (error) {
+                // The subscription was deleted, or another run takes care of it.
+                if (!isCurrent() || !this.lostSubscriptions.has(record)) continue
+                if (isConnectionLost(error) || isTemporary(error) || isOutcomeUnknown(error)) {
+                    this.stopPublishing(error as Error)
+                    break
+                }
+                this.lostSubscriptions.delete(record)
+                givenUp.push(previousId)
+                reason ??= error
+            }
+        }
+        if (isCurrent()) this.restoringService = undefined
+        if (givenUp.length > 0) {
+            this.onSubscriptionsLost?.(givenUp, new Error(NOT_RESTORED_MESSAGE, { cause: reason }))
+        }
+    }
+
+    private async restoreSubscription(
+        record: SubscriptionRecord,
+        namespaceTable: NamespaceTable | undefined,
+    ): Promise<void> {
+        const previousId = record.subscriptionId
+        const { ids, missing } = await record.renewNodeIds(namespaceTable)
+        if (record.unfinishedId !== undefined) {
+            const { unfinishedId } = record
+            record.unfinishedId = undefined
+            await this.subscriptionService.deleteSubscriptions([unfinishedId]).catch((error: unknown) => {
+                this.logger.debug(`Subscription ${unfinishedId} does not exist any more: ${error}`)
+            })
+        }
+        await this.createOnServer(record, ids, () => this.lostSubscriptions.delete(record))
+        record.failedItems = [...missing, ...record.failedItems]
+        this.logger.info(`Subscription ${previousId} was created again with the id ${record.subscriptionId}`)
+        this.restartPublishLoop()
+        this.watchPublishing()
+        callApplication('onSubscriptionRestored', () => this.onSubscriptionRestored?.(this.getHandle(record)))
     }
 
     /**
@@ -327,8 +424,8 @@ export class SubscriptionHandler {
     private handleRepublishError(subscriptionId: number, error: Error): void {
         const statusCode = getStatusCode(error)
         if (statusCode === StatusCode.BadSubscriptionIdInvalid) {
-            this.removeSubscription(subscriptionId)
-            this.onSubscriptionsLost?.([subscriptionId], error)
+            this.handleLostSubscriptions([subscriptionId], error)
+            void this.restoreSubscriptions()
         } else if (statusCode !== StatusCode.BadMessageNotAvailable) {
             // Publishing works without it. The server need not support the service.
             this.logger.warn(`Lost messages of subscription ${subscriptionId} cannot be requested: ${error}`)
@@ -369,54 +466,99 @@ export class SubscriptionHandler {
         callback: ValueSubscriptionCallback | EventSubscriptionCallback,
         options?: EventSubscriptionOptions,
     ): Promise<Subscription> {
-        const response = await this.subscriptionService.createSubscription(options)
+        const namespaceTable = this.getNamespaceTable?.() ?? Promise.resolve(undefined)
+        const record = new SubscriptionRecord({ isEvent, ids: [...ids], callback, options, namespaceTable })
+        await this.createOnServer(record, ids)
+        record.isRestorable = true
+        this.restartPublishLoop()
+        this.watchPublishing()
+        return this.getHandle(record)
+    }
+
+    /**
+     * Creates a subscription and its items.
+     *
+     * @param claim - Called as soon as the subscription exists; returns whether it is still wanted.
+     */
+    private async createOnServer(record: SubscriptionRecord, ids: NodeId[], claim = () => true): Promise<void> {
+        const { subscriptionService, monitoredItemService } = this
+        const { isEvent, callback, options } = record.request
+        const response = await subscriptionService.createSubscription(options)
         const { subscriptionId } = response
+        const deleteAgain = async (): Promise<void> => {
+            try {
+                await subscriptionService.deleteSubscriptions([subscriptionId])
+            } catch (cleanupError) {
+                record.unfinishedId = subscriptionId
+                this.logger.warn(`Failed to clean up subscription ${subscriptionId}: ${cleanupError}`)
+            }
+        }
+        // With another service, there is another Session, for which the client starts again.
+        if (this.subscriptionService !== subscriptionService || !claim()) {
+            await deleteAgain()
+            throw new Error(`Subscription ${subscriptionId} is not needed any more`)
+        }
+
         const entries = ids.map(id => new SubscriptionHandlerEntry(
             subscriptionId, this.nextHandle++, id, callback, isEvent,
         ))
-        const keepAliveInterval = response.revisedPublishingInterval * response.revisedMaxKeepAliveCount
-        const register = () => {
-            this.subscriptions.set(subscriptionId, entries)
-            this.keepAliveIntervals.set(subscriptionId, keepAliveInterval)
-        }
-        register()
-        let failedItems: FailedItem[] = []
+        record.setCreated(response, entries)
+        this.register(record)
         try {
             if (isEvent) {
-                await this.monitoredItemService.createEventMonitoredItems(subscriptionId, entries, options)
+                await monitoredItemService.createEventMonitoredItems(subscriptionId, entries, options)
             } else {
-                failedItems = await this.monitoredItemService.createMonitoredItems(subscriptionId, entries, options)
+                record.failedItems = await monitoredItemService.createMonitoredItems(subscriptionId, entries, options)
             }
         } catch (error) {
-            this.removeSubscription(subscriptionId)
-            try {
-                await this.subscriptionService.deleteSubscriptions([subscriptionId])
-            } catch (cleanupError) {
-                this.logger.warn(`Failed to clean up subscription ${subscriptionId}: ${cleanupError}`)
+            if (this.isActive(record)) {
+                this.removeSubscription(subscriptionId)
+                if (record.isRestorable) this.lostSubscriptions.add(record)
             }
+            await deleteAgain()
             // Whatever proves that no monitored items were created does not apply to the subscription.
             // The server may still have it, so nobody may repeat both requests on a new connection.
             throw needsNewConnection(error) ? toUnknownOutcome(error as Error) : error
         }
+    }
 
-        this.restartPublishLoop()
-        this.watchPublishing()
-        // The server may reuse the ID after deletion. Match the original entries as well.
-        const isActive = () => this.subscriptions.get(subscriptionId) === entries
+    private register(record: SubscriptionRecord): void {
+        this.subscriptions.set(record.subscriptionId, record)
+        this.keepAliveIntervals.set(
+            record.subscriptionId, record.revisedPublishingInterval * record.revisedMaxKeepAliveCount,
+        )
+    }
+
+    /** The server may reuse the id after deletion, so it is not enough to look for that. */
+    private isActive(record: SubscriptionRecord): boolean {
+        return this.subscriptions.get(record.subscriptionId) === record
+    }
+
+    /** Returns the same handle for a subscription, also after it was created again. */
+    private getHandle(record: SubscriptionRecord): Subscription {
+        let handle = this.handles.get(record)
+        if (handle === undefined) {
+            handle = this.makeHandle(record)
+            this.handles.set(record, handle)
+        }
+        return handle
+    }
+
+    private makeHandle(record: SubscriptionRecord): Subscription {
         let deletion: Promise<void> | undefined
         return Object.freeze<Subscription>({
-            subscriptionId,
-            revisedPublishingInterval: response.revisedPublishingInterval,
-            revisedLifetimeCount: response.revisedLifetimeCount,
-            revisedMaxKeepAliveCount: response.revisedMaxKeepAliveCount,
-            failedItems,
+            get subscriptionId() { return record.subscriptionId },
+            get revisedPublishingInterval() { return record.revisedPublishingInterval },
+            get revisedLifetimeCount() { return record.revisedLifetimeCount },
+            get revisedMaxKeepAliveCount() { return record.revisedMaxKeepAliveCount },
+            get failedItems() { return record.failedItems },
             conditionRefresh: async () => {
-                if (!isActive()) throw new Error('Subscription is no longer active')
+                if (!this.isActive(record)) throw new Error('Subscription is no longer active')
                 if (!this.methodService) throw new Error('ConditionRefresh is unavailable')
                 const request = new CallMethodRequest()
                 request.objectId = NodeId.newNumeric(0, 2782)
                 request.methodId = NodeId.newNumeric(0, 3875)
-                request.inputArguments = [Variant.newFrom(uaUint32(subscriptionId))]
+                request.inputArguments = [Variant.newFrom(uaUint32(record.subscriptionId))]
                 const [result] = await this.methodService.call([request])
                 if (!result || result.statusCode !== StatusCode.Good) {
                     const reason = result ? StatusCodeToString(result.statusCode) : 'missing operation result'
@@ -424,17 +566,20 @@ export class SubscriptionHandler {
                 }
             },
             delete: async () => {
+                // Nobody wants to have it back, even if the server does not answer.
+                record.isRestorable = false
                 // Until then, the server would refuse the current Session to delete it.
                 if (this.hasToTransfer) await this.transfer
                 if (deletion) return deletion
-                if (!isActive()) return
+                if (this.lostSubscriptions.delete(record) || !this.isActive(record)) return
+                const { subscriptionId } = record
                 this.removeSubscription(subscriptionId)
                 deletion = this.subscriptionService.deleteSubscriptions([subscriptionId])
                 try {
                     await deletion
                 } catch (error) {
                     if (!this.subscriptions.has(subscriptionId)) {
-                        register()
+                        this.register(record)
                         this.restartPublishLoop()
                     }
                     throw error
@@ -450,7 +595,7 @@ export class SubscriptionHandler {
         this.keepAliveIntervals.delete(subscriptionId)
         this.expectedSequenceNumbers.delete(subscriptionId)
         this.acknowledgementQueue = this.acknowledgementQueue.filter(ack => ack.subscriptionId !== subscriptionId)
-        if (!this.hasEntries()) {
+        if (this.subscriptions.size === 0) {
             this.isRunning = false
             this.generation++
             this.hasToRepublish = false
@@ -548,7 +693,9 @@ export class SubscriptionHandler {
             return
         }
         if (statusCode === StatusCode.BadNoSubscription) {
-            this.dropLostSubscriptions(error)
+            // If the server loses them at once each time, creating them again would never end.
+            this.handleLostSubscriptions([...this.subscriptions.keys()], error, record => record.hasReceivedMessage)
+            void this.restoreSubscriptions()
             return
         }
         if (!isConnectionLost(error) && !isTemporary(error)) {
@@ -590,8 +737,9 @@ export class SubscriptionHandler {
         notificationMessage: NotificationMessage,
         availableSequenceNumbers: number[] | undefined,
     ): void {
-        const entries = this.subscriptions.get(subscriptionId)
-        if (!entries) return
+        const record = this.subscriptions.get(subscriptionId)
+        if (!record) return
+        const { entries } = record
         const notificationDatas = notificationMessage.notificationData ?? []
         const seqNumber = notificationMessage.sequenceNumber
 
@@ -653,14 +801,13 @@ export class SubscriptionHandler {
                 this.logger.warn(
                     `Subscription ${subscriptionId} status changed: 0x${statusChange.status?.toString(16).toUpperCase()}`,
                 )
-                this.removeSubscription(subscriptionId)
-                this.onSubscriptionsLost?.(
-                    [subscriptionId],
-                    new ServiceError(
-                        `The server ended subscription ${subscriptionId}: ${StatusCodeToString(statusChange.status)}`,
-                        statusChange.status,
-                    ),
+                const error = new ServiceError(
+                    `The server ended subscription ${subscriptionId}: ${StatusCodeToString(statusChange.status)}`,
+                    statusChange.status,
                 )
+                // With any other status, somebody has ended it on purpose, or it belongs to another Session.
+                this.handleLostSubscriptions([subscriptionId], error, ({ hasReceivedMessage }) =>
+                    isServerHalted(error) || (statusChange.status === StatusCode.BadTimeout && hasReceivedMessage))
                 // OPC UA Part 4, §5.13.6.2: BadShutdown / BadServerHalted indicates the server is
                 // shutting down.  Notify the client so it can schedule a reconnect.
                 const status = statusChange.status
@@ -669,7 +816,10 @@ export class SubscriptionHandler {
                     status === StatusCode.BadServerHalted
                 ) {
                     this.logger.warn('Server shutdown announced via StatusChangeNotification — triggering reconnect.')
+                    // The subscriptions are restored after that.
                     this.onShutdown?.()
+                } else {
+                    void this.restoreSubscriptions()
                 }
                 return
             } else {
@@ -678,6 +828,7 @@ export class SubscriptionHandler {
                 )
             }
         }
+        record.hasReceivedMessage = true
     }
 
     constructor(

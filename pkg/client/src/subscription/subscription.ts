@@ -11,7 +11,8 @@ export type FailedItem = {
  * A server-created subscription handle.
  *
  * The revision values are the values accepted by the server, and may differ from the
- * values requested during subscription creation.
+ * values requested during subscription creation. If the server loses the subscription, the client
+ * creates it again. The handle stays the same then, but its properties change.
  */
 export type Subscription = {
   readonly subscriptionId: number

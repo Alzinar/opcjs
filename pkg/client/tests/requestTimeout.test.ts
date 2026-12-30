@@ -7,6 +7,7 @@ import {
   ChannelClosedError,
   type IOpcType,
   NodeId,
+  NotificationMessage,
   PublishRequest,
   PublishResponse,
   ReadRequest,
@@ -358,6 +359,13 @@ describe('a connection that is lost', () => {
       requestedMaxKeepAliveCount: 10,
     })
     expire()
+    // A subscription that was created again gets its keep-alive messages. Otherwise, the connection
+    // would be considered dead again and again.
+    server.onPublish = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10_000))
+      const notificationMessage = Object.assign(new NotificationMessage(), { sequenceNumber: 1, notificationData: [] })
+      return Object.assign(withHeader(new PublishResponse()), { subscriptionId: SUBSCRIPTION_ID, notificationMessage })
+    }
     // Lets time pass while connecting, so that an endless loop does not block the test.
     const { onCreate } = server
     server.onCreate = async () => {
@@ -376,6 +384,8 @@ describe('a connection that is lost', () => {
     // Another subscription works.
     server.requests.length = 0
     await client.subscribe([nodeId], () => undefined)
+    // The previous Publish request may still wait for its answer.
+    await vi.advanceTimersByTimeAsync(10_000)
     expect(server.requests.some((request) => request instanceof PublishRequest)).toBe(true)
   })
 

@@ -117,7 +117,9 @@ describe('Messages that were lost with the connection', () => {
     const { calls, handler } = await loseConnection([1], () => rejectWith(StatusCode.BadSubscriptionIdInvalid))
 
     expect(calls).toEqual(['republish 2'])
-    expect(handler.onSubscriptionsLost).toHaveBeenCalledWith([1], expect.any(ServiceError))
+    // It has to be created again, which this service cannot do.
+    expect(handler.hasActiveSubscription()).toBe(false)
+    expect(handler.onSubscriptionsLost).toHaveBeenCalledWith([1], expect.any(Error))
     expect(handler.hasEntries()).toBe(false)
   })
 

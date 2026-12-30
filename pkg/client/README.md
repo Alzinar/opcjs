@@ -112,7 +112,7 @@ client.onRecoveryFailed = (failure) => {
     // the subscriptions without another report, so call subscribe() again as well.
     showError(failure.error)
   } else {
-    // The connection works or is being restored, but these subscriptions are gone.
+    // The connection works or is being restored, but the client could not restore these subscriptions.
     console.warn(failure.subscriptionIds, failure.error)
     void subscribeAgain()
   }
@@ -120,9 +120,30 @@ client.onRecoveryFailed = (failure) => {
 ```
 
 - With `affected: 'connection'`, it is called once each time the client stops. The next request still tries to connect, except after 10 rejections in a row; if it succeeds, the client monitors the connection again.
-- With `affected: 'subscriptions'`, the session was replaced by a new one and the server did not transfer the subscriptions to it, the server ended them, or it refuses to report anything for them. The client does not create them again.
+- With `affected: 'subscriptions'`, the subscriptions are gone for good: the server had lost them and refused to [create them again](#restored-subscriptions), it ended them for a reason of its own, or it refuses to report anything for them.
+  **Breaking change:** Subscriptions that the client restores are not reported here any more. Do not call `subscribe()` for them, otherwise you get every value twice.
 - It is not called after `disconnect()`, nor if `connect()` itself fails.
 - `connect()` and `subscribe()` can be called from within the callback, and errors it throws do not affect the client. If no callback is set, the client logs an error.
+
+#### Restored subscriptions
+
+A server loses the subscriptions of the client when it restarts, when their lifetime ends, or when it ends the session and does not transfer them to the new one. The client then creates them again with the same nodes, options and callback. `client.onSubscriptionRestored?: (subscription: Subscription) => void` tells you about each of them:
+
+```ts
+const alarms = await client.subscribeEvent([NodeId.newNumeric(0, 2253)], showEvents)
+
+client.onSubscriptionRestored = (subscription) => {
+  if (subscription.failedItems.length > 0) console.warn(subscription.failedItems)
+  // Events that occurred in the meantime are missing. Ask for the current alarms.
+  if (subscription === alarms) void alarms.conditionRefresh()
+}
+```
+
+- The object that `subscribe()` returned stays valid, but its `subscriptionId`, revised values and `failedItems` change.
+- Value changes and events between the loss and the new subscription are missing. The callback gets the current value of each node first, even if it has not changed.
+- If the namespaces of the server have changed, the client monitors the same nodes with their new NodeIds, which the callback then gets as well. Nodes whose namespace does not exist any more are in `failedItems`. A subscription with its own `eventFilter` is only created again if the previous namespaces have kept their indexes.
+- If the connection is lost meanwhile or the server is busy, the client continues on the next connection. If the server refuses the subscription for another reason, the client calls `onRecoveryFailed`.
+- A subscription is not created again after `delete()`, if another client has taken it over, or if the server loses it once more before it has reported anything for it.
 
 #### Requests that are interrupted
 
@@ -349,10 +370,11 @@ a stale handle does not affect a newer subscription; `conditionRefresh()` reject
 
 | Property | Description |
 |----------|-------------|
-| `subscriptionId` | Server-assigned subscription ID |
+| `subscriptionId` | Server-assigned subscription ID. It changes when the client [creates the subscription again](#restored-subscriptions), and so may the other values |
 | `revisedPublishingInterval` | Publishing interval accepted by the server |
 | `revisedLifetimeCount` | Lifetime count accepted by the server |
 | `revisedMaxKeepAliveCount` | Maximum keep-alive count accepted by the server |
+| `failedItems` | Nodes that the server does not monitor, with the reason |
 
 `conditionRefresh()` calls the `ConditionType.ConditionRefresh` method (`ns=0;i=3875`) through
 the current session with this subscription ID as a UInt32 input. Use it only on event
@@ -366,7 +388,7 @@ be retried.
 ### Subscription limits
 
 - Subscriptions survive a reconnect. If the client has to create a new session, it transfers them to it (`TransferSubscriptions`, OPC UA Part 4 §6.7). This only works as long as the server still has them, i.e. until their lifetime ends, and usually only for users with a name or on secured channels: servers must refuse it to anonymous users without security.
-- If the server does not transfer a subscription, or reports that it has none any more, it is lost: the client calls [`onRecoveryFailed`](#lost-connections), and the callback of the subscription is not called any more. Call `subscribe()` again.
+- If the server does not transfer a subscription, or reports that it has none any more, the client [creates it again](#restored-subscriptions). Only if that fails, it calls [`onRecoveryFailed`](#lost-connections), and the callback of the subscription is not called any more.
 - After such a reconnect, the client first requests the notifications that were lost with the connection (`Republish`, OPC UA Part 4 §6.7), so none are missing unless the queues of the server overflow meanwhile. If some are lost for good, it logs a warning.
 - A subscription is created for the batch of NodeIds supplied to either method.
 - Value and event monitoring are mutually exclusive on the same subscription.

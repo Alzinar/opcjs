@@ -608,7 +608,7 @@ export async function verifyEchoLocalizedTextArray(client: Client): Promise<void
     }
 }
 
-const SERVER_OBJECT_NOTIFIER = NodeId.newNumeric(0, 2253);
+export const SERVER_OBJECT_NOTIFIER = NodeId.newNumeric(0, 2253);
 const REFRESH_START_TYPE_ID = 2787;
 const REFRESH_END_TYPE_ID = 2788;
 const EVENT_TIMEOUT_MS = 10_000;
@@ -621,7 +621,7 @@ function eventTypeIdentifier(event: EventNotification): unknown {
 }
 
 /** Collects events until a RefreshStart..RefreshEnd sequence arrived; resolves with what was received on timeout. */
-function waitForRefreshEvents(): { callback: (batch: EventNotification[]) => void; result: Promise<EventNotification[]> } {
+export function waitForRefreshEvents(): { callback: (batch: EventNotification[]) => void; result: Promise<EventNotification[]> } {
     const events: EventNotification[] = [];
     let resolveEvents: (events: EventNotification[]) => void = () => undefined;
     const result = new Promise<EventNotification[]>((resolve) => {

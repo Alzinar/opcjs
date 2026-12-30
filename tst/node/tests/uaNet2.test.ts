@@ -18,7 +18,7 @@ import { unsecuredChannel, verifyIssuedToken, verifyLongPassword } from './encry
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
 import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyGetPermissions, verifyReadAccessRestrictions } from './permissions.js';
-import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsRestored, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { type ChannelSettings, interoperableAesGcmPolicies, rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifySubscriptionTransferred, verifyTransferRefused } from './transferSubscriptions.js';
@@ -284,8 +284,8 @@ describe('reconnecting', () => {
     await verifyRefusedLoginReported(endpointUrl, control);
   }, 20_000);
 
-  it('reports subscriptions that ended with their session', async () => {
-    await verifyLostSubscriptionsReported(endpointUrl, control);
+  it('creates subscriptions again that ended with their session', async () => {
+    await verifyLostSubscriptionsRestored(endpointUrl, control);
   }, 20_000);
 });
 

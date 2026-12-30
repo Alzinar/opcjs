@@ -33,8 +33,8 @@ function settle(): Promise<void> {
 }
 
 /** A server that sends `messages` for subscription 1, and has none of them for Republish. */
-function makeService(messages: number[] = []) {
-  let nextId = 1
+function makeService(messages: number[] = [], firstId = 1) {
+  let nextId = firstId
   const calls: string[] = []
   const received = messages.map((sequenceNumber) => ({
     subscriptionId: 1,
@@ -76,11 +76,12 @@ describe('Subscriptions after the session was replaced', () => {
   let values: unknown[]
   const onSubscriptionsLost = vi.fn()
   const onPublishError = vi.fn()
+  const onSubscriptionRestored = vi.fn()
 
   /** Creates subscriptions in the first session, which receive `messages`. */
   async function subscribe(count: number, messages: number[] = []): Promise<Subscription[]> {
     handler = new SubscriptionHandler(makeService(messages) as unknown as Services[0], monitoredItems, 1)
-    Object.assign(handler, { onSubscriptionsLost, onPublishError })
+    Object.assign(handler, { onSubscriptionsLost, onPublishError, onSubscriptionRestored })
     const subscriptions: Subscription[] = []
     for (let i = 0; i < count; i++) {
       subscriptions.push(await handler.subscribe([nodeId], ([{ value }]) => values.push(value)))
@@ -100,7 +101,7 @@ describe('Subscriptions after the session was replaced', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    next = makeService()
+    next = makeService([], 11)
     values = []
   })
 
@@ -168,8 +169,8 @@ describe('Subscriptions after the session was replaced', () => {
     expect(onSubscriptionsLost).not.toHaveBeenCalled()
   })
 
-  it('are lost one by one if the server refuses only some of them', async () => {
-    await subscribe(3)
+  it('are created again if the server refuses to transfer them, without affecting the others', async () => {
+    const [, refused] = await subscribe(3)
     next.transferSubscriptions.mockResolvedValue([
       makeResult(StatusCode.Good),
       makeResult(StatusCode.BadSubscriptionIdInvalid),
@@ -178,11 +179,10 @@ describe('Subscriptions after the session was replaced', () => {
 
     await reconnect()
 
-    expect(onSubscriptionsLost).toHaveBeenCalledTimes(1)
-    expect(onSubscriptionsLost).toHaveBeenCalledWith([2], expect.any(Error))
-    expect(onSubscriptionsLost.mock.calls[0][1].cause).toMatchObject({
-      statusCode: StatusCode.BadSubscriptionIdInvalid,
-    })
+    expect(next.createSubscription).toHaveBeenCalledTimes(1)
+    expect(onSubscriptionRestored.mock.calls).toEqual([[refused]])
+    expect(refused.subscriptionId).toBe(11)
+    expect(onSubscriptionsLost).not.toHaveBeenCalled()
     expect(next.calls).toEqual(['republish for 1', 'republish for 3', 'publish'])
   })
 
@@ -193,16 +193,16 @@ describe('Subscriptions after the session was replaced', () => {
       'does not support it',
       () => Promise.reject(new ServiceError('unsupported', StatusCode.BadServiceUnsupported)),
     ],
-  ])('are lost if the server %s', async (_, transfer) => {
-    await subscribe(2)
+  ])('are all created again if the server %s', async (_, transfer) => {
+    const subscriptions = await subscribe(2)
     next.transferSubscriptions.mockImplementation(transfer)
 
     await reconnect()
 
-    expect(onSubscriptionsLost).toHaveBeenCalledTimes(1)
-    expect(onSubscriptionsLost).toHaveBeenCalledWith([1, 2], expect.any(Error))
-    expect(handler.hasEntries()).toBe(false)
-    expect(next.publish).not.toHaveBeenCalled()
+    expect(subscriptions.map(({ subscriptionId }) => subscriptionId)).toEqual([11, 12])
+    expect(onSubscriptionRestored.mock.calls).toEqual(subscriptions.map((subscription) => [subscription]))
+    expect(onSubscriptionsLost).not.toHaveBeenCalled()
+    expect(next.publish).toHaveBeenCalledTimes(1)
   })
 
   it('are transferred on the next connection if this one is lost', async () => {

@@ -16,7 +16,7 @@ import { unsecuredChannel, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
 import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyEncryptionRequired, verifyGetPermissions, verifyNamespacePermissions, verifyReadAccessRestrictions, verifyPlainUserAndAdministrator, verifySubscriptionFollowsUser } from './permissions.js';
-import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsRestored, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyLoginLockout } from './loginLockout.js';
@@ -319,8 +319,8 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
             await verifyRejectedHelloReported(busyEndpointUrl, busyControl);
         }, GIVE_UP_TIMEOUT_MS);
 
-        it('reports subscriptions that ended with their session', async () => {
-            await verifyLostSubscriptionsReported(endpointUrl, control);
+        it('creates subscriptions again that ended with their session', async () => {
+            await verifyLostSubscriptionsRestored(endpointUrl, control);
         }, 20_000);
     });
 
