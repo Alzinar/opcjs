@@ -39,7 +39,7 @@ import type { AttributeService } from './attributeService.js'
 import type { DiscoveryService } from './discoveryService.js'
 import type { MethodService } from './methodService.js'
 import type { MonitoredItemService } from './monitoredItemService.js'
-import { hasTooManyOperations } from './operationLimits.js'
+import { hasNothingToDo, hasTooManyOperations } from './operationLimits.js'
 import { makeServiceFault } from './responseHeader.js'
 import { applyReturnDiagnostics } from './returnDiagnostics.js'
 import type { SessionService } from './sessionService.js'
@@ -153,6 +153,9 @@ export class ServiceDispatcher {
     }
     if (hasTooManyOperations(request, this.limits)) {
       return makeServiceFault(extractRequestHandle(request), StatusCode.BadTooManyOperations)
+    }
+    if (hasNothingToDo(request)) {
+      return makeServiceFault(extractRequestHandle(request), StatusCode.BadNothingToDo)
     }
 
     if (request instanceof CloseSessionRequest) {

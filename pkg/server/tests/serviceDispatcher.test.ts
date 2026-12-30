@@ -249,6 +249,7 @@ describe('SessionService (via dispatcher)', () => {
     rdReq.nodesToRead = []
     const rdRes = await dispatcher.dispatch(rdReq, 1)
     expect(rdRes).toBeInstanceOf(ServiceFault)
+    expect((rdRes as ServiceFault).responseHeader.serviceResult).toBe(StatusCode.BadSessionIdInvalid)
   })
 })
 
@@ -436,7 +437,7 @@ describe('ServiceDispatcher session validation', () => {
     rdReq.requestHeader.timeoutHint = 60_000
     rdReq.maxAge = 0
     rdReq.timestampsToReturn = 0
-    rdReq.nodesToRead = []
+    rdReq.nodesToRead = [Object.assign(new ReadValueId(), { nodeId: new NodeId(), attributeId: 13 })]
 
     const res = await dispatcher.dispatch(rdReq, 1)
     expect(res).toBeInstanceOf(ReadResponse)

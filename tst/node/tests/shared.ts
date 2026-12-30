@@ -719,6 +719,17 @@ export async function serviceResultOf(request: Promise<{ responseHeader?: { serv
     }
 }
 
+/** A request without any operation is refused (OPC 10000-4 §5.11.2.3 and §7.38.2), and the session goes on. */
+export async function verifyEmptyRead(client: Client): Promise<void> {
+    try {
+        await client.connect();
+        await expect(client.read([])).rejects.toMatchObject({ statusCode: StatusCode.BadNothingToDo });
+        expect((await client.read([CURRENT_TIME]))[0]?.statusCode).toBe(StatusCode.Good);
+    } finally {
+        await client.disconnect();
+    }
+}
+
 /** The server enforces the limits that it reports in ServerCapabilities (OPC 10000-5 §6.3.2 and §6.3.11). */
 export async function verifyServerLimits(endpointUrl: string): Promise<void> {
     await withRawClient(endpointUrl, async (client) => {

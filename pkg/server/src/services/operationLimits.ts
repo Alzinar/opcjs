@@ -40,6 +40,26 @@ export function hasTooManyOperations(request: IOpcType, limits: Readonly<ServerL
   return false
 }
 
+/**
+ * Whether the request does not contain any operation. The services for methods and subscriptions check that
+ * themselves, because they verify other parameters first.
+ */
+export function hasNothingToDo(request: IOpcType): boolean {
+  if (request instanceof ReadRequest) return isEmpty(request.nodesToRead)
+  if (request instanceof WriteRequest) return isEmpty(request.nodesToWrite)
+  if (request instanceof BrowseRequest) return isEmpty(request.nodesToBrowse)
+  if (request instanceof BrowseNextRequest) return isEmpty(request.continuationPoints)
+  if (request instanceof TranslateBrowsePathsToNodeIdsRequest) return isEmpty(request.browsePaths)
+  if (request instanceof RegisterNodesRequest) return isEmpty(request.nodesToRegister)
+  if (request instanceof UnregisterNodesRequest) return isEmpty(request.nodesToUnregister)
+  return false
+}
+
+/** An encoded array can also be null. */
+function isEmpty(list: readonly unknown[] | null | undefined): boolean {
+  return (list?.length ?? 0) === 0
+}
+
 function exceeds(limit: number, ...lists: (readonly unknown[] | null | undefined)[]): boolean {
   return lists.reduce((sum, list) => sum + (list?.length ?? 0), 0) > limit
 }

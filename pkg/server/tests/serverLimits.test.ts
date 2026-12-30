@@ -169,6 +169,17 @@ describe('operations per request', () => {
     expect(allowed?.responseHeader.serviceResult).not.toBe(BadTooManyOperations)
   })
 
+  // The services of monitored items check the subscription first, see monitoredItems.test.ts.
+  it.each(requests.filter(([limit]) => limit !== 'maxMonitoredItemsPerCall'))(
+    'are required (%s): %s without any returns BadNothingToDo', async (_limit, _service, makeRequest, field) => {
+      const { send } = makeServer({}).connect()
+      for (const operations of [[], null]) {
+        const { responseHeader } = await send(makeRequest(), { [field]: operations })
+        expect(responseHeader).toMatchObject({ serviceResult: StatusCode.BadNothingToDo, requestHandle: 1 })
+      }
+    },
+  )
+
   it('counts all links of SetTriggering', async () => {
     const { send } = makeServer({ maxMonitoredItemsPerCall: 3 }).connect()
     const response = await send(new SetTriggeringRequest(), { linksToAdd: [1, 2], linksToRemove: [3, 4] })
