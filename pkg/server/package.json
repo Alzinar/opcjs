@@ -4,7 +4,7 @@
   "description": "OPC UA server library for Node.js.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iarbre/opcjs.git"
+    "url": "git+https://github.com/Alzinar/opcjs.git"
   },
   "type": "module",
   "sideEffects": false,

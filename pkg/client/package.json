@@ -4,7 +4,7 @@
   "description": "A client for OPC UA communication.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iarbre/opcjs.git"
+    "url": "git+https://github.com/Alzinar/opcjs.git"
   },
   "type": "module",
   "sideEffects": false,
