@@ -8,11 +8,11 @@ import {
   BrowseResponse,
   BrowseResult,
   BrowseResultMaskEnum,
-  DiagnosticInfo,
   ExpandedNodeId,
   LocalizedText,
   NodeClassEnum,
   NodeId,
+  PermissionFlags,
   QualifiedName,
   ReferenceDescription,
   RegisterNodesRequest,
@@ -29,6 +29,8 @@ import type { BrowseDescription, BrowsePath, ILogger } from 'opcjs-base'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
 import { ReferenceTypeIds } from '../addressSpace/wellKnownIds.js'
 import type { OpcUaNode, ReferenceRecord } from '../addressSpace/node.js'
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
+import { checkAccess } from '../security/accessControl.js'
 import type { Session } from '../sessions/session.js'
 import { makeResponseHeader } from './responseHeader.js'
 
@@ -52,7 +54,10 @@ export type ContinuationPointEntry = {
 export class ViewService {
   private readonly logger: ILogger
 
-  constructor(private readonly addressSpace: IAddressSpace) {
+  constructor(
+    private readonly addressSpace: IAddressSpace,
+    private readonly limits: Readonly<Pick<ServerLimits, 'maxBrowseContinuationPoints'>> = DEFAULT_SERVER_LIMITS,
+  ) {
     this.logger = getLogger('services.ViewService')
   }
 
@@ -64,12 +69,25 @@ export class ViewService {
 
     this.logger.debug(`Browse ${nodesToBrowse.length} node(s)`)
 
-    const results = nodesToBrowse.map(desc => this.browseOne(desc, session, requestedMax))
+    let newContinuationPoints = 0
+    const results = nodesToBrowse.map(desc => {
+      const references = this.findReferences(desc, session)
+      if (!Array.isArray(references)) {
+        return emptyBrowseResult(references)
+      }
+      if (requestedMax > 0 && references.length > requestedMax) {
+        if (newContinuationPoints >= this.limits.maxBrowseContinuationPoints) {
+          return emptyBrowseResult(StatusCode.BadNoContinuationPoints)
+        }
+        newContinuationPoints++
+      }
+      return this.paginate(references, requestedMax, session)
+    })
 
     const response = new BrowseResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -96,7 +114,7 @@ export class ViewService {
     const response = new BrowseNextResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -106,16 +124,17 @@ export class ViewService {
    */
   translateBrowsePathsToNodeIds(
     request: TranslateBrowsePathsToNodeIdsRequest,
+    session: Session,
   ): TranslateBrowsePathsToNodeIdsResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const browsePaths = request.browsePaths ?? []
 
-    const results = browsePaths.map(bp => this.translateOne(bp))
+    const results = browsePaths.map(bp => this.translateOne(bp, session))
 
     const response = new TranslateBrowsePathsToNodeIdsResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -151,18 +170,23 @@ export class ViewService {
 
   // ── internals ──────────────────────────────────────────────────────────
 
-  private browseOne(desc: BrowseDescription, session: Session, requestedMax: number): BrowseResult {
+  /** Returns the References that match, or why they cannot be browsed. */
+  private findReferences(desc: BrowseDescription, session: Session): ReferenceDescription[] | StatusCode {
     if (desc.nodeId == null) {
-      return emptyBrowseResult(StatusCode.BadNodeIdInvalid)
+      return StatusCode.BadNodeIdInvalid
     }
     const node = this.addressSpace.getNode(desc.nodeId)
     if (node === undefined) {
-      return emptyBrowseResult(StatusCode.BadNodeIdUnknown)
+      return StatusCode.BadNodeIdUnknown
+    }
+    const access = this.checkBrowse(desc.nodeId, session)
+    if (access !== StatusCode.Good) {
+      return access
     }
 
     const direction = desc.browseDirection ?? BrowseDirectionEnum.Forward
     if (direction === BrowseDirectionEnum.Invalid) {
-      return emptyBrowseResult(StatusCode.BadBrowseDirectionInvalid)
+      return StatusCode.BadBrowseDirectionInvalid
     }
     const refTypeFilter = desc.referenceTypeId
     const includeSubtypes = desc.includeSubtypes ?? false
@@ -185,11 +209,15 @@ export class ViewService {
         if (targetNode === undefined || (nodeClassMask & targetNode.nodeClass) === 0) return false
       }
 
-      return true
+      // References to hidden nodes are left out, as if they did not exist.
+      return this.checkBrowse(ref.targetNodeId, session) === StatusCode.Good
     })
 
-    const referenceDescriptions = matched.map(ref => this.buildReferenceDescription(ref, resultMask))
-    return this.paginate(referenceDescriptions, requestedMax, session)
+    return matched.map(ref => this.buildReferenceDescription(ref, resultMask))
+  }
+
+  private checkBrowse(nodeId: NodeId, session: Session): StatusCode {
+    return checkAccess(this.addressSpace, session, nodeId, PermissionFlags.Browse)
   }
 
   private paginate(all: ReferenceDescription[], requestedMax: number, session: Session): BrowseResult {
@@ -201,6 +229,11 @@ export class ViewService {
     result.statusCode = StatusCode.Good
     result.references = page
     if (remaining.length > 0) {
+      // Prior requests have to make room for new ones (Part 4 §7.9). A Map starts with its oldest entries.
+      for (const oldest of session.continuationPoints.keys()) {
+        if (session.continuationPoints.size < this.limits.maxBrowseContinuationPoints) break
+        session.continuationPoints.delete(oldest)
+      }
       const token = randomToken()
       session.continuationPoints.set(toHex(token), { remaining, maxReferencesPerNode: requestedMax })
       result.continuationPoint = token
@@ -237,12 +270,16 @@ export class ViewService {
     return rd
   }
 
-  private translateOne(bp: BrowsePath): BrowsePathResult {
+  private translateOne(bp: BrowsePath, session: Session): BrowsePathResult {
     if (bp.startingNode == null) {
       return emptyPathResult(StatusCode.BadNodeIdInvalid)
     }
     if (this.addressSpace.getNode(bp.startingNode) === undefined) {
       return emptyPathResult(StatusCode.BadNodeIdUnknown)
+    }
+    const access = this.checkBrowse(bp.startingNode, session)
+    if (access !== StatusCode.Good) {
+      return emptyPathResult(access)
     }
 
     const elements = bp.relativePath?.elements ?? []
@@ -269,6 +306,7 @@ export class ViewService {
           const targetNode = this.addressSpace.getNode(ref.targetNodeId)
           if (targetNode === undefined) continue
           if (el.targetName != null && !browseNameEquals(targetNode.browseName, el.targetName)) continue
+          if (this.checkBrowse(ref.targetNodeId, session) !== StatusCode.Good) continue
 
           next.push(ref.targetNodeId)
         }

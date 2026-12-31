@@ -36,14 +36,15 @@ export function decodeDiagnosticInfo(reader: IReader): DiagnosticInfo {
     namespaceUri = reader.readInt32();
   }
 
-  let localizedText: number | undefined = undefined;
-  if (encodingMask & DiagnosticInfoMaskBits.LocalizedText) {
-    localizedText = reader.readInt32();
-  }
-
+  // Unlike its bit in the mask, the locale comes before the text.
   let locale: number | undefined = undefined;
   if (encodingMask & DiagnosticInfoMaskBits.Locale) {
     locale = reader.readInt32();
+  }
+
+  let localizedText: number | undefined = undefined;
+  if (encodingMask & DiagnosticInfoMaskBits.LocalizedText) {
+    localizedText = reader.readInt32();
   }
 
   let additionalInfo: string | undefined = undefined;
@@ -91,8 +92,8 @@ export function encodeDiagnosticInfo(writer: IWriter, value: DiagnosticInfo): vo
 
   if (encodingMask & DiagnosticInfoMaskBits.SymbolicId) { writer.writeInt32(value.symbolicId!); }
   if (encodingMask & DiagnosticInfoMaskBits.NamespaceUri) { writer.writeInt32(value.namespaceUri!); }
-  if (encodingMask & DiagnosticInfoMaskBits.LocalizedText) { writer.writeInt32(value.localizedText!); }
   if (encodingMask & DiagnosticInfoMaskBits.Locale) { writer.writeInt32(value.locale!); }
+  if (encodingMask & DiagnosticInfoMaskBits.LocalizedText) { writer.writeInt32(value.localizedText!); }
   if (encodingMask & DiagnosticInfoMaskBits.AdditionalInfo) { writer.writeString(value.additionalInfo!); }
   if (encodingMask & DiagnosticInfoMaskBits.InnerStatusCode) { writer.writeUInt32(value.innerStatusCode ?? StatusCode.Good); }
   if (encodingMask & DiagnosticInfoMaskBits.InnerDiagnosticInfo) { encodeDiagnosticInfo(writer, value.innerDiagnosticInfo!); }

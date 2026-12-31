@@ -56,6 +56,19 @@ export async function importOwnCertificate(
   }
 }
 
+/** Returns whether the private key belongs to the certificate. */
+export async function isMatchingKeyPair({ certificate, privateKey }: OwnCertificate): Promise<boolean> {
+  const [leaf] = splitCertificateChain(certificate)
+  const keyType = getCertificateKeyType(parseCertificate(leaf))
+  if (!keyType) {
+    return false
+  }
+  const algorithm = SIGNATURE_ALGORITHMS[keyType]
+  const data = crypto.getRandomValues(new Uint8Array(32))
+  const signature = await algorithm.sign(privateKey, data)
+  return algorithm.verify(await algorithm.importPublicKey(leaf), data, signature)
+}
+
 /**
  * Adds the missing variants of an RSA key, which is only possible if `privateKey` is extractable.
  * Otherwise the certificate is returned unchanged.

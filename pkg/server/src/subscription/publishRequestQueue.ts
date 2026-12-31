@@ -1,80 +1,182 @@
 import { NotificationMessage, PublishResponse, StatusCode } from 'opcjs-base'
 
 import { makeResponseHeader } from '../services/responseHeader.js'
-import type { PublishCallback } from './subscription.js'
 
-/**
- * Maximum number of Publish requests a single Session may park before the
- * oldest is discarded with `Bad_TooManyPublishRequests` (OPC UA Part 4
- * §5.14.5 — Subscription PublishRequest Queue Overflow CU). Chosen well
- * above the Embedded facet's recommended minimum of 2 so normal operation
- * never hits the limit.
- */
-const MAX_PENDING_PUBLISH_REQUESTS_PER_SESSION = 10
+/** Publish requests that a Session can always queue, however few Subscriptions it has. */
+const MIN_CAPACITY = 10
 
-type QueuedPublish = {
+/** Publish requests that a Session can queue for each of its Subscriptions (OPC UA Part 4 §5.14.5.1). */
+const REQUESTS_PER_SUBSCRIPTION = 2
+
+/** A Publish request that has not been answered yet. */
+export type PendingPublishRequest = {
   readonly requestHandle: number
-  readonly resolve: PublishCallback
+  /** Secure channel of the request, the only one that can transport the response. */
+  readonly channelId: number
+  /** When the client stops waiting for the response, in milliseconds since the epoch. */
+  readonly expiresAt: number
+  /** Results of the acknowledgements in the request. */
+  readonly acknowledgementResults: StatusCode[]
+  readonly resolve: (response: PublishResponse) => void
+}
+
+/** A Subscription, as far as the queue has to know it. */
+export type Publisher = {
+  readonly priority: number
+  /** Sends a message in response to `request`. */
+  publish(request: PendingPublishRequest): void
 }
 
 /**
- * Session-scoped FIFO queue of parked Publish requests.
- *
- * Shared by every {@link Subscription} owned by the same Session (one
- * instance per session, created by {@link SubscriptionManager}) so that any
- * ready Subscription can serve any pending Publish request — Publish
- * requests belong to the Session, not to an individual Subscription (Part 4
- * §5.14.5).
+ * Brings the Publish requests of a Session together with its Subscriptions, which share them (OPC UA
+ * Part 4 §5.14.1.2). Either requests wait for a Subscription that has something to send, or
+ * Subscriptions wait for a request.
  */
 export class PublishRequestQueue {
-  private readonly pending: QueuedPublish[] = []
+  /** Number of Subscriptions of the Session. */
+  subscriptionCount = 0
+  private readonly requests: PendingPublishRequest[] = []
+  /** In the order in which they began to wait. */
+  private readonly publishers = new Set<Publisher>()
+  /** Messages about Subscriptions that have ended, which therefore cannot wait themselves. */
+  private readonly statusChanges: PublishResponse[] = []
 
-  /** True when no Publish request is currently parked. */
-  get isEmpty(): boolean {
-    return this.pending.length === 0
+  /** Number of requests that can wait. */
+  get capacity(): number {
+    return Math.max(MIN_CAPACITY, REQUESTS_PER_SUBSCRIPTION * this.subscriptionCount)
+  }
+
+  /** Number of requests that wait for an answer. */
+  get requestCount(): number {
+    return this.requests.length
+  }
+
+  /** Whether the client has to be told about Subscriptions that have ended. */
+  get hasStatusChanges(): boolean {
+    return this.statusChanges.length > 0
+  }
+
+  /** Whether a request is waiting that can still be answered. */
+  hasRequest(): boolean {
+    return this.requests.some((request) => !isExpired(request))
   }
 
   /**
-   * Parks a Publish request. If the session already has
-   * {@link MAX_PENDING_PUBLISH_REQUESTS_PER_SESSION} requests queued, the
-   * oldest is immediately resolved with `Bad_TooManyPublishRequests`
-   * (Subscription PublishRequest Queue Overflow CU).
+   * Uses a new request for whatever has been waiting for one, or lets it wait. If there are too many
+   * then, the oldest one is answered with `Bad_TooManyPublishRequests` (OPC UA Part 4 §5.14.5.1).
    */
-  enqueue(requestHandle: number, resolve: PublishCallback): void {
-    if (this.pending.length >= MAX_PENDING_PUBLISH_REQUESTS_PER_SESSION) {
-      const oldest = this.pending.shift()!
-      oldest.resolve(buildImmediateResponse(oldest.requestHandle, StatusCode.BadTooManyPublishRequests))
+  add(request: PendingPublishRequest): void {
+    const statusChange = this.statusChanges.shift()
+    if (statusChange !== undefined) {
+      answer(request, statusChange)
+      return
     }
-    this.pending.push({ requestHandle, resolve })
+    const publisher = this.findNextPublisher()
+    if (publisher !== undefined) {
+      this.publishers.delete(publisher)
+      publisher.publish(request)
+      return
+    }
+    this.requests.push(request)
+    while (this.requests.length > this.capacity) {
+      this.answerAll(this.requests.splice(0, 1), StatusCode.BadTooManyPublishRequests)
+    }
   }
 
-  /** Removes and returns the oldest parked request's callback, or `undefined` if none is parked. */
-  dequeue(): PublishCallback | undefined {
-    return this.pending.shift()?.resolve
+  /** Removes the oldest request that can still be answered. Older ones get `Bad_Timeout` (§5.14.1.4). */
+  take(): PendingPublishRequest | undefined {
+    for (let request = this.requests.shift(); request !== undefined; request = this.requests.shift()) {
+      if (!isExpired(request)) {
+        return request
+      }
+      this.answerAll([request], StatusCode.BadTimeout)
+    }
+    return undefined
   }
 
-  /** Removes and resolves every parked request with `statusCode` (used when a session's last Subscription is removed). */
+  /** Lets `publisher` have one of the next requests. */
+  wait(publisher: Publisher): void {
+    this.publishers.add(publisher)
+  }
+
+  /** Reverts {@link wait}. */
+  stopWaiting(publisher: Publisher): void {
+    this.publishers.delete(publisher)
+  }
+
+  /** Sends the last message of a Subscription as soon as possible. */
+  sendStatusChange(statusChange: PublishResponse): void {
+    const request = this.take()
+    if (request === undefined) {
+      this.statusChanges.push(statusChange)
+    } else {
+      answer(request, statusChange)
+    }
+  }
+
+  /** Gives up the requests of all channels that `isLost` applies to, as nobody would get a response. */
+  discard(isLost: (channelId: number) => boolean): void {
+    const lost = this.requests.filter((request) => isLost(request.channelId))
+    const remaining = this.requests.filter((request) => !isLost(request.channelId))
+    this.requests.splice(0, this.requests.length, ...remaining)
+    this.answerAll(lost, StatusCode.BadSecureChannelClosed)
+  }
+
+  /** Answers all requests with `statusCode`. */
   drain(statusCode: StatusCode): void {
-    const all = this.pending.splice(0)
-    for (const p of all) p.resolve(buildImmediateResponse(p.requestHandle, statusCode))
+    this.answerAll(this.requests.splice(0), statusCode)
+  }
+
+  /** The Subscription with the highest priority; the one that has waited longest if there are several. */
+  private findNextPublisher(): Publisher | undefined {
+    let next: Publisher | undefined
+    for (const publisher of this.publishers) {
+      if (next === undefined || publisher.priority > next.priority) {
+        next = publisher
+      }
+    }
+    return next
+  }
+
+  private answerAll(requests: PendingPublishRequest[], statusCode: StatusCode): void {
+    for (const request of requests) {
+      answer(request, makePublishError(statusCode))
+    }
   }
 }
 
-/** Builds an immediate-error `PublishResponse` (no notification, just a serviceResult). */
-function buildImmediateResponse(requestHandle: number, statusCode: StatusCode): PublishResponse {
+/** Sends `response` with everything that depends on the request. */
+export function answer(request: PendingPublishRequest, response: PublishResponse): void {
+  if (response.responseHeader !== undefined) {
+    response.responseHeader.requestHandle = request.requestHandle
+  }
+  response.results = request.acknowledgementResults
+  request.resolve(response)
+}
+
+/** Creates a response that only tells why there is no message. */
+export function makePublishError(statusCode: StatusCode): PublishResponse {
   const response = new PublishResponse()
-  response.responseHeader = makeResponseHeader(requestHandle, statusCode)
+  response.responseHeader = makeResponseHeader(0, statusCode)
   response.subscriptionId = 0
   response.availableSequenceNumbers = []
   response.moreNotifications = false
-  // Always populate notificationMessage — the binary encoder dereferences it
-  // unconditionally even on error responses.
-  const empty = new NotificationMessage()
-  empty.sequenceNumber = 0
-  empty.publishTime = new Date()
-  empty.notificationData = []
-  response.notificationMessage = empty
+  // The binary encoder needs a message even in this case.
+  response.notificationMessage = makeEmptyMessage()
   response.results = []
   response.diagnosticInfos = []
   return response
+}
+
+/** Creates a message for responses that report an error instead. */
+export function makeEmptyMessage(): NotificationMessage {
+  const message = new NotificationMessage()
+  message.sequenceNumber = 0
+  message.publishTime = new Date()
+  message.notificationData = []
+  return message
+}
+
+function isExpired(request: PendingPublishRequest): boolean {
+  return Date.now() > request.expiresAt
 }

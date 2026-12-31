@@ -11,7 +11,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { ChannelClosedError, NodeId } from 'opcjs-base'
+import { ChannelClosedError, NodeId, StatusCode } from 'opcjs-base'
 
 import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
 
@@ -102,7 +102,7 @@ describe('SubscriptionHandler – multiple subscriptions', () => {
     pending[pending.length - 1].resolve(makeNotification(2, 1, 1, 'sub2-value'))
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-    expect(callback2).toHaveBeenCalledWith([{ id: expect.any(NodeId), value: 'sub2-value' }])
+    expect(callback2).toHaveBeenCalledWith([{ id: expect.any(NodeId), value: 'sub2-value', statusCode: StatusCode.Good }])
     expect(callback1).not.toHaveBeenCalled()
   })
 })

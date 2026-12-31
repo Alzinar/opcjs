@@ -13,14 +13,19 @@ import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 import { isBusyCommand } from './busyCommands.js';
 import { verifyUntrustedClientRejected } from './clientTrust.js';
 import { connectionLosses, verifyConnectWithoutNetwork, verifyConnectionReplaced, verifyRecoveryFromLossDuringLogin, verifySubscriptionResumed } from './connectionLoss.js';
+import { verifyDiagnosticsOfClosedSession, verifyReturnDiagnostics, verifySecurityDiagnostics, verifyServerDiagnostics } from './diagnostics.js';
 import { unsecuredChannel, verifyIssuedToken, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
-import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsReported, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
+import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyGetPermissions, verifyReadAccessRestrictions } from './permissions.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsRestored, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
 import { type ChannelSettings, interoperableAesGcmPolicies, rsaPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
+import { verifySubscriptionTransferred, verifyTransferRefused } from './transferSubscriptions.js';
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
-import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyReadMultipleNodes, verifyReadNamespaceArray, verifyReadServerArray, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
-import { redialsAfterTlsHello, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
+import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyLargeRead, verifyLargeSubscription, verifyReadMultipleNodes, verifyEmptyRead, verifyReadCurrentTime, verifyReadEstimatedReturnTime, verifyReadSecondsTillShutdown, verifyReadServerStatus, verifyReadNamespaceArray, verifyReadServerArray, verifyStandardNodeNames, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
+import { describeTcp } from './tcp.js';
+import { hasTcpSockets, redialsAfterTlsHello, referenceCredentials, sendControlCommandTcp, sendBusyCommand, sendProxyCommand, setServerStateTcp, startBusyEndpoint, startConnectionProxy, downgradeWssToWs, restoreWebSocket } from './platform.js';
 
 const endpointUrl = 'opc.wss://localhost:62557/RefServer/';
 // Test-only, localhost-only control listener (see ControlServer.cs in ref/uaNet2/RefServer).
@@ -96,7 +101,7 @@ describe.each(channels)('client certificate for %s', (_name, settings) => {
   it('is rejected until the server trusts it', async () => {
     await control('RequireTrustedClients on');
     try {
-      await verifyUntrustedClientRejected(endpointUrl, settings, control, { maxAttempts: 20 });
+      await verifyUntrustedClientRejected(endpointUrl, settings, control, { retryForMs: 10_000 });
     } finally {
       // The other tests use clients that the server does not know.
       await control('RequireTrustedClients off');
@@ -149,6 +154,46 @@ describe('impersonate', () => {
       throw new Error('Impersonation test credentials are not configured.');
     }
     await verifyImpersonate(await createClient(), refUserName, refPassword);
+  });
+});
+
+async function createUser(userName: string): Promise<Credentials> {
+  return { userName, password: await control(`CreateUser ${userName} 20`) };
+}
+
+describe('permissions', () => {
+  it('decide what a user may read, write, call and browse', async () => {
+    await verifyAccessOfRoles(endpointUrl, await createUser('operator'));
+  });
+
+  it('can be read beforehand', async () => {
+    await verifyGetPermissions(endpointUrl, await createUser('operator'));
+  });
+
+  it('tell which security a node requires', async () => {
+    await verifyReadAccessRestrictions(endpointUrl);
+  });
+
+  it('make browse() fail for a hidden node', async () => {
+    await verifyBrowseHiddenNode(endpointUrl);
+  });
+});
+
+describe('diagnostics', () => {
+  it('follow what a client does', async () => {
+    await verifyServerDiagnostics(endpointUrl, await createUser('admin'));
+  });
+
+  it('do not contain closed sessions', async () => {
+    await verifyDiagnosticsOfClosedSession(endpointUrl, await createUser('admin'));
+  });
+
+  it('only show administrators who is logged in', async () => {
+    await verifySecurityDiagnostics(endpointUrl, await createUser('admin'));
+  });
+
+  it('explain failed operations if the client asks for it', async () => {
+    await verifyReturnDiagnostics(endpointUrl);
   });
 });
 
@@ -239,8 +284,8 @@ describe('reconnecting', () => {
     await verifyRefusedLoginReported(endpointUrl, control);
   }, 20_000);
 
-  it('reports subscriptions that ended with their session', async () => {
-    await verifyLostSubscriptionsReported(endpointUrl, control);
+  it('creates subscriptions again that ended with their session', async () => {
+    await verifyLostSubscriptionsRestored(endpointUrl, control);
   }, 20_000);
 });
 
@@ -314,21 +359,67 @@ describe('forced disconnect', () => {
   });
 });
 
+describe('transferring subscriptions', () => {
+  it('is refused for unknown subscriptions and those of other users', async () => {
+    await verifyTransferRefused(endpointUrl);
+  });
+
+  it('lets the client keep its subscription if its session has expired', async () => {
+    await verifySubscriptionTransferred(endpointUrl, control, { isConnectionLost: false });
+  }, 20_000);
+
+  it('lets the client keep its subscription if its session has expired while it was disconnected', async () => {
+    await verifySubscriptionTransferred(endpointUrl, control, { isConnectionLost: true });
+  }, 20_000);
+});
+
 describe('attribute read', () => {
   it('reads NamespaceArray', async () => {
     await verifyReadNamespaceArray(endpointUrl);
+  });
+
+  it('reads CurrentTime', async () => {
+    await verifyReadCurrentTime(endpointUrl);
+  });
+
+  it('reads EstimatedReturnTime', async () => {
+    await verifyReadEstimatedReturnTime(endpointUrl);
+  });
+
+  it('reads SecondsTillShutdown', async () => {
+    await verifyReadSecondsTillShutdown(endpointUrl);
+  });
+
+  it('reads the components of ServerStatus', async () => {
+    await verifyReadServerStatus(endpointUrl);
   });
 
   it('reads ServerArray', async () => {
     await verifyReadServerArray(endpointUrl);
   });
 
+  it('has the standard nodes at their NodeIds', async () => {
+    await verifyStandardNodeNames(endpointUrl);
+  });
+
   it('returns BadNodeIdUnknown for an absent node', async () => {
     await verifyReadUnknownNode(endpointUrl);
   });
 
+  it('splits a large read', async () => {
+    await verifyLargeRead(endpointUrl);
+  });
+
+  it('splits a large subscription', async () => {
+    await verifyLargeSubscription(endpointUrl);
+  });
+
   it('reads multiple nodes in a single request', async () => {
     await verifyReadMultipleNodes(endpointUrl);
+  });
+
+  it('refuses to read nothing', async () => {
+    await verifyEmptyRead(await createClientFor(endpointUrl));
   });
 
   it.each([
@@ -351,12 +442,50 @@ describe('publish', () => {
   });
 
   it('returns BadNoSubscription when publishing without a subscription', async () => {
-    await verifyPublishWithoutSubscription(endpointUrl);
+    await verifyPublishWithoutSubscription(endpointUrl, control);
   });
+
+  it('sends a first message although nothing is monitored', async () => {
+    await verifyFirstMessage(endpointUrl);
+  });
+
+  it('returns a result for each acknowledgement', async () => {
+    await verifyAcknowledgementResults(endpointUrl);
+  });
+
+  it('keeps idle subscriptions while the client publishes', async () => {
+    await verifyIdleSubscriptionsKept(endpointUrl);
+  }, 20_000);
 
   it('delivers a keep-alive when no data changed', async () => {
     await verifyKeepAlive(endpointUrl);
   }, 20_000);
+});
+
+describe('monitored items', () => {
+  it('are refused if they are invalid', async () => {
+    await verifyInvalidItems(endpointUrl);
+  });
+
+  it.each([true, false])('mark lost values if their queue is full (discardOldest: %s)', async (discardOldest) => {
+    await verifyQueueOverflow(endpointUrl, discardOldest);
+  }, 20_000);
+
+  it('follow their monitoring mode', async () => {
+    await verifyMonitoringModes(endpointUrl);
+  }, 20_000);
+
+  it('can be triggered by others', async () => {
+    await verifyTriggering(endpointUrl);
+  }, 20_000);
+
+  it('have the requested timestamps', async () => {
+    await verifyItemTimestamps(endpointUrl);
+  }, 20_000);
+
+  it('are listed by the client if the server refuses them', async () => {
+    await verifyFailedItems(endpointUrl);
+  });
 });
 
 describe('write', () => {
@@ -379,10 +508,9 @@ describe('detect shutdown', () => {
   it('detects a server shutdown announcement and reconnects afterwards', async () => {
     const client = await createClientFor(endpointUrl, (configuration) => {
       // Poll far faster than the 25 s production default so the test doesn't have to
-      // wait that long for the keep-alive read to observe the shutdown. uaNet2 doesn't
-      // report a real EstimatedReturnTime (that field is nonstandard — opcjs-only, see
-      // ServerStatusDataType, OPC UA Part 5 §12.10), so the reconnect falls back to
-      // shutdownReconnectDelayMs; shrink that too.
+      // wait that long for the keep-alive read to observe the shutdown. uaNet2
+      // rejects every request while it shuts down, so the client cannot read the
+      // EstimatedReturnTime and falls back to shutdownReconnectDelayMs; shrink that too.
       configuration.keepAliveIntervalMs = 200;
       configuration.minReconnectDelayMs = 100;
       configuration.shutdownReconnectDelayMs = 200;
@@ -396,7 +524,7 @@ describe('common address space', () => {
   it('exposes the common address space on the uaNet2 RefServer', async () => {
     const client = await createClient();
 
-    await verifyCommonAddressSpaceOf(client, { hasMethods: true, diagnosticInfo: 'missing' });
+    await verifyCommonAddressSpaceOf(client, { diagnosticInfo: 'missing' });
   }, 30_000);
 });
 
@@ -470,3 +598,7 @@ describe('subscribeEvent', () => {
     await verifyConditionRefreshEvents(await createClient());
   }, 15_000);
 });
+
+if (hasTcpSockets) {
+  describeTcp({ endpointUrl: 'opc.tcp://localhost:62556/RefServer', control, policies: [...rsaPolicies, ...interoperableAesGcmPolicies], proxyPort: 62564 });
+}

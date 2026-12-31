@@ -40,6 +40,7 @@ function makeSession(): Session {
     authenticationToken: new NodeId(0, 2),
     clientNonce: new Uint8Array(0),
     serverNonce: new Uint8Array(32),
+    clientApplicationUri: '',
     security: ChannelSecurity.none,
     revisedTimeoutMs: 60_000,
     boundChannelId: 1,
@@ -48,6 +49,7 @@ function makeSession(): Session {
     lastActivityAt: new Date(),
     continuationPoints: new Map(),
     registeredNodes: new Set<string>(),
+    roles: [],
   }
 }
 
@@ -168,7 +170,7 @@ describe('ViewService – TranslateBrowsePathsToNodeIds', () => {
     req.requestHeader = makeRequestHeader()
     req.browsePaths = [bp]
 
-    const res = svc.translateBrowsePathsToNodeIds(req)
+    const res = svc.translateBrowsePathsToNodeIds(req, makeSession())
     expect(res.results[0].statusCode).toBe(StatusCode.Good)
     expect(res.results[0].targets[0].targetId.nodeId.toString()).toBe(
       NodeId.newNumeric(0, ObjectIds.Server).toString(),
@@ -193,7 +195,7 @@ describe('ViewService – TranslateBrowsePathsToNodeIds', () => {
     req.requestHeader = makeRequestHeader()
     req.browsePaths = [bp]
 
-    const res = svc.translateBrowsePathsToNodeIds(req)
+    const res = svc.translateBrowsePathsToNodeIds(req, makeSession())
     expect(res.results[0].statusCode).toBe(StatusCode.BadNoMatch)
   })
 })

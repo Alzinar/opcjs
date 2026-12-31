@@ -104,18 +104,17 @@ If that fails, `handleFailedReconnect()` either plans the next attempt or gives 
 | Session or channel not valid (any more), e.g. `Bad_SessionClosed`, `Bad_TcpSecureChannelUnknown` | retried |
 | Everything else: login refused, certificate rejected, `Bad_SecurityChecksFailed`, endpoints changed, `Bad_InternalError`, errors of the client itself | gives up |
 | Hello message rejected 10 times in a row | gives up, until `connect()` is called |
-| Server announces that it will not restart | gives up |
 
 Retries begin after `minReconnectDelayMs`; the delay doubles up to `maxReconnectDelayMs` (§6.7: "delay the retry for a configurable time"). It starts over once a connection has lasted at least as long as the last delay. When the client gives up, it calls `onRecoveryFailed` once. A request of the application still tries to connect, and the client continues if that succeeds.
 
 If the server rejects the Hello message (OPC 10000-6 §7.1.2.5), the attempt is repeated after 2 seconds. After 10 rejections in a row the client gives up: waiting and later requests fail with a `HelloRejectedError` until `connect()` is called.
 
-A new session has no subscriptions. The client then forgets the previous ones and calls `onRecoveryFailed`, instead of sending Publish requests that can only fail. It does the same if a `StatusChangeNotification` ends a subscription, and if the server answers Publish with `Bad_NoSubscription` or another error that is not temporary, e.g. `Bad_ServiceUnsupported`. After `Bad_TooManyPublishRequests` it continues with fewer Publish requests at a time (§5.14.5.3).
+A new session has no subscriptions, so the client transfers the previous ones to it (`TransferSubscriptions` with `sendInitialValues = false`, §5.14.7). Then, as after every reconnect, it requests lost messages (`Republish`) before it publishes again (§6.7). If the server does not transfer a subscription, the client forgets it and calls `onRecoveryFailed`, instead of sending Publish requests that can only fail. It does the same if a `StatusChangeNotification` ends a subscription, and if the server answers Publish with `Bad_NoSubscription` or another error that is not temporary, e.g. `Bad_ServiceUnsupported`. After `Bad_TooManyPublishRequests` it continues with fewer Publish requests at a time (§5.14.5.3).
 
 ## Backlog
 
 - [ ] Configurable delay after a rejected Hello message (currently 2 seconds).
-- [ ] Call `Republish` after a reconnect, and `TransferSubscriptions` for a new session (OPC 10000-4 §6.7).
+- [x] Call `Republish` after a reconnect, and `TransferSubscriptions` for a new session (OPC 10000-4 §6.7).
 - [ ] Restore MonitoredItems after a full session re-creation.
 
 ## Related Conformance Units

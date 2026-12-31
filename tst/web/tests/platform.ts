@@ -94,14 +94,16 @@ export const webSocketImplementations: WebSocketImplementation[] = ['built-in'];
 const BuiltInWebSocket = globalThis.WebSocket;
 
 /**
- * Rewrites the `wss://` scheme `opcjs-client` always dials to `ws://` for ref/opcjs/RefServer and the
- * relay in busyEndpoint.ts, which have no TLS listener. Vitest's browser mode runs each test file in its own iframe, so
+ * Rewrites the `wss://` scheme `opcjs-client` always dials to `ws://` for the given `ports`, or for all
+ * of them: the strict server of ref/opcjs/RefServer and the relay in busyEndpoint.ts have no TLS. Vitest's browser mode runs each test file in its own iframe, so
  * this only affects the calling test file.
  */
-export function downgradeWssToWs(_implementation: WebSocketImplementation = 'built-in'): void {
+export function downgradeWssToWs(ports?: number[], _implementation: WebSocketImplementation = 'built-in'): void {
     class TestWebSocket extends BuiltInWebSocket {
         constructor(address: string | URL, protocols?: string | string[]) {
-            super(address.toString().replace(/^wss:\/\//, 'ws://'), protocols);
+            const url = new URL(address);
+            if (!ports || ports.includes(Number(url.port))) url.protocol = 'ws:';
+            super(url, protocols);
         }
     }
 
@@ -119,3 +121,6 @@ export function restoreWebSocket(): void {
  * `uaNet1/RefServer`: Playwright handles TLS itself for servers that get a client certificate.
  */
 export const redialsAfterTlsHello = true;
+
+/** Whether the client can connect to `opc.tcp://` URLs. */
+export const hasTcpSockets = false;

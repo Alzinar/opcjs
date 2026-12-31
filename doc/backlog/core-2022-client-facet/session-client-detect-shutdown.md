@@ -11,7 +11,7 @@ A server that is about to shut down announces this through the `ServerStatus/Sta
 ### Server shutdown sequence
 
 1. Server sets `ServerStatus/State` to `Shutdown` (value = 4).
-2. Server may set `ServerStatus/EstimatedReturnTime` to indicate when it expects to be back.
+2. Server may set `Server/EstimatedReturnTime` to indicate when it expects to be back.
 3. Server sends a `StatusChangeNotification` with `Bad_ServerHalted` to all active subscriptions.
 4. Server begins closing sessions and SecureChannels.
 
@@ -37,7 +37,7 @@ NodeId for `Server/ServerStatus/State`: `ns=0; i=2259`
 
 | Reference | Section | Topic |
 |-----------|---------|-------|
-| OPC 10000-5 §12.6 | ServerStatus | Variable containing `State`, `CurrentTime`, `EstimatedReturnTime` etc. |
+| OPC 10000-5 §12.6 | ServerStatus | Variable containing `State`, `CurrentTime` etc. |
 | OPC 10000-5 §12.6.3 | ServerState | Enumeration: `Running=0`, `Failed=1`, `Shutdown=4`, etc. |
 | OPC 10000-4 §5.13.5 | Publish / StatusChangeNotification | How `Bad_ServerHalted` is delivered via subscriptions |
 
@@ -72,15 +72,11 @@ Both paths converge on `Client.handleServerShutdownDetected()` (private), which:
 1. Debounces duplicate detections via `shutdownReconnectPending`.
 2. Stops the keep-alive timer (no new keep-alive requests while shutting down).
 3. Fires the public `Client.onServerShutdown` callback immediately.
-4. Reads `EstimatedReturnTime` via `computeReconnectDelayMs()` (Base Info Client Estimated Return Time conformance unit) and schedules a reconnect at the appropriate delay, or fires `onPermanentShutdown` when the server sends `MinDateTime`.
+4. Reads `EstimatedReturnTime` via `computeReconnectDelayMs()` (Base Info Client Estimated Return Time conformance unit) and schedules a reconnect at the appropriate delay.
 
 ### `Client.onServerShutdown?: () => void` (public)
 
 Fires once per shutdown announcement — via either detection path — before `EstimatedReturnTime` is read and a reconnect is scheduled. This satisfies "notify the application that the server is shutting down" (client behaviour step 3).
-
-### `Client.onPermanentShutdown?: () => void` (public)
-
-Fires instead of scheduling a reconnect when `EstimatedReturnTime` is `MinDateTime` (see [Base Info Client Estimated Return Time](./base-info-client-estimated-return-time.md)).
 
 ### Tests
 
@@ -96,10 +92,6 @@ Writing these tests uncovered and fixed three pre-existing bugs:
 1. `opcjs-server`: `ServerStatus`'s `ExtensionObject.typeId` was set to the `ServerStatusDataType` *DataType* ID (862) instead of its *binary encoding* ID (864), which the decoder's `encodingIdMap` requires — any real read of `Server_ServerStatus` failed to decode. Fixed in `pkg/server/src/addressSpace/addressSpace.ts`.
 2. `opcjs-client`: the keep-alive read callback in `Client.startKeepAlive()` read `results[0].value` directly as `ServerStatusDataType`, without unwrapping the `Variant`/`ExtensionObject` layers `AttributeService.ReadValue` actually returns (`DataValue.value` → `Variant` → `.value` is the `ExtensionObject` → `.data` is the `ServerStatusDataType`). Fixed alongside the mock shape in `tests/detectShutdown.test.ts`.
 3. `opcjs-client`: the keep-alive read callback only inspected *successful* reads for `state = Shutdown`; a spec-conformant server that starts actively rejecting requests once shutting down (OPC UA Part 4, §5.13.5) surfaces that as a `Bad_ServerHalted`/`Bad_Shutdown` ServiceFault on the read itself (confirmed against the real uaNet1 SDK), which the keep-alive handler previously just logged and ignored. `Client.startKeepAlive()` now also treats a `ServiceFault` carrying either status code as a shutdown detection (see `isServerHaltedError()`).
-
-### ⚠️ Known spec-compliance gap: `EstimatedReturnTime`
-
-While adding the uaNet1 ref tests, reflecting over the OPC Foundation .NET SDK's generated `ServerStatusDataType` and cross-checking OPC UA Part 5 §12.10 confirmed that **`ServerStatusDataType` has no `EstimatedReturnTime` field** — the real spec field at that position is `secondsTillShutdown` (`UInt32`, a *relative* seconds-until-shutdown count), not an absolute `DateTime`. `pkg/base`'s hand-written `ServerStatusDataType` type added a nonstandard `estimatedReturnTime` field, and both `pkg/server`'s `wellKnownIds.ts` (`Server_ServerStatus_EstimatedReturnTime: 2992`) and `pkg/client`'s `computeReconnectDelayMs()` (which reads NodeId `ns=0;i=2992` expecting a `Date`) reflect this same non-standard field — self-consistently between opcjs-client and opcjs-server, which is why this went undetected by earlier tests (all in-process/opcjs-to-opcjs). Against a real spec-compliant server, node 2992 holds `SecondsTillShutdown` (a plain number, not a `Date`), so `computeReconnectDelayMs()` harmlessly falls back to `configuration.shutdownReconnectDelayMs` (verified: reads succeed, `instanceof Date` is `false`, no crash) — this conformance unit's detection/reconnect behaviour is unaffected, but the separate [Base Info Client Estimated Return Time](./base-info-client-estimated-return-time.md) conformance unit is built on a misunderstanding of the spec and needs a follow-up fix (rename/repurpose to the real `SecondsTillShutdown` field, at minimum).
 
 ## Related Conformance Units
 

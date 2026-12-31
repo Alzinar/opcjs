@@ -70,10 +70,10 @@ Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_
 
 ### Core 2022 Client Facet – optional
 - [x] Session Client Detect Shutdown (`verifyDetectShutdown`, both servers)
-- [ ] Base Info Client Estimated Return Time: assert reconnect delay from `SecondsTillShutdown` (blocked on the spec-compliance fix in `session-client-detect-shutdown.md`)
+- [x] Base Info Client Estimated Return Time: `verifyReconnectAfterShutdown` asserts the reconnect at `Server/EstimatedReturnTime` (opcjs only)
 - [ ] Base Info Client Currency: read `CurrencyUnit` property (note: unfixed ExtensionObject typeId 23498 bug on opcjs-server)
 - [ ] Base Info Client Selection List: `getSelectionList()` on the selection-list node
-- [ ] Base Services Client Diagnostics: `returnDiagnostics` on a read of a bad node, assert `diagnosticInfo` populated (where server supports it)
+- [x] Base Services Client Diagnostics: `verifyReturnDiagnostics` reads and calls a missing node (all servers)
 - [ ] Security Admin – Certificate Management: unknown server cert rejected by default, trusted after `addTrusted`, trust-on-first-use policy, `validateServerCertificate` callback
 - [ ] Session Client Cancel: call slow method, `client.cancel(requestHandle)`, assert `cancelCount` / `BadRequestCancelledByClient`
 - [x] Session Client Impersonate: anonymous → username (uaNet1 and uaNet2 only), verify the new identity is used after reconnect (opt-in credentials: `OPCUA_REF_USERNAME` / `OPCUA_REF_PASSWORD`)

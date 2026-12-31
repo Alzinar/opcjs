@@ -1,4 +1,4 @@
-import { CallMethodRequest, CallRequest, CallResponse, DiagnosticInfo, getLogger, ISecureChannel, NodeId, StatusCode } from 'opcjs-base'
+import { CallMethodRequest, CallRequest, CallResponse, DiagnosticDetails, DiagnosticInfo, getLogger, ISecureChannel, NodeId, resolveDiagnosticInfo, StatusCode } from 'opcjs-base'
 
 import { ServiceBase } from './serviceBase.js'
 
@@ -17,7 +17,7 @@ export class MethodService extends ServiceBase {
         methodsToCall: CallMethodRequest[],
         returnDiagnostics = 0,
         requestHandle?: number,
-    ): Promise<{ statusCode: number, value: unknown[], diagnosticInfo?: DiagnosticInfo }[]> {
+    ): Promise<{ statusCode: number, value: unknown[], diagnosticInfo?: DiagnosticInfo, diagnostics?: DiagnosticDetails }[]> {
         const request = new CallRequest();
         request.requestHeader = this.createRequestHeader(returnDiagnostics, requestHandle);
         request.methodsToCall = methodsToCall;
@@ -32,6 +32,7 @@ export class MethodService extends ServiceBase {
             statusCode: result.statusCode ?? StatusCode.Good,
             value: result.outputArguments.map(arg => arg.value),
             diagnosticInfo: diagInfos[i],
+            diagnostics: resolveDiagnosticInfo(diagInfos[i], response.responseHeader?.stringTable),
         }));
     }
 

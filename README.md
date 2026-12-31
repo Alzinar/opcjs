@@ -6,6 +6,10 @@ This project was developed with the assistance of artificial intelligence (AI) t
 
 The maintainers remain responsible for the design, implementation, security, and correctness of the software.
 
+## Changes
+
+See the [changelog](CHANGELOG.md), which also lists the breaking changes of each version.
+
 ## Testing
 
 | Kind | Location | Run | Goal |

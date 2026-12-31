@@ -16,22 +16,26 @@ namespace RefClient;
 public sealed class OpcjsServerFixture : IAsyncLifetime
 {
     public const int ServerPort = 62547;
+    /// <summary>URL of the server for connections over TCP, which need no proxy.</summary>
+    public const string TcpEndpointUrl = "opc.tcp://localhost:62560/RefServer";
+
     public const int ControlPort = 62548;
     /// <summary>Port of the second server in the same process, which only accepts trusted clients.</summary>
     public const int StrictServerPort = 62550;
     public const string NamespaceUri = "http://opcjs.dev/UA/RefServer/";
 
     private Process? _server;
-    private TlsTerminatingProxy? _proxy;
     private TlsTerminatingProxy? _strictProxy;
     private X509Certificate2? _proxyCertificate;
+    /// <summary>TLS certificate of the server, which is its application certificate.</summary>
+    private X509Certificate2? _serverCertificate;
 
     public ITelemetryContext Telemetry { get; } = DefaultTelemetry.Create(_ => { });
 
     public ApplicationConfiguration Configuration { get; private set; } = null!;
 
-    /// <summary>The URL the client dials: the TLS proxy in front of opcjs-server's plain ws:// listener.</summary>
-    public string EndpointUrl => $"opc.wss://localhost:{_proxy!.Port}/RefServer";
+    /// <summary>URL of the server for WebSockets, with TLS.</summary>
+    public string EndpointUrl => $"opc.wss://localhost:{ServerPort}/RefServer";
 
     /// <summary>Like <see cref="EndpointUrl"/>, for the server that only accepts trusted clients.</summary>
     public string StrictEndpointUrl => $"opc.wss://localhost:{_strictProxy!.Port}/RefServer";
@@ -46,8 +50,10 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         }
 
         _proxyCertificate = TlsTerminatingProxy.CreateCertificate();
+        _serverCertificate = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(
+            repoRoot, "tmp", "ref", "opcjs", "RefServer", "pki", "own", "certs", "own.der"));
         ChangeTrustedCertificates(store => store.Add(PublicPartOf(_proxyCertificate)));
-        _proxy = new TlsTerminatingProxy(ServerPort, _proxyCertificate);
+        ChangeTrustedCertificates(store => store.Add(_serverCertificate));
         _strictProxy = new TlsTerminatingProxy(StrictServerPort, _proxyCertificate);
 
         ((ITransportBindings<ITransportChannelFactory>)TransportBindings.Channels)
@@ -94,11 +100,15 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     public Task DisposeAsync()
     {
         _strictProxy?.Dispose();
-        _proxy?.Dispose();
         if (_proxyCertificate is not null)
         {
             ChangeTrustedCertificates(store => store.Remove(PublicPartOf(_proxyCertificate)));
             _proxyCertificate.Dispose();
+        }
+        if (_serverCertificate is not null)
+        {
+            ChangeTrustedCertificates(store => store.Remove(_serverCertificate));
+            _serverCertificate.Dispose();
         }
         if (_server is { HasExited: false })
         {
@@ -109,7 +119,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    /// <summary>Discovers the server's endpoints through the proxy.</summary>
+    /// <summary>Discovers the server's endpoints over a WebSocket.</summary>
     public Task<EndpointDescriptionCollection> GetEndpointsAsync(CancellationToken ct = default) =>
         GetEndpointsAsync(Configuration, EndpointUrl, ct);
 
@@ -132,7 +142,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         ConnectAsync(Configuration, EndpointUrl, mode, securityPolicy, tokenLifetimeMs);
 
     /// <summary>
-    /// Opens a session to the server behind one of the proxies, which is anonymous without
+    /// Opens a session to one of the servers, which is anonymous without
     /// <paramref name="identity"/>. The client renews its security token before
     /// <paramref name="tokenLifetimeMs"/> is over, or else after the default time of the stack.
     /// </summary>
@@ -145,9 +155,9 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         IUserIdentity? identity = null)
     {
         EndpointDescription description = (await GetEndpointsAsync(configuration, endpointUrl, CancellationToken.None))
-            .First(e => e.SecurityMode == mode &&
+            .First(e => HaveSameTransport(e.EndpointUrl, endpointUrl) && e.SecurityMode == mode &&
                 (mode == MessageSecurityMode.None || e.SecurityPolicyUri == securityPolicy));
-        // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
+        // The strict server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
 
         EndpointConfiguration channelSettings = EndpointConfiguration.Create(configuration);
@@ -195,8 +205,8 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
     }
 
     /// <summary>
-    /// The SDK's WebSocket transport (ClientWebSocket) validates the self-signed certificate of the
-    /// proxies against the system trust store and offers no hook to override that, so it is trusted
+    /// The SDK's WebSocket transport (ClientWebSocket) validates the self-signed certificates of the
+    /// server and the proxy against the system trust store and offers no hook to override that, so they are trusted
     /// there (current user only) until <see cref="DisposeAsync"/>.
     /// </summary>
     private static void ChangeTrustedCertificates(Action<X509Store> change)
@@ -208,6 +218,10 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
 
     private static X509Certificate2 PublicPartOf(X509Certificate2 certificate) =>
         X509CertificateLoader.LoadCertificate(certificate.RawData);
+
+    /// <summary>The server lists its endpoints for WebSockets and for TCP together.</summary>
+    private static bool HaveSameTransport(string first, string second) =>
+        new Uri(first).Scheme == new Uri(second).Scheme;
 
     private static string FindRepoRoot()
     {

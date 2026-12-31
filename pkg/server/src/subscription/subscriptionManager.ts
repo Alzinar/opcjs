@@ -1,15 +1,42 @@
 import {
   type ILogger,
   type NodeId,
+  MessageSecurityModeEnum,
   MonitoringModeEnum,
   SamplingIntervalDiagnosticsDataType,
   StatusCode,
+  TransferResult,
   getLogger,
 } from 'opcjs-base'
 
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
-import { PublishRequestQueue } from './publishRequestQueue.js'
-import { Subscription, reviseSubscriptionParameters } from './subscription.js'
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
+import { SubscriptionCounters } from '../diagnostics/subscriptionCounters.js'
+import type { ServerEvent } from '../events/serverEvent.js'
+import {
+  answer,
+  makePublishError,
+  type PendingPublishRequest,
+  PublishRequestQueue,
+} from './publishRequestQueue.js'
+import {
+  type RevisedSubscriptionParameters,
+  Subscription,
+  type SubscriptionOwner,
+  reviseSubscriptionParameters,
+} from './subscription.js'
+
+/** Limit for clients that do not set one. More Notifications are split into several messages. */
+const DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH = 1000
+
+const MAX_SUBSCRIPTION_ID = 0xffff_ffff
+
+/** Is told about changes of the Subscriptions, except when the server stops. */
+export type SubscriptionObserver = {
+  onCreated(subscription: Subscription): void
+  onTransferred(subscription: Subscription, previousSessionId: NodeId): void
+  onDeleted(subscription: Subscription): void
+}
 
 /**
  * Owns all live {@link Subscription} instances of a server.
@@ -19,26 +46,56 @@ import { Subscription, reviseSubscriptionParameters } from './subscription.js'
  * session is closed (Part 4 §5.6.4 CloseSession with `deleteSubscriptions=true`).
  */
 export class SubscriptionManager {
+  /** Is told about changes, for the diagnostics. */
+  observer?: SubscriptionObserver
+  /** Whether the counters of the subscriptions are active. */
+  isCounting: () => boolean = () => false
   private readonly logger: ILogger
   private readonly subscriptions = new Map<number, Subscription>()
   /** authToken.toString() → set of subscriptionIds owned by that session. */
   private readonly bySession = new Map<string, Set<number>>()
   /** authToken.toString() → the session's shared Publish-request queue (Part 4 §5.14.5). */
   private readonly publishQueues = new Map<string, PublishRequestQueue>()
-  /** Monotonically increasing subscriptionId counter. */
-  private nextSubscriptionId = 1
+  /**
+   * Starts at a random ID, so that clients do not mistake a Subscription for one they had before the
+   * server was restarted (Part 4 §5.14.2.2).
+   */
+  private nextSubscriptionId = 1 + Math.floor(Math.random() * 0x7fff_ffff)
 
-  constructor(private readonly addressSpace: IAddressSpace) {
+  constructor(
+    public readonly addressSpace: IAddressSpace,
+    private readonly limits: Readonly<ServerLimits> = DEFAULT_SERVER_LIMITS,
+  ) {
     this.logger = getLogger('subscription.SubscriptionManager')
   }
 
+  /** Whether the server and the Session may have another Subscription. */
+  canCreateSubscription(authToken: NodeId): boolean {
+    return this.subscriptions.size < this.limits.maxSubscriptions && this.hasRoomForSubscription(authToken)
+  }
+
+  private hasRoomForSubscription(authToken: NodeId): boolean {
+    return (this.bySession.get(authToken.toString())?.size ?? 0) < this.limits.maxSubscriptionsPerSession
+  }
+
+  /** Number of monitored items that can be added to the Subscription. */
+  getFreeMonitoredItems(subscription: Subscription): number {
+    let total = 0
+    for (const { monitoredItemCount } of this.subscriptions.values()) {
+      total += monitoredItemCount
+    }
+    const { maxMonitoredItems, maxMonitoredItemsPerSubscription } = this.limits
+    return Math.min(maxMonitoredItems - total, maxMonitoredItemsPerSubscription - subscription.monitoredItemCount)
+  }
+
   /**
-   * Creates a new subscription owned by the given session.
+   * Creates a new subscription owned by the given session. The limits are not checked, see
+   * {@link canCreateSubscription}.
    *
    * The requested parameters are revised by {@link reviseSubscriptionParameters}.
    */
   createSubscription(args: {
-    ownerAuthToken: NodeId
+    owner: SubscriptionOwner
     requestedPublishingInterval: number
     requestedMaxKeepAliveCount: number
     requestedLifetimeCount: number
@@ -52,41 +109,99 @@ export class SubscriptionManager {
       lifetimeCount: args.requestedLifetimeCount,
     })
 
-    const subscriptionId = this.nextSubscriptionId++
-    const tokenKey = args.ownerAuthToken.toString()
-
-    let publishQueue = this.publishQueues.get(tokenKey)
-    if (publishQueue === undefined) {
-      publishQueue = new PublishRequestQueue()
-      this.publishQueues.set(tokenKey, publishQueue)
-    }
+    const subscriptionId = this.takeSubscriptionId()
+    const tokenKey = args.owner.authenticationToken.toString()
+    const publishQueue = this.ensureQueue(tokenKey)
 
     const subscription = new Subscription(
       subscriptionId,
-      tokenKey,
+      args.owner,
       revised.publishingInterval,
       revised.maxKeepAliveCount,
       revised.lifetimeCount,
-      args.maxNotificationsPerPublish > 0 ? args.maxNotificationsPerPublish : 1000,
+      args.maxNotificationsPerPublish || DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH,
       args.publishingEnabled,
       args.priority,
       publishQueue,
       this.addressSpace,
       id => this.deleteSubscription(id),
+      new SubscriptionCounters(() => this.isCounting()),
     )
 
     this.subscriptions.set(subscriptionId, subscription)
-    let owned = this.bySession.get(tokenKey)
-    if (owned === undefined) {
-      owned = new Set()
-      this.bySession.set(tokenKey, owned)
-    }
-    owned.add(subscriptionId)
+    this.link(subscriptionId, tokenKey, publishQueue)
 
     this.logger.debug(
       `Subscription ${subscriptionId} created (publishingInterval=${revised.publishingInterval}ms)`,
     )
+    this.observer?.onCreated(subscription)
     return subscription
+  }
+
+  /** Applies the parameters of a ModifySubscription request, and returns the revised ones. */
+  modifySubscription(
+    subscription: Subscription,
+    requested: RevisedSubscriptionParameters,
+    maxNotificationsPerPublish: number,
+    priority: number,
+  ): RevisedSubscriptionParameters {
+    const revised = reviseSubscriptionParameters(requested)
+    subscription.modify(
+      revised,
+      maxNotificationsPerPublish || DEFAULT_MAX_NOTIFICATIONS_PER_PUBLISH,
+      priority,
+    )
+    return revised
+  }
+
+  private takeSubscriptionId(): number {
+    let id = this.nextSubscriptionId
+    while (id === 0 || this.subscriptions.has(id)) {
+      id = id === MAX_SUBSCRIPTION_ID ? 1 : id + 1
+    }
+    this.nextSubscriptionId = id === MAX_SUBSCRIPTION_ID ? 1 : id + 1
+    return id
+  }
+
+  /**
+   * Answers a Publish request as soon as one of the Subscriptions of the Session has something to
+   * send, or at once with `Bad_NoSubscription` if there is none (Part 4 §5.14.5).
+   */
+  publish(authToken: NodeId, request: PendingPublishRequest): void {
+    const key = authToken.toString()
+    const queue = this.publishQueues.get(key)
+    if (queue === undefined) {
+      answer(request, makePublishError(StatusCode.BadNoSubscription))
+      return
+    }
+    queue.add(request)
+    this.removeUnusedQueue(key, queue)
+  }
+
+  /** To be called when a Session uses another channel, as the previous one cannot transport responses. */
+  onChannelChanged(authToken: NodeId, channelId: number): void {
+    this.publishQueues.get(authToken.toString())?.discard((id) => id !== channelId)
+  }
+
+  /** To be called when a channel has ended. Its Session may continue on another one. */
+  onChannelClosed(channelId: number): void {
+    for (const queue of this.publishQueues.values()) {
+      queue.discard((id) => id === channelId)
+    }
+  }
+
+  /** All subscriptions, or those of one Session. */
+  getSubscriptions(authToken?: NodeId): Subscription[] {
+    if (authToken === undefined) {
+      return [...this.subscriptions.values()]
+    }
+    const ids = this.bySession.get(authToken.toString()) ?? []
+    return [...ids].map(id => this.subscriptions.get(id)).filter(subscription => subscription !== undefined)
+  }
+
+  /** Number of Publish requests of a Session that wait for an answer. */
+  getPublishRequestCount(authToken: NodeId): number {
+    return this.publishQueues.get(authToken.toString())?.requestCount ?? 0
   }
 
   /** Returns the subscription, or undefined if not found. */
@@ -98,12 +213,89 @@ export class SubscriptionManager {
    * Returns the subscription if it exists and belongs to the given session.
    * Returns undefined otherwise (the caller must convert to the appropriate
    * service-result StatusCode).
+   *
+   * Only for service calls of the client: they prove that it still uses the Subscription, which
+   * therefore starts its lifetime again (Part 4 §5.14.1.1).
    */
   getOwned(subscriptionId: number, ownerAuthToken: NodeId): Subscription | undefined {
     const sub = this.subscriptions.get(subscriptionId)
     if (sub === undefined) return undefined
     if (sub.ownerAuthToken !== ownerAuthToken.toString()) return undefined
+    sub.resetLifetime()
     return sub
+  }
+
+  /**
+   * Moves a Subscription with its messages and monitored items to the Session `owner`
+   * (`TransferSubscriptions`, Part 4 §5.14.7). Its previous Session may have ended.
+   *
+   * @param sendInitialValues - Whether to report the current values of items even if nothing changed.
+   */
+  transferSubscription(subscriptionId: number, owner: SubscriptionOwner, sendInitialValues: boolean): TransferResult {
+    const subscription = this.subscriptions.get(subscriptionId)
+    if (subscription === undefined) {
+      return makeTransferResult(StatusCode.BadSubscriptionIdInvalid)
+    }
+    subscription.counters.add('transferRequestCount')
+    const key = owner.authenticationToken.toString()
+    const previousKey = subscription.ownerAuthToken
+    if (previousKey === key) {
+      subscription.resetLifetime()
+      return makeTransferResult(StatusCode.BadNothingToDo)
+    }
+    if (!isSameClient(subscription.owner, owner)) {
+      return makeTransferResult(StatusCode.BadUserAccessDenied)
+    }
+    if (!this.hasRoomForSubscription(owner.authenticationToken)) {
+      return makeTransferResult(StatusCode.BadTooManySubscriptions)
+    }
+
+    const queue = this.ensureQueue(key)
+    const { sessionId: previousSessionId, clientApplicationUri } = subscription.owner
+    subscription.counters.add(
+      clientApplicationUri === owner.clientApplicationUri ? 'transferredToSameClientCount' : 'transferredToAltClientCount',
+    )
+    subscription.transferTo(owner, queue)
+    this.link(subscriptionId, key, queue)
+    this.publishQueues.get(previousKey)?.sendStatusChange(subscription.createTransferNotice())
+    this.unlink(subscriptionId, previousKey)
+    if (sendInitialValues) {
+      subscription.repeatLastValues()
+    }
+    this.observer?.onTransferred(subscription, previousSessionId)
+    this.logger.debug(`Subscription ${subscriptionId} transferred`)
+    return makeTransferResult(StatusCode.Good, subscription.availableSequenceNumbers)
+  }
+
+  private ensureQueue(key: string): PublishRequestQueue {
+    let queue = this.publishQueues.get(key)
+    if (queue === undefined) {
+      queue = new PublishRequestQueue()
+      this.publishQueues.set(key, queue)
+    }
+    return queue
+  }
+
+  private link(subscriptionId: number, key: string, queue: PublishRequestQueue): void {
+    const owned = this.bySession.get(key) ?? new Set<number>()
+    this.bySession.set(key, owned)
+    owned.add(subscriptionId)
+    queue.subscriptionCount = owned.size
+  }
+
+  /** Reverts {@link link}. Does nothing if the Session has ended. */
+  private unlink(subscriptionId: number, key: string): void {
+    const owned = this.bySession.get(key)
+    if (owned === undefined) return
+    owned.delete(subscriptionId)
+    const queue = this.publishQueues.get(key)
+    if (queue !== undefined) {
+      queue.subscriptionCount = owned.size
+      this.removeUnusedQueue(key, queue)
+    }
+    if (owned.size === 0) {
+      this.bySession.delete(key)
+    }
   }
 
   /**
@@ -117,39 +309,34 @@ export class SubscriptionManager {
     if (sub === undefined) return StatusCode.BadSubscriptionIdInvalid
     sub.dispose()
     this.subscriptions.delete(subscriptionId)
-    const owned = this.bySession.get(sub.ownerAuthToken)
-    if (owned !== undefined) {
-      owned.delete(subscriptionId)
-      if (owned.size === 0) {
-        this.bySession.delete(sub.ownerAuthToken)
-        this.publishQueues.get(sub.ownerAuthToken)?.drain(StatusCode.BadNoSubscription)
-        this.publishQueues.delete(sub.ownerAuthToken)
-      }
-    }
+    this.unlink(subscriptionId, sub.ownerAuthToken)
+    this.observer?.onDeleted(sub)
     this.logger.debug(`Subscription ${subscriptionId} deleted`)
     return StatusCode.Good
   }
 
   /**
-   * Deletes every subscription owned by the given session.  Invoked from the
-   * session-close path so terminated sessions don't leak subscriptions.
+   * To be called when a Session has ended. Its Publish requests are answered with
+   * `Bad_SessionClosed` (Part 4 §5.7.4.1). Subscriptions that are not deleted end with their lifetime.
    */
-  deleteSubscriptionsOfSession(authToken: NodeId): void {
-    const tokenKey = authToken.toString()
-    const owned = this.bySession.get(tokenKey)
-    if (owned === undefined) return
-    for (const id of [...owned]) {
-      this.deleteSubscription(id)
+  endSession(authToken: NodeId, { deleteSubscriptions }: { deleteSubscriptions: boolean }): void {
+    const key = authToken.toString()
+    const owned = this.bySession.get(key) ?? new Set()
+    this.publishQueues.get(key)?.drain(StatusCode.BadSessionClosed)
+    this.publishQueues.delete(key)
+    this.bySession.delete(key)
+    if (deleteSubscriptions) {
+      for (const id of owned) {
+        this.deleteSubscription(id)
+      }
     }
   }
 
-  /** Iterates every live subscription owned by the given session. */
-  forEachOwned(authToken: NodeId, cb: (sub: Subscription) => void): void {
-    const owned = this.bySession.get(authToken.toString())
-    if (owned === undefined) return
-    for (const id of owned) {
-      const sub = this.subscriptions.get(id)
-      if (sub !== undefined) cb(sub)
+  /** Removes the queue of a Session without Subscriptions, unless the client has yet to be told why. */
+  private removeUnusedQueue(key: string, queue: PublishRequestQueue): void {
+    if (queue.subscriptionCount === 0 && !queue.hasStatusChanges) {
+      queue.drain(StatusCode.BadNoSubscription)
+      this.publishQueues.delete(key)
     }
   }
 
@@ -174,6 +361,13 @@ export class SubscriptionManager {
   notifySemanticChange(nodeId: NodeId): void {
     for (const sub of this.subscriptions.values()) {
       sub.notifySemanticChange(nodeId)
+    }
+  }
+
+  /** Offers an Event to the monitored items of all Subscriptions. */
+  dispatchEvent(event: ServerEvent): void {
+    for (const sub of this.subscriptions.values()) {
+      sub.dispatchEvent(event)
     }
   }
 
@@ -212,4 +406,27 @@ export class SubscriptionManager {
   get count(): number {
     return this.subscriptions.size
   }
+}
+
+/**
+ * Whether two Sessions belong to the same client, so that one may take over the Subscriptions of the
+ * other. Anonymous users can only be told apart by their application, whose URI is only proven on
+ * secured channels (Part 4 §5.14.7.1).
+ */
+function isSameClient(a: SubscriptionOwner, b: SubscriptionOwner): boolean {
+  if (a.userName !== undefined || b.userName !== undefined) {
+    return a.userName === b.userName
+  }
+  return isSecured(a) && isSecured(b) && a.clientApplicationUri === b.clientApplicationUri
+}
+
+function isSecured({ security: { mode } }: SubscriptionOwner): boolean {
+  return mode === MessageSecurityModeEnum.Sign || mode === MessageSecurityModeEnum.SignAndEncrypt
+}
+
+function makeTransferResult(statusCode: StatusCode, availableSequenceNumbers: number[] = []): TransferResult {
+  const result = new TransferResult()
+  result.statusCode = statusCode
+  result.availableSequenceNumbers = availableSequenceNumbers
+  return result
 }

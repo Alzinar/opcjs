@@ -21,6 +21,7 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.5
 
 ## Implementation
 
-- `pkg/server/src/subscription/publishRequestQueue.ts` — `PublishRequestQueue`, one instance per session, created lazily by `SubscriptionManager.createSubscription` and shared across all of that session's Subscriptions.
-- `pkg/server/src/subscription/subscription.ts` — `enqueuePublishCallback` parks on the session's shared queue when no notification is immediately available; `onPublishingTick` dequeues from it to deliver notifications/keep-alives.
-- `pkg/server/src/services/subscriptionService.ts` — for each Publish request, picks the highest-priority owned Subscription and enqueues the callback there (any owned Subscription may still serve it once parked).
+- `pkg/server/src/subscription/publishRequestQueue.ts` — `PublishRequestQueue`, one instance per Session, shared by its Subscriptions. Holds the waiting Publish requests, the late Subscriptions (highest priority first, then longest waiting) and status changes that are still to be sent. Requests of a closed SecureChannel are discarded.
+- `pkg/server/src/subscription/subscription.ts` — implements the state table of §5.14.1.2: `onPublishingTick` samples the items and, if a message is due, answers a queued request or becomes late.
+- `pkg/server/src/subscription/subscriptionManager.ts` — owns the queues and passes each Publish request to the queue of its Session.
+- `pkg/server/src/services/subscriptionService.ts` — processes the acknowledgements and hands the request to the manager.

@@ -21,6 +21,12 @@ internal sealed class RefServerFactory : IOpcUaServerFactory
 internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider timeProvider, Action<RefServerHost> onStarted)
     : StandardServer(telemetry, timeProvider)
 {
+    /// <summary>Name of the user who has the role Operator, once the tests have created it.</summary>
+    private const string OperatorName = "operator";
+
+    /// <summary>Name of the user who has the role SecurityAdmin, and may see the diagnostics.</summary>
+    private const string AdministratorName = "admin";
+
     private readonly TimeProvider timeProvider = timeProvider;
     private LimitedSessionManager? sessionManager;
 
@@ -36,13 +42,29 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     /// </summary>
     public ValueTask ReportState(ServerState state) => SetServerStateAsync(state);
 
-    /// <summary>Closes every session and deletes its subscriptions, without notifying the clients.</summary>
+    /// <summary>
+    /// Closes every session and deletes all subscriptions, without notifying the clients. That includes
+    /// subscriptions without a session: the SDK leaves one behind if a session is closed while it still
+    /// creates a subscription.
+    /// </summary>
     public async Task CloseSessions()
+    {
+        await CloseSessions(deleteSubscriptions: true);
+        foreach (ISubscription subscription in ServerInternal.SubscriptionManager.GetSubscriptions())
+        {
+            await ServerInternal.DeleteSubscriptionAsync(subscription.Id);
+        }
+    }
+
+    /// <summary>Closes every session like after its timeout: the subscriptions stay until their lifetime ends.</summary>
+    public Task ExpireSessions() => CloseSessions(deleteSubscriptions: false);
+
+    private async Task CloseSessions(bool deleteSubscriptions)
     {
         foreach (ISession session in Sessions.GetSessions())
         {
             var context = new OperationContext(session, DiagnosticsMasks.None);
-            await ServerInternal.CloseSessionAsync(context, session.Id, deleteSubscriptions: true);
+            await ServerInternal.CloseSessionAsync(context, session.Id, deleteSubscriptions);
         }
     }
 
@@ -92,6 +114,18 @@ internal sealed class RefServerHost(ITelemetryContext telemetry, TimeProvider ti
     protected override void OnServerStarted(IServerInternal server)
     {
         base.OnServerStarted(server);
+        AssignRole(server, ObjectIds.WellKnownRole_Operator, OperatorName);
+        AssignRole(server, ObjectIds.WellKnownRole_SecurityAdmin, AdministratorName);
         onStarted(this);
+    }
+
+    private static void AssignRole(IServerInternal server, NodeId roleId, string userName)
+    {
+        ServiceResult result = server.RoleManager.AddIdentity(
+            roleId, new IdentityMappingRuleType { CriteriaType = IdentityCriteriaType.UserName, Criteria = userName });
+        if (ServiceResult.IsBad(result))
+        {
+            throw new InvalidOperationException($"The role {roleId} cannot be assigned to {userName}: {result}");
+        }
     }
 }

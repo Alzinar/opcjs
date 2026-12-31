@@ -39,7 +39,7 @@ export class ConfigurationClient extends Configuration {
    * The delay then doubles with each failure, up to `maxReconnectDelayMs` (OPC UA Part 4, §6.7). It
    * starts over after a connection that lasted at least as long as the last delay.
    *
-   * Also used when `Server/ServerStatus/EstimatedReturnTime` is already in the past (the server
+   * Also used when `Server/EstimatedReturnTime` is already in the past (the server
    * should already be available again).
    *
    * Defaults to 1 000 ms.

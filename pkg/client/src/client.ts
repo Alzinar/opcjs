@@ -4,7 +4,6 @@ import {
   SecureChannelFacade,
   initLoggerProvider,
   getLogger,
-  WebSocketFascade,
   CallMethodRequest,
   Variant,
   BrowseDescription,
@@ -23,7 +22,10 @@ import {
   type ExtensionObject,
   findSecurityPolicy,
   MAX_TIMER_DELAY_MS,
+  type MessageTransport,
+  ServiceError,
   StatusCode,
+  StatusCodeToString,
 } from 'opcjs-base'
 
 import { ConnectionAttempts } from './connectionAttempts.js'
@@ -67,6 +69,7 @@ import { ReadValueResult } from './readValueResult.js'
 import { SubscriptionHandler } from './subscription/subscriptionHandler.js'
 import { SubscriptionService } from './services/subscriptionService.js'
 import type { Subscription } from './subscription/subscription.js'
+import type { ValueSubscriptionCallback } from './subscription/subscriptionHandlerEntry.js'
 import type { EventSubscriptionOptions, SubscriptionOptions } from './subscription/subscriptionOptions.js'
 import { MonitoredItemService } from './services/monitoredItemService.js'
 import { UserIdentity } from './userIdentity.js'
@@ -74,6 +77,8 @@ import { ConfigurationClient } from './configuration/configurationClient.js'
 import { MethodService } from './services/methodService.js'
 import { CallMethodResult } from './method/callMethodResult.js'
 import { BrowseService } from './services/browseService.js'
+import { PermissionReader } from './services/permissionReader.js'
+import type { NodePermissions } from './nodePermissions.js'
 import { BrowseNodeResult } from './browseNodeResult.js'
 import { CallMethodArgument } from './method/callMethodArgument.js'
 import type { RequestOptions } from './requestOptions.js'
@@ -87,18 +92,15 @@ import { isRemoteNode } from './remoteNode.js'
 const SERVER_STATUS_NODE_ID = NodeId.newNumeric(0, 2256)
 /** NodeId of Server.NamespaceArray (ns=0, i=2255) — tracked to implement Session Client Renew NodeIds. */
 const NAMESPACE_ARRAY_NODE_ID = NodeId.newNumeric(0, 2255)
-/** NodeId of Server/ServerStatus/EstimatedReturnTime (ns=0, i=2992). */
-const ESTIMATED_RETURN_TIME_NODE_ID = NodeId.newNumeric(0, 2992)
+/** NodeId of Server/EstimatedReturnTime. */
+const ESTIMATED_RETURN_TIME_NODE_ID = NodeId.newNumeric(0, 12885)
 /** OPC UA HasProperty reference type (ns=0, i=46). Used to find property nodes. */
 const HAS_PROPERTY_REF_TYPE_ID = NodeId.newNumeric(0, 46)
 /**
  * OPC UA MinDateTime decoded as a JS Date timestamp (ms since Unix epoch).
- * A server that sends MinDateTime for EstimatedReturnTime does not expect to restart.
+ * As EstimatedReturnTime, it means that the server knows no estimate (OPC UA Part 5, Section 9.4).
  */
 const OPC_UA_MIN_DATE_TIME_MS = -11_644_473_600_000
-/** Subscriptions end with their Session, unless they are transferred (OPC UA Part 4, §5.7.4.1). */
-const SESSION_REPLACED_MESSAGE =
-  'The server did not keep the Session of the client, so its subscriptions are lost'
 /** How long closing a connection may wait for the server, in milliseconds. */
 const CLOSE_TIMEOUT_MS = 5_000
 
@@ -113,7 +115,7 @@ export class Client {
   // Stored after connect() so that refreshSession() and disconnect() can use them.
   private secureChannel?: ISecureChannel
   private secureChannelFacade?: SecureChannelFacade
-  private ws?: WebSocketFascade
+  private transport?: MessageTransport
   private sessionHandler?: SessionHandler
   private keepAliveTimer?: ReturnType<typeof setInterval>
   // Resolved once on first connect() ("checked on startup") and reused across reconnects;
@@ -177,31 +179,13 @@ export class Client {
   onNamespaceTableChanged?: (oldTable: NamespaceTable, newTable: NamespaceTable) => void
 
   /**
-   * Called when the server sends `EstimatedReturnTime = MinDateTime`, indicating it does not
-   * expect to restart (OPC UA Part 5, Section 12.6 — Base Info Client Estimated Return Time
-   * conformance unit).
-   *
-   * When this fires, the client no longer reconnects on its own. It only tries again when the
-   * application calls `connect()` or sends a request, and resumes its work if that succeeds.
-   *
-   * @example
-   * ```ts
-   * client.onPermanentShutdown = () => {
-   *   console.warn('Server will not restart — closing client.')
-   * }
-   * ```
-   */
-  onPermanentShutdown?: () => void
-
-  /**
    * Called as soon as a server shutdown announcement is detected — via the keep-alive read
    * seeing `ServerStatus/State = Shutdown` or a subscription `StatusChangeNotification` with
    * `BadShutdown` / `BadServerHalted` (OPC UA Part 4, §5.13.6.2 — Session Client Detect
    * Shutdown conformance unit).
    *
    * Fires once per shutdown announcement, before `EstimatedReturnTime` is read and a
-   * reconnect is scheduled. Use `onPermanentShutdown` instead to detect the specific case
-   * where the server does not expect to restart.
+   * reconnect is scheduled.
    *
    * @example
    * ```ts
@@ -216,12 +200,12 @@ export class Client {
    * Called when something is lost that the client does not restore on its own:
    *
    * - `affected: 'connection'`: the client has stopped reconnecting, because the server refused it
-   *   for good (e.g. the login or the certificate), rejected the connection 10 times in a row, or
-   *   announced that it will not restart (after `onPermanentShutdown`). Refusals that may be
-   *   temporary, e.g. `BadTooManySessions`, do not end the reconnects. Called once each time the
-   *   client stops; the next request still tries to connect once.
-   * - `affected: 'subscriptions'`: the server does not have these subscriptions any more, or does not
-   *   report anything for them. The connection itself works, or is being restored.
+   *   for good (e.g. the login or the certificate), or rejected the connection 10 times in a row.
+   *   Refusals that may be temporary, e.g. `BadTooManySessions`, do not end the reconnects. Called
+   *   once each time the client stops; the next request still tries to connect once.
+   * - `affected: 'subscriptions'`: the server does not have these subscriptions any more, did not
+   *   transfer them to a new Session of the client, or does not report anything for them. The
+   *   connection itself works, or is being restored.
    *
    * It is not called after `disconnect()`, nor if `connect()` itself fails. `connect()` and
    * `subscribe()` may be called from within the callback. Without a callback, the client logs an
@@ -236,6 +220,22 @@ export class Client {
    * ```
    */
   onRecoveryFailed?: (failure: RecoveryFailure) => void
+
+  /**
+   * Called when the client has created a subscription again because the server had lost it, e.g. after a
+   * restart. `subscription` is the object that `subscribe()` has returned, with a new `subscriptionId`.
+   *
+   * The values are reported again, but events that occurred in the meantime are missing. Nodes that the
+   * server does not monitor any more are in `failedItems`.
+   *
+   * @example
+   * ```ts
+   * client.onSubscriptionRestored = (subscription) => {
+   *   if (subscription === alarms) void alarms.conditionRefresh()
+   * }
+   * ```
+   */
+  onSubscriptionRestored?: (subscription: Subscription) => void
 
   getSession(): Session {
     if (!this.session) {
@@ -279,9 +279,15 @@ export class Client {
     this.subscriptionHandler.onPublishError = () => this.handlePublishLoopError()
     this.subscriptionHandler.onSubscriptionsLost = (subscriptionIds, error) =>
       this.recoveryFailures.report({ affected: 'subscriptions', subscriptionIds, error })
+    this.subscriptionHandler.onSubscriptionRestored = (subscription) => this.onSubscriptionRestored?.(subscription)
 
-    // Refresh the NamespaceArray after every session (re-)establishment; fire-and-forget.
-    void this.refreshNamespaceTable()
+    // Refresh the NamespaceArray after every session (re-)establishment. Only restoring
+    // subscriptions waits for it.
+    const refresh = this.refreshNamespaceTable()
+    this.subscriptionHandler.getNamespaceTable = async () => {
+      await refresh
+      return this.namespaceTable
+    }
   }
 
   /**
@@ -450,8 +456,9 @@ export class Client {
     )
     attempts.throwIfStopped()
     this.session = session
-    this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
+    this.subscriptionHandler?.handleSessionReplaced()
     this.initServices()
+    this.subscriptionHandler?.restartPublishLoop()
     this.logger.info('Session refreshed.')
   }
 
@@ -536,11 +543,8 @@ export class Client {
    * returning `ServerStateEnum.Shutdown` or via a subscription `StatusChangeNotification`
    * with status `BadShutdown` / `BadServerHalted`.
    *
-   * Reads `Server/ServerStatus/EstimatedReturnTime` (ns=0, i=2992) to decide how long to
-   * wait before reconnecting (Base Info Client Estimated Return Time conformance unit).
-   * Falls back to `configuration.shutdownReconnectDelayMs` when the read fails or the
-   * attributed service is not yet available.  Fires `onPermanentShutdown` and suppresses the
-   * reconnect when the server sends `MinDateTime`.
+   * Reads `Server/EstimatedReturnTime` to decide how long to wait before reconnecting (Base Info
+   * Client Estimated Return Time conformance unit), see {@link computeReconnectDelayMs}.
    *
    * Until then, the client only connects if the application sends a request (OPC UA Part 5,
    * Section 12.6). A second detection while the reconnect is pending is silently ignored —
@@ -559,15 +563,6 @@ export class Client {
       // In the meantime, disconnect() or connect() may have been called, or a request may have
       // restored the connection.
       if (attempts.stopReason || !this.shutdownReconnectPending) return
-      if (delayMs === null) {
-        this.logger.warn(
-          'Server indicated it will not restart (MinDateTime). Firing onPermanentShutdown.',
-        )
-        this.giveUp(new Error('The server announced that it will not restart'))
-        // Called last, since it may call connect().
-        callApplication('onPermanentShutdown', () => this.onPermanentShutdown?.())
-        return
-      }
       this.logger.warn(`Scheduling reconnect in ${delayMs} ms...`)
       this.scheduleReconnect(delayMs)
     })
@@ -672,16 +667,15 @@ export class Client {
   }
 
   /**
-   * Reads `Server/ServerStatus/EstimatedReturnTime` (ns=0, i=2992) and returns the reconnect
-   * delay in milliseconds (Base Info Client Estimated Return Time — OPC UA Part 5, §12.6):
+   * Reads `Server/EstimatedReturnTime` and returns the reconnect delay in milliseconds (Base Info
+   * Client Estimated Return Time — OPC UA Part 5, §6.3.1):
    *
-   * - Valid future `DateTime` → delay = `estimatedReturnTime − now`, clamped to at least
-   *   `MIN_RECONNECT_DELAY_MS`.
-   * - Past `DateTime` (server should already be available) → `MIN_RECONNECT_DELAY_MS`.
-   * - OPC UA `MinDateTime` (server will not restart) → `null`.
-   * - Unreadable / unavailable → falls back to `configuration.shutdownReconnectDelayMs`.
+   * - Future time → the time until then.
+   * - Past time (the server should already be available) → `configuration.minReconnectDelayMs`.
+   * - `MinDateTime` (the server knows no estimate, §9.4), or the property cannot be read →
+   *   `configuration.shutdownReconnectDelayMs`.
    */
-  private async computeReconnectDelayMs(): Promise<number | null> {
+  private async computeReconnectDelayMs(): Promise<number> {
     if (!this.attributeService) {
       return this.configuration.shutdownReconnectDelayMs
     }
@@ -692,8 +686,7 @@ export class Client {
       const estimatedReturnTime = variant?.value
       if (estimatedReturnTime instanceof Date && !isNaN(estimatedReturnTime.getTime())) {
         if (estimatedReturnTime.getTime() <= OPC_UA_MIN_DATE_TIME_MS) {
-          // MinDateTime: server will not restart.
-          return null
+          return this.configuration.shutdownReconnectDelayMs
         }
         const delayMs = estimatedReturnTime.getTime() - Date.now()
         if (delayMs > 0) {
@@ -818,13 +811,13 @@ export class Client {
    */
   private establishSession(
     attempts: ConnectionAttempts,
-    { ws, sc }: TransportConnection,
+    { transport, sc }: TransportConnection,
     previous?: Session,
   ): Promise<void> {
     return this.trackSession(
       (async () => {
         // Without a channel, everything below fails at once instead of waiting for the server.
-        const ignoreAbort = attempts.onAbort(() => closeTransportConnection({ ws, sc }, attempts))
+        const ignoreAbort = attempts.onAbort(() => closeTransportConnection({ transport, sc }, attempts))
         try {
           const sessionHandler = new SessionHandler(
             sc,
@@ -838,14 +831,13 @@ export class Client {
           this.session = session
           this.secureChannel = sc
           this.secureChannelFacade = sc
-          this.ws = ws
+          this.transport = transport
           if (session.getAuthToken() !== previous?.getAuthToken()) {
-            // The subscriptions belong to the previous Session, and the client cannot transfer them.
-            this.subscriptionHandler?.dropLostSubscriptions(new Error(SESSION_REPLACED_MESSAGE))
+            this.subscriptionHandler?.handleSessionReplaced()
           }
         } catch (error) {
           // Do not keep a channel to a server whose identity could not be verified.
-          closeTransportConnection({ ws, sc }, attempts)
+          closeTransportConnection({ transport, sc }, attempts)
           throw error
         } finally {
           ignoreAbort()
@@ -1012,8 +1004,8 @@ export class Client {
   }
 
   /**
-   * Builds the full WebSocket → TCP → SecureChannel pipeline and returns the
-   * two objects needed to drive it: the raw WebSocket facade (for teardown)
+   * Builds the full transport → SecureChannel pipeline and returns the
+   * two objects needed to drive it: the transport (for teardown)
    * and the SecureChannelFacade (for service requests/session management).
    *
    * @param attempts - Limits the attempts if the server rejects the Hello message.
@@ -1023,7 +1015,7 @@ export class Client {
     attempts: ConnectionAttempts,
     security = ChannelSecurity.none,
   ): Promise<TransportConnection> {
-    const { ws, sc } = await attempts.run(() =>
+    const { transport, sc } = await attempts.run(() =>
       openTransportConnection(this.endpointUrl, this.configuration, security, attempts),
     )
 
@@ -1032,12 +1024,12 @@ export class Client {
       await attempts.waitFor(sc.openSecureChannel());
       attempts.throwIfStopped();
     } catch (error) {
-      closeTransportConnection({ ws, sc }, attempts);
+      closeTransportConnection({ transport, sc }, attempts);
       throw error;
     }
     this.logger.debug("Secure channel established.");
 
-    return { ws, sc };
+    return { transport, sc };
   }
 
   /**
@@ -1097,16 +1089,16 @@ export class Client {
   /**
    * Makes the client forget its channel.
    *
-   * @returns Closes the channel and the WebSocket, which may already be dead.
+   * @returns Closes the channel and the connection, which may already be dead.
    */
   private detachChannel(attempts: ConnectionAttempts): () => void {
-    const { secureChannelFacade: sc, ws } = this
+    const { secureChannelFacade: sc, transport } = this
     this.sessionHandler = undefined
     this.secureChannelFacade = undefined
     this.secureChannel = undefined
-    this.ws = undefined
+    this.transport = undefined
     return () => {
-      if (sc && ws) closeTransportConnection({ ws, sc }, attempts)
+      if (sc && transport) closeTransportConnection({ transport, sc }, attempts)
     }
   }
 
@@ -1116,7 +1108,7 @@ export class Client {
    * Sequence per OPC UA Part 4, Section 5.7.4:
    * 1. CloseSession (deleteSubscriptions=true) so the server frees all resources.
    * 2. Close the SecureChannel, which cancels the pending token-renewal timer.
-   * 3. Close the WebSocket transport.
+   * 3. Close the transport.
    *
    * CloseSession errors are swallowed so transport teardown always completes even
    * when the session has already expired on the server side.
@@ -1224,7 +1216,7 @@ export class Client {
     const requestHandle = nextRequestHandle()
     const promise = this.withSessionRefresh(async () => {
       const result = await this.attributeService!.ReadValue(ids, 0, undefined, options?.returnDiagnostics, requestHandle)
-      return result.map(r => new ReadValueResult(r.value, r.statusCode, r.diagnosticInfo))
+      return result.map(r => new ReadValueResult(r.value, r.statusCode, r.diagnosticInfo, r.diagnostics))
     }, { isRepeatable: true })
     return Object.assign(promise, { requestHandle })
   }
@@ -1295,7 +1287,7 @@ export class Client {
 
       const responses = await this.methodService!.call([request], options?.returnDiagnostics, requestHandle)
       const response = responses[0]
-      return new CallMethodResult(response.value, response.statusCode, response.diagnosticInfo)
+      return new CallMethodResult(response.value, response.statusCode, response.diagnosticInfo, response.diagnostics)
     })
     return Object.assign(promise, { requestHandle })
   }
@@ -1312,6 +1304,9 @@ export class Client {
    * @param recursive - When true, recursively follows HierarchicalReferences.
    * @param options - Request options (e.g. `returnDiagnostics`).
    * @returns A promise resolving to the list of referenced nodes, with `requestHandle` available synchronously.
+   *   Servers leave out nodes that the user may not see.
+   * @throws {ServiceError} If the starting node cannot be browsed, e.g. with `BadNodeIdUnknown` or
+   *   `BadUserAccessDenied`. Nodes below it that cannot be browsed are only listed.
    */
   browse(
     nodeId: NodeId,
@@ -1324,6 +1319,29 @@ export class Client {
       return this.browseRecursive(nodeId, recursive, visited, options?.returnDiagnostics ?? 0, requestHandle)
     }, { isRepeatable: true })
     return Object.assign(promise, { requestHandle })
+  }
+
+  /**
+   * Reads what the current user may do with a Node, to adapt a user interface for example. It can
+   * change after {@link impersonate}. Only the result of a request tells for sure if it is allowed.
+   *
+   * If the Node has no own permissions, the result contains the defaults of its namespace.
+   *
+   * @example
+   * ```ts
+   * const { userPermissions } = await client.getPermissions(nodeId)
+   * // Servers without permissions do not publish any.
+   * const canWrite = userPermissions === undefined || (userPermissions & PermissionFlags.Write) !== 0
+   * ```
+   *
+   * @throws {ServiceError} If the Node is unknown, or the user may not see it
+   * @see OPC UA Part 3 §5.2.9 to §5.2.11
+   */
+  getPermissions(nodeId: NodeId): Promise<NodePermissions> {
+    return this.withSessionRefresh(
+      () => new PermissionReader(this.attributeService!, this.browseService!).read(nodeId),
+      { isRepeatable: true },
+    )
   }
 
   private async browseRecursive(
@@ -1349,6 +1367,11 @@ export class Client {
 
     const browseResults = await this.browseService!.browse([description], returnDiagnostics, requestHandle);
     const browseResult = browseResults[0];
+    if (isBad(browseResult?.statusCode) && visited.size > 1) {
+      this.logger.debug(`Skipping ${nodeId.toString()}: ${StatusCodeToString(browseResult.statusCode)}`)
+      return []
+    }
+    checkBrowseResult(nodeId, browseResult?.statusCode)
     const allReferences = [...(browseResult.references ?? [])];
 
     let continuationPoint = browseResult.continuationPoint;
@@ -1356,6 +1379,8 @@ export class Client {
       const nextResults = await this.browseService!
         .browseNext([continuationPoint], false, returnDiagnostics);
       const nextResult = nextResults[0];
+      // Otherwise, the list would look complete.
+      checkBrowseResult(nodeId, nextResult?.statusCode)
       allReferences.push(...(nextResult.references ?? []));
       continuationPoint = nextResult.continuationPoint;
     }
@@ -1406,13 +1431,16 @@ export class Client {
    * Client Multiple conformance unit). All Subscriptions on a session share a single
    * Publish pipeline (Publish is a per-Session service, not per-Subscription).
    *
+   * Nodes that the server refuses to monitor do not make the call fail. They are listed in
+   * `failedItems` of the returned handle.
+   *
    * @returns A handle with the server-assigned ID and revised settings.
    * @throws {RequestAbandonedError} If the connection was lost before the server answered. The client
    *   does not repeat the request, as the server may have created the Subscription.
    */
   async subscribe(
     ids: NodeId[],
-    callback: (data: { id: NodeId; value: unknown }[]) => void,
+    callback: ValueSubscriptionCallback,
     options?: SubscriptionOptions
   ): Promise<Subscription> {
     if (!this.subscriptionHandler) {
@@ -1633,5 +1661,15 @@ export class Client {
     this.reconnectDelay = new ReconnectDelay(configuration);
     initLoggerProvider(configuration.loggerFactory);
     this.logger = getLogger("Client");
+  }
+}
+
+function isBad(statusCode: number | undefined): boolean {
+  return statusCode !== undefined && (statusCode & 0x8000_0000) !== 0
+}
+
+function checkBrowseResult(nodeId: NodeId, statusCode: number | undefined): void {
+  if (statusCode !== undefined && isBad(statusCode)) {
+    throw new ServiceError(`Browsing ${nodeId.toString()} failed: ${StatusCodeToString(statusCode)}`, statusCode)
   }
 }

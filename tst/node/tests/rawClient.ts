@@ -3,12 +3,11 @@
  *
  * Gives tests direct access to service requests and responses that the public `opcjs-client` API
  * hides (e.g. `timestampsToReturn`, or individual Publish requests and acknowledgements).
- * Uses the same transport as `opcjs-client` (`WebSocketFascade` on the global `WebSocket`), so it
- * works against every RefServer, in Node.js and in the browser.
+ * Uses the same transports as `opcjs-client` (TCP, or the global `WebSocket`), so it works against
+ * every RefServer, in Node.js and in the browser.
  *
  * Pipeline:
- *   WebSocketFascade
- *     → WebSocketReadableStream / WebSocketWritableStream
+ *   MessageTransport (TCP or WebSocket)
  *     → TcpMessageDecoupler → TcpConnectionHandler (Hello/Ack)
  *     → SecureChannel decode/encode stack
  *     → SecureChannelFacade (issueServiceRequest)
@@ -28,6 +27,7 @@ import {
   CreateSessionResponse,
   CreateSubscriptionRequest,
   CreateSubscriptionResponse,
+  createClientTransport,
   DataValue,
   Decoder,
   DeleteSubscriptionsRequest,
@@ -38,6 +38,7 @@ import {
   MonitoredItemCreateRequest,
   MonitoringModeEnum,
   MonitoringParameters,
+  type MessageTransport,
   NodeId,
   PublishRequest,
   PublishResponse,
@@ -55,17 +56,20 @@ import {
   SecureChannelTypeDecoder,
   SecureChannelTypeEncoder,
   ServiceError,
+  SetMonitoringModeRequest,
+  SetMonitoringModeResponse,
+  SetTriggeringRequest,
+  SetTriggeringResponse,
   SignatureData,
   StatusCode,
   SubscriptionAcknowledgement,
+  TransferSubscriptionsRequest,
+  TransferSubscriptionsResponse,
   TimestampsToReturnEnum,
   TcpConnectionHandler,
   TcpMessageDecoupler,
   TcpMessageInjector,
   UserTokenTypeEnum,
-  WebSocketFascade,
-  WebSocketReadableStream,
-  WebSocketWritableStream,
   registerBinaryDecoders,
   registerEncoders,
   registerTypeDecoders,
@@ -102,11 +106,21 @@ function makeRequestHeader(authToken?: NodeId): RequestHeader {
   return h
 }
 
+/** A monitored item; what is not given has the default of {@link RawClient.createMonitoredItems}. */
+export type ItemToMonitor = {
+  nodeId: NodeId
+  clientHandle: number
+  attributeId?: number
+  mode?: MonitoringModeEnum
+  queueSize?: number
+  discardOldest?: boolean
+}
+
 // ── RawClient ────────────────────────────────────────────────────────────────
 
 export class RawClient {
   private sc?: SecureChannelFacade
-  private ws?: WebSocketFascade
+  private transport?: MessageTransport
   private authToken?: NodeId
   private ownSessionId?: NodeId
   private anonymousPolicyId = 'anonymous'
@@ -129,7 +143,7 @@ export class RawClient {
   }
 
   /**
-   * Opens the WebSocket transport, performs the OPC UA Hello/Ack handshake,
+   * Opens the transport, performs the OPC UA Hello/Ack handshake,
    * opens a SecureChannel, then creates and activates an anonymous session.
    *
    * @param options.activate - `false` leaves it to the test to activate the session.
@@ -137,12 +151,10 @@ export class RawClient {
   async connect(endpointUrl: string, { activate = true } = {}): Promise<void> {
     const { encoder, decoder } = makeCodecs()
 
-    // ── 1. WebSocket transport ─────────────────────────────────────────────
-    const ws = new WebSocketFascade({ endpoint: endpointUrl })
-    this.ws = ws
-    const readable = new WebSocketReadableStream(ws, 1000)
-    const writable = new WebSocketWritableStream(ws)
-    await ws.connect()
+    // ── 1. Transport ───────────────────────────────────────────────────────
+    const { transport, connect } = createClientTransport(endpointUrl)
+    this.transport = transport
+    await connect()
 
     // ── 2. SecureChannel pipeline ─────────────────────────────────────────
     const scContext = new SecureChannelContext(endpointUrl)
@@ -160,7 +172,7 @@ export class RawClient {
     const scMsgEncoder = new SecureChannelMessageEncoder(scContext)
 
     // inbound
-    readable
+    transport.readable
       .pipeThrough(tcpDecoupler)
       .pipeTo(scMsgDecoder.writable)
     scMsgDecoder.readable.pipeTo(scChunkReader.writable)
@@ -170,7 +182,7 @@ export class RawClient {
     scTypeEncoder.readable.pipeTo(scChunkWriter.writable)
     scChunkWriter.readable.pipeTo(scMsgEncoder.writable)
     scMsgEncoder.readable.pipeTo(tcpInjector.writable)
-    tcpInjector.readable.pipeTo(writable)
+    tcpInjector.readable.pipeTo(transport.writable)
 
     this.sc = new SecureChannelFacade(scContext, scTypeDecoder, scTypeEncoder)
 
@@ -264,12 +276,12 @@ export class RawClient {
   async read(
     nodeIds: NodeId[],
     timestampsToReturn = TimestampsToReturnEnum.Source,
-    opts?: { indexRange?: string; maxAge?: number },
+    opts?: { indexRange?: string; maxAge?: number; attributeId?: number },
   ): Promise<DataValue[]> {
     const nodesToRead = nodeIds.map(nid => {
       const rvi = new ReadValueId()
       rvi.nodeId = nid
-      rvi.attributeId = 13 // Value
+      rvi.attributeId = opts?.attributeId ?? 13 // Value
       rvi.indexRange = opts?.indexRange ?? ''
       rvi.dataEncoding = new QualifiedName(0, '')
       return rvi
@@ -318,7 +330,8 @@ export class RawClient {
    */
   async createMonitoredItems(
     subscriptionId: number,
-    items: { nodeId: NodeId; clientHandle: number; attributeId?: number }[],
+    items: ItemToMonitor[],
+    timestampsToReturn = TimestampsToReturnEnum.Source,
   ): Promise<CreateMonitoredItemsResponse> {
     const itemsToCreate = items.map(it => {
       const rvi = new ReadValueId()
@@ -331,12 +344,12 @@ export class RawClient {
       params.clientHandle = it.clientHandle
       params.samplingInterval = 50
       params.filter = ExtensionObject.newEmpty()
-      params.queueSize = 1
-      params.discardOldest = true
+      params.queueSize = it.queueSize ?? 1
+      params.discardOldest = it.discardOldest ?? true
 
       const mic = new MonitoredItemCreateRequest()
       mic.itemToMonitor = rvi
-      mic.monitoringMode = MonitoringModeEnum.Reporting
+      mic.monitoringMode = it.mode ?? MonitoringModeEnum.Reporting
       mic.requestedParameters = params
       return mic
     })
@@ -344,9 +357,39 @@ export class RawClient {
     const req = new CreateMonitoredItemsRequest()
     req.requestHeader = makeRequestHeader(this.authToken)
     req.subscriptionId = subscriptionId
-    req.timestampsToReturn = TimestampsToReturnEnum.Source
+    req.timestampsToReturn = timestampsToReturn
     req.itemsToCreate = itemsToCreate
     return await this.sc!.issueServiceRequest(req) as CreateMonitoredItemsResponse
+  }
+
+  /** Sets the monitoring mode of the given items. */
+  async setMonitoringMode(
+    subscriptionId: number,
+    monitoringMode: MonitoringModeEnum,
+    monitoredItemIds: number[],
+  ): Promise<SetMonitoringModeResponse> {
+    const req = new SetMonitoringModeRequest()
+    req.requestHeader = makeRequestHeader(this.authToken)
+    req.subscriptionId = subscriptionId
+    req.monitoringMode = monitoringMode
+    req.monitoredItemIds = monitoredItemIds
+    return await this.sc!.issueServiceRequest(req) as SetMonitoringModeResponse
+  }
+
+  /** Adds and removes triggering links. */
+  async setTriggering(
+    subscriptionId: number,
+    triggeringItemId: number,
+    linksToAdd: number[],
+    linksToRemove: number[] = [],
+  ): Promise<SetTriggeringResponse> {
+    const req = new SetTriggeringRequest()
+    req.requestHeader = makeRequestHeader(this.authToken)
+    req.subscriptionId = subscriptionId
+    req.triggeringItemId = triggeringItemId
+    req.linksToAdd = linksToAdd
+    req.linksToRemove = linksToRemove
+    return await this.sc!.issueServiceRequest(req) as SetTriggeringResponse
   }
 
   /**
@@ -370,6 +413,15 @@ export class RawClient {
     req.requestHeader = makeRequestHeader(this.authToken)
     req.subscriptionIds = subscriptionIds
     return await this.sc!.issueServiceRequest(req) as DeleteSubscriptionsResponse
+  }
+
+  /** Moves subscriptions of other Sessions to this one. */
+  async transferSubscriptions(subscriptionIds: number[], sendInitialValues = false): Promise<TransferSubscriptionsResponse> {
+    const req = new TransferSubscriptionsRequest()
+    req.requestHeader = makeRequestHeader(this.authToken)
+    req.subscriptionIds = subscriptionIds
+    req.sendInitialValues = sendInitialValues
+    return await this.sc!.issueServiceRequest(req) as TransferSubscriptionsResponse
   }
 
   /** Closes the Session with the current {@link authenticationToken}, but not the connection. */
@@ -396,9 +448,9 @@ export class RawClient {
       }
     }
     // An open channel closes the socket itself, after it has told the server.
-    if (!this.sc?.close()) this.ws?.close()
+    if (!this.sc?.close()) this.transport?.close()
     this.sc = undefined
-    this.ws = undefined
+    this.transport = undefined
     this.authToken = undefined
     this.ownSessionId = undefined
   }

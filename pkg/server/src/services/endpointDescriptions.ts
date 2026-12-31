@@ -19,21 +19,21 @@ import type {
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
 import { loadPasswordIdentity, makeUserTokenPolicies } from '../security/userTokenPolicies.js'
-import { TRANSPORT_PROFILE_WS } from './constants.js'
+import { TRANSPORT_PROFILE_TCP, TRANSPORT_PROFILE_WS } from './constants.js'
 
 /** Describes this server (OPC UA Part 4 §7.2). */
 export function makeApplicationDescription(
   config: ConfigurationServer,
-  endpointUrl: string,
+  endpointUrls: readonly string[],
 ): ApplicationDescription {
   const desc = new ApplicationDescription()
   desc.applicationUri = config.applicationUri
-  desc.productUri = config.applicationUri
+  desc.productUri = config.productUri
   desc.applicationName = new LocalizedText('en', config.productName)
   desc.applicationType = ApplicationTypeEnum.Server
   desc.gatewayServerUri = null
   desc.discoveryProfileUri = null
-  desc.discoveryUrls = [endpointUrl]
+  desc.discoveryUrls = [...endpointUrls]
   return desc
 }
 
@@ -94,13 +94,17 @@ async function tryLoadPasswordIdentity(
 /**
  * Describes every endpoint of this server (OPC UA Part 4 §7.14). GetEndpoints and CreateSession
  * have to return the same list, as clients compare them to detect manipulated discovery responses.
+ *
+ * @param endpointUrls - One URL per transport; each has endpoints for all SecurityPolicies
  */
 export async function makeEndpointDescriptions(
   config: ConfigurationServer,
-  endpointUrl: string,
+  endpointUrls: readonly string[],
 ): Promise<EndpointDescription[]> {
   const passwordIdentity = await tryLoadPasswordIdentity(config)
+  const server = makeApplicationDescription(config, endpointUrls)
   const makeEndpoint = (
+    endpointUrl: string,
     securityPolicyUri: string,
     securityMode: MessageSecurityModeEnum,
     securityLevel: number,
@@ -108,7 +112,7 @@ export async function makeEndpointDescriptions(
   ): EndpointDescription => {
     const endpoint = new EndpointDescription()
     endpoint.endpointUrl = endpointUrl
-    endpoint.server = makeApplicationDescription(config, endpointUrl)
+    endpoint.server = server
     endpoint.serverCertificate = serverCertificate
     endpoint.securityMode = securityMode
     endpoint.securityPolicyUri = securityPolicyUri
@@ -117,30 +121,33 @@ export async function makeEndpointDescriptions(
       { policyUri: securityPolicyUri, mode: securityMode },
       passwordIdentity !== undefined,
     )
-    endpoint.transportProfileUri = TRANSPORT_PROFILE_WS
+    endpoint.transportProfileUri = endpointUrl.startsWith('opc.tcp:') ? TRANSPORT_PROFILE_TCP : TRANSPORT_PROFILE_WS
     endpoint.securityLevel = securityLevel
     return endpoint
   }
 
-  const unsecured = config.allowSecurityPolicyNone
-    ? [
-        makeEndpoint(
-          SECURITY_POLICY_NONE_URI,
-          MessageSecurityModeEnum.None,
-          0,
-          // Clients encrypt passwords for this certificate.
-          passwordIdentity?.certificate ?? null,
-        ),
-      ]
-    : []
   const policies = config.certificateStore ? await findSecuredPolicies(config.certificateStore) : []
-  const secured = policies.flatMap(({ policy, identity }) =>
-    SECURED_MODES.map((mode) => {
-      const isEncrypted = mode === MessageSecurityModeEnum.SignAndEncrypt
-      const level = policy.securityLevel + (isEncrypted ? ENCRYPTION_SECURITY_LEVEL : 0)
-      return makeEndpoint(policy.uri, mode, level, identity.certificate)
-    }),
-  )
+  const endpoints = endpointUrls.flatMap((endpointUrl) => [
+    ...(config.allowSecurityPolicyNone
+      ? [
+          makeEndpoint(
+            endpointUrl,
+            SECURITY_POLICY_NONE_URI,
+            MessageSecurityModeEnum.None,
+            0,
+            // Clients encrypt passwords for this certificate.
+            passwordIdentity?.certificate ?? null,
+          ),
+        ]
+      : []),
+    ...policies.flatMap(({ policy, identity }) =>
+      SECURED_MODES.map((mode) => {
+        const isEncrypted = mode === MessageSecurityModeEnum.SignAndEncrypt
+        const level = policy.securityLevel + (isEncrypted ? ENCRYPTION_SECURITY_LEVEL : 0)
+        return makeEndpoint(endpointUrl, policy.uri, mode, level, identity.certificate)
+      }),
+    ),
+  ])
   // Nobody could log in on an endpoint without any UserTokenPolicy.
-  return [...unsecured, ...secured].filter(({ userIdentityTokens }) => userIdentityTokens.length > 0)
+  return endpoints.filter(({ userIdentityTokens }) => userIdentityTokens.length > 0)
 }

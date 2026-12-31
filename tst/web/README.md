@@ -12,7 +12,8 @@ no UI; `npm test` launches the browser, runs the specs and exits.
   (raw TCP / HTTP without CORS headers, unreachable from a page) are driven
   through Vitest browser commands executed in Node, like the proxy that loses connections and the relay in
   `busyEndpoint.ts`, and the `wss://` → `ws://`
-  downgrade wraps the browser's native `WebSocket`.
+  downgrade wraps the browser's native `WebSocket`. It also turns off the suites of `tcp.ts`, as browsers
+  have no TCP sockets.
 - `tlsClientCertificate.ts` — `uaNet1/RefServer`'s Kestrel `wss://` listener
   requests an (optional) TLS client certificate (`uaNet2` does not); Chromium cancels a WebSocket
   opening handshake when that happens and no certificate gets selected, so

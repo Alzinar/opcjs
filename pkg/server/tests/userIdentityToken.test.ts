@@ -78,7 +78,7 @@ function createAnonymousToken(): ExtensionObject {
 beforeEach(async () => {
   configuration = ConfigurationServer.getSimple('TestServer', 'test')
   const sessionManager = new SessionManager(configuration)
-  const sessionService = new SessionService(sessionManager, configuration, 'opc.wss://localhost/opcua')
+  const sessionService = new SessionService(sessionManager, configuration, ['opc.wss://localhost/opcua'])
   const unused = undefined as never
   dispatcher = new ServiceDispatcher(sessionManager, sessionService, unused, unused, unused, unused, unused)
 
@@ -141,7 +141,7 @@ it('logs why a token was refused, but not its content', async () => {
   token.password = new TextEncoder().encode('secret')
   token.encryptionAlgorithm = null
   const malformed = new TextEncoder().encode('secret')
-  const service = new SessionService(new SessionManager(configuration), configuration, 'opc.wss://localhost/opcua')
+  const service = new SessionService(new SessionManager(configuration), configuration, ['opc.wss://localhost/opcua'])
   const session = await service.createSession(new CreateSessionRequest(), 1)
 
   for (const userIdentityToken of [

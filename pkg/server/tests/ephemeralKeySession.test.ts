@@ -100,7 +100,7 @@ describe.each(CASES)('$keyType: $uri', ({ uri, keyType }) => {
       certificateStore: serverStore,
     })
     manager = new SessionManager(config)
-    service = new SessionService(manager, config, ENDPOINT_URL)
+    service = new SessionService(manager, config, [ENDPOINT_URL])
     return () => manager.closeAllSessions()
   })
 
@@ -162,7 +162,7 @@ describe.each(CASES)('$keyType: $uri', ({ uri, keyType }) => {
   }
 
   it('is offered with the certificate for its kind of key', async () => {
-    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
 
     const offered = endpoints.filter((endpoint) => endpoint.securityPolicyUri === uri)
     expect(offered.map((endpoint) => endpoint.securityMode)).toEqual([

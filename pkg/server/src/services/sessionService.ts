@@ -24,6 +24,7 @@ import {
 import type { EphemeralKeyPair, ExtensionObject, ILogger, RequestHeader, ServiceFault } from 'opcjs-base'
 
 import type { ConfigurationServer } from '../configuration/configurationServer.js'
+import type { ServerDiagnostics } from '../diagnostics/serverDiagnostics.js'
 import { AuthenticationError } from '../security/anonymousAuthenticator.js'
 import { isUserNameToken } from '../security/userAuthenticator.js'
 import { SessionError } from '../sessions/sessionManager.js'
@@ -44,15 +45,16 @@ export class SessionService {
   constructor(
     private readonly sessionManager: SessionManager,
     private readonly config: ConfigurationServer,
-    private endpointUrl: string,
+    private endpointUrls: readonly string[],
     private readonly subscriptionManager?: SubscriptionManager,
+    private readonly diagnostics?: ServerDiagnostics,
   ) {
     this.logger = getLogger('services.SessionService')
   }
 
-  /** Updates the endpoint URL after the listener has bound to an OS-assigned port. */
-  updateEndpointUrl(url: string): void {
-    this.endpointUrl = url
+  /** Updates the endpoint URLs after the listeners have bound to OS-assigned ports. */
+  updateEndpointUrls(urls: readonly string[]): void {
+    this.endpointUrls = urls
   }
 
   /**
@@ -101,7 +103,7 @@ export class SessionService {
     const additionalHeader = isKeyAllowed
       ? newKey?.additionalHeader
       : createEphemeralKeyError(StatusCode.BadSecurityPolicyRejected)
-    const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrl)
+    const serverEndpoints = await makeEndpointDescriptions(this.config, this.endpointUrls)
 
     // Created last, so that a failure above does not leave an unusable session behind.
     const session = this.sessionManager.createSession(
@@ -109,8 +111,10 @@ export class SessionService {
       request.requestedSessionTimeout ?? this.config.maxSessionTimeoutMs,
       security,
       nonces,
+      request.clientDescription?.applicationUri ?? '',
     )
     session.ephemeralKey = newKey?.keyPair
+    this.diagnostics?.onSessionCreated(session, request)
 
     const response = new CreateSessionResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
@@ -190,7 +194,9 @@ export class SessionService {
         security,
         clientAddress,
       )
+      this.subscriptionManager?.onChannelChanged(authToken, channelId)
       session.ephemeralKey = newKey?.keyPair ?? session.ephemeralKey
+      this.diagnostics?.onSessionActivated(session, request)
 
       const response = new ActivateSessionResponse()
       response.responseHeader = makeResponseHeader(requestHandle)
@@ -225,9 +231,7 @@ export class SessionService {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const authToken = request.requestHeader?.authenticationToken ?? new NodeId()
 
-    if (request.deleteSubscriptions) {
-      this.subscriptionManager?.deleteSubscriptionsOfSession(authToken)
-    }
+    this.subscriptionManager?.endSession(authToken, { deleteSubscriptions: request.deleteSubscriptions })
     this.sessionManager.closeSession(authToken)
 
     const response = new CloseSessionResponse()

@@ -34,6 +34,7 @@ import {
   SetMonitoringModeRequest,
   TimestampsToReturnEnum,
 } from 'opcjs-base'
+import { makeOwner } from './subscriptionOwner.js'
 
 function makeRequestHeader(authToken?: NodeId): RequestHeader {
   const h = new RequestHeader()
@@ -65,7 +66,7 @@ describe('SubscriptionManager.createSubscription', () => {
     const auth = makeAuthToken()
 
     const a = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 10,
@@ -74,7 +75,7 @@ describe('SubscriptionManager.createSubscription', () => {
       priority: 1,
     })
     const b = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 10,
@@ -97,7 +98,7 @@ describe('SubscriptionManager.createSubscription', () => {
     const auth = makeAuthToken()
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 1,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 10,
@@ -111,14 +112,14 @@ describe('SubscriptionManager.createSubscription', () => {
   })
 })
 
-describe('SubscriptionManager.deleteSubscriptionsOfSession', () => {
+describe('SubscriptionManager.endSession', () => {
   it('deletes only the subscriptions of the given session', () => {
     const { manager } = makeStack()
     const auth1 = makeAuthToken()
     const auth2 = makeAuthToken()
 
     manager.createSubscription({
-      ownerAuthToken: auth1,
+      owner: makeOwner(auth1),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 10,
@@ -127,7 +128,7 @@ describe('SubscriptionManager.deleteSubscriptionsOfSession', () => {
       priority: 1,
     })
     manager.createSubscription({
-      ownerAuthToken: auth2,
+      owner: makeOwner(auth2),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 10,
@@ -137,9 +138,9 @@ describe('SubscriptionManager.deleteSubscriptionsOfSession', () => {
     })
 
     expect(manager.count).toBe(2)
-    manager.deleteSubscriptionsOfSession(auth1)
+    manager.endSession(auth1, { deleteSubscriptions: true })
     expect(manager.count).toBe(1)
-    manager.deleteSubscriptionsOfSession(auth2)
+    manager.endSession(auth2, { deleteSubscriptions: true })
     expect(manager.count).toBe(0)
   })
 })
@@ -185,6 +186,7 @@ describe('SubscriptionService.publish', () => {
       authenticationToken: auth,
       clientNonce: new Uint8Array(0),
       serverNonce: new Uint8Array(32),
+      clientApplicationUri: '',
       security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
@@ -193,6 +195,7 @@ describe('SubscriptionService.publish', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
     const createRes = subscriptionSvc.createSubscription(createReq, session)
     expect(createRes.responseHeader?.serviceResult).toBe(StatusCode.Good)
@@ -282,7 +285,7 @@ describe('SubscriptionService.republish', () => {
     const { manager, subscriptionSvc } = makeStack()
     const auth = makeAuthToken()
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 1000,
       requestedMaxKeepAliveCount: 1000,
       requestedLifetimeCount: 3000,
@@ -310,7 +313,7 @@ describe('SubscriptionService.republish', () => {
     addressSpace.addVariable(nodeId, 'RepublishVar', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 50,
       requestedMaxKeepAliveCount: 100,
       requestedLifetimeCount: 1000,
@@ -390,7 +393,7 @@ describe('SubscriptionService.modifySubscription', () => {
     // Long interval — a pending Publish request would not resolve for a long
     // time unless the timer is re-armed by ModifySubscription.
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 60_000,
       requestedMaxKeepAliveCount: 1000,
       requestedLifetimeCount: 3000,
@@ -451,7 +454,7 @@ describe('MonitoredItemService.createMonitoredItems', () => {
     addressSpace.addVariable(nodeId, 'X', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(42)))
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 100,
@@ -495,7 +498,7 @@ describe('MonitoredItemService.createMonitoredItems', () => {
     const { manager, monitoredItemSvc } = makeStack()
     const auth = makeAuthToken()
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 100,
@@ -589,7 +592,7 @@ describe('MonitoredItemService.modifyMonitoredItems', () => {
     addressSpace.addVariable(nodeId, 'ModifyX', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 100,
@@ -657,7 +660,7 @@ describe('MonitoredItemService.setMonitoringMode', () => {
     const variable = addressSpace.addVariable(nodeId, 'ModeX', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 30,
       requestedMaxKeepAliveCount: 3,
       requestedLifetimeCount: 3000,
@@ -717,7 +720,7 @@ describe('MonitoredItem IndexRange (Monitor Value Change V2)', () => {
     )
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 50,
       requestedMaxKeepAliveCount: 1000,
       requestedLifetimeCount: 3000,
@@ -752,7 +755,7 @@ describe('MonitoredItem IndexRange (Monitor Value Change V2)', () => {
     addressSpace.addVariable(nodeId, 'Y', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 100,
@@ -777,7 +780,7 @@ describe('Subscription Publish Basic / PublishRequest Queue Overflow', () => {
     const auth = makeAuthToken()
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 30,
       requestedMaxKeepAliveCount: 2,
       requestedLifetimeCount: 100,
@@ -812,7 +815,7 @@ describe('Subscription Publish Basic / PublishRequest Queue Overflow', () => {
     // Very long interval/keep-alive so none of the parked requests resolve
     // naturally before the overflow is triggered.
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 60_000,
       requestedMaxKeepAliveCount: 100_000,
       requestedLifetimeCount: 300_000,
@@ -854,7 +857,7 @@ describe('Base Info SemanticChange Bit', () => {
     addressSpace.addVariable(nodeId, 'SemanticVar', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
 
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 30,
       requestedMaxKeepAliveCount: 1000,
       requestedLifetimeCount: 3000,
@@ -902,7 +905,7 @@ describe('a monitoring filter of an unknown type', () => {
     const nodeId = NodeId.newNumeric(1, 2200)
     addressSpace.addVariable(nodeId, 'FilterX', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(1)))
     const sub = manager.createSubscription({
-      ownerAuthToken: auth,
+      owner: makeOwner(auth),
       requestedPublishingInterval: 100,
       requestedMaxKeepAliveCount: 5,
       requestedLifetimeCount: 100,

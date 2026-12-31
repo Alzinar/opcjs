@@ -71,6 +71,8 @@ export async function verifyClientGivesUpReconnecting(endpointUrl: string, contr
     } finally {
         await control('RejectHello 0');
         await client.disconnect();
+        // The client could not close its Session, whose expiry would disturb later tests that count Sessions.
+        await control('CloseSessions');
     }
 }
 

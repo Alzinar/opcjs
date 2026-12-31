@@ -28,10 +28,11 @@ function getTokenPolicyUri({ policyUri }: ChannelSettings): string {
 /** Finds the endpoint with these settings, and checks how it demands to encrypt tokens of the given type. */
 async function discoverTokenEndpoint(
     client: Client,
+    endpointUrl: string,
     settings: ChannelSettings,
     tokenType: UserTokenTypeEnum,
 ): Promise<EndpointDescription> {
-    const endpoint = await discoverEndpoint(client, settings);
+    const endpoint = await discoverEndpoint(client, endpointUrl, settings);
     const tokenPolicy = endpoint.userIdentityTokens?.find((policy) => policy.tokenType === tokenType);
     expect(tokenPolicy?.securityPolicyUri).toBe(getTokenPolicyUri(settings));
     return endpoint;
@@ -39,7 +40,7 @@ async function discoverTokenEndpoint(
 
 /** Closes the connection of the client without closing its Session, as a network failure would. */
 function dropConnection(client: Client): void {
-    (client as unknown as { ws: { close(): void } }).ws.close();
+    (client as unknown as { transport: { close(): void } }).transport.close();
 }
 
 /** The server accepts `valid`, also after a reconnect, and rejects `invalid` with one of `statusCodes`. */
@@ -57,7 +58,7 @@ async function verifyIdentities(
         }, identity);
 
         const rejected = await createClient(invalid);
-        const endpoint = await discoverTokenEndpoint(rejected, settings, valid.getTokenType());
+        const endpoint = await discoverTokenEndpoint(rejected, endpointUrl, settings, valid.getTokenType());
         const rejection: unknown = await rejected.connect(endpoint).then(() => undefined, (error: unknown) => error);
         expect(rejection).toBeInstanceOf(ServiceError);
         expect(statusCodes).toContain((rejection as ServiceError).statusCode);

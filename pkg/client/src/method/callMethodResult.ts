@@ -1,4 +1,4 @@
-import type { DiagnosticInfo } from 'opcjs-base'
+import type { DiagnosticDetails, DiagnosticInfo } from 'opcjs-base'
 
 export class CallMethodResult {
     constructor(
@@ -6,5 +6,7 @@ export class CallMethodResult {
         public statusCode: number,
         /** Diagnostic info returned by the server when `returnDiagnostics` was set in the request options. */
         public diagnosticInfo?: DiagnosticInfo,
+        /** The same information with its texts. */
+        public diagnostics?: DiagnosticDetails,
     ) {}
 }

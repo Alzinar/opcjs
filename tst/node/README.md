@@ -28,6 +28,7 @@ npm run tsc             # type-check the tests
   [`ref/README.md`](../../ref/README.md#what-the-specs-cover) for the full table.
 - `tests/certificateStore.test.ts` — certificate management through the platform's
   default certificate store; needs no server.
+- `tests/tcp.ts` — suites for connections over `opc.tcp://`, used by all RefServer test files; not executed by `tst/web`.
 - `tests/securedChannels.ts` — assertions for secured channels, used by all RefServer test files.
 - `tests/clientTrust.ts`, `tests/encryptedSecrets.ts` — assertions for servers that only accept trusted
   clients, and for encrypted user tokens.
@@ -41,6 +42,6 @@ npm run tsc             # type-check the tests
 - `tests/rawClient.ts` — minimal protocol client for the session, attribute read and
   publish suites, which check details the public `opcjs-client` API hides.
 - `tests/platform.ts` — the Node.js-specific bits (file-system PKI location,
-  control-channel access, `wss://` → `ws://` downgrade for the opcjs RefServer, with the built-in WebSocket or the `ws` package).
+  control-channel access, `wss://` → `ws://` downgrade for servers without TLS, with the built-in WebSocket or the `ws` package).
   `tst/web` swaps in its own implementation of this module.
 

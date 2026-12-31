@@ -7,20 +7,21 @@ import {
   ModifySubscriptionRequest,
   ModifySubscriptionResponse,
   type NodeId,
-  NotificationMessage,
   PublishRequest,
-  PublishResponse,
+  type PublishResponse,
   RepublishRequest,
   RepublishResponse,
   SetPublishingModeRequest,
   SetPublishingModeResponse,
   StatusCode,
+  TransferSubscriptionsRequest,
+  TransferSubscriptionsResponse,
   getLogger,
 } from 'opcjs-base'
 
 import type { Session } from '../sessions/session.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
-import { reviseSubscriptionParameters } from '../subscription/subscription.js'
+import { makeEmptyMessage } from '../subscription/publishRequestQueue.js'
 import { makeResponseHeader } from './responseHeader.js'
 
 /**
@@ -32,6 +33,7 @@ import { makeResponseHeader } from './responseHeader.js'
  *  - Publish  (long-poll; returns a Promise that resolves when the server has
  *    a notification or keep-alive to send)
  *  - Republish (returns a retained NotificationMessage or `Bad_MessageNotAvailable`)
+ *  - TransferSubscriptions
  *
  * The service does not touch transport — all responses are returned to the
  * dispatcher which forwards them through the secure channel.
@@ -50,8 +52,17 @@ export class SubscriptionService {
     session: Session,
   ): CreateSubscriptionResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
+    if (!this.subscriptionManager.canCreateSubscription(session.authenticationToken)) {
+      const refusal = new CreateSubscriptionResponse()
+      refusal.responseHeader = makeResponseHeader(requestHandle, StatusCode.BadTooManySubscriptions)
+      refusal.subscriptionId = 0
+      refusal.revisedPublishingInterval = 0
+      refusal.revisedLifetimeCount = 0
+      refusal.revisedMaxKeepAliveCount = 0
+      return refusal
+    }
     const subscription = this.subscriptionManager.createSubscription({
-      ownerAuthToken: session.authenticationToken,
+      owner: session,
       requestedPublishingInterval: request.requestedPublishingInterval,
       requestedMaxKeepAliveCount: request.requestedMaxKeepAliveCount,
       requestedLifetimeCount: request.requestedLifetimeCount,
@@ -96,12 +107,16 @@ export class SubscriptionService {
       return response
     }
 
-    const revised = reviseSubscriptionParameters({
-      publishingInterval: request.requestedPublishingInterval,
-      maxKeepAliveCount: request.requestedMaxKeepAliveCount,
-      lifetimeCount: request.requestedLifetimeCount,
-    })
-    sub.modify(revised)
+    const revised = this.subscriptionManager.modifySubscription(
+      sub,
+      {
+        publishingInterval: request.requestedPublishingInterval,
+        maxKeepAliveCount: request.requestedMaxKeepAliveCount,
+        lifetimeCount: request.requestedLifetimeCount,
+      },
+      request.maxNotificationsPerPublish,
+      request.priority ?? 0,
+    )
     response.responseHeader = makeResponseHeader(requestHandle)
     response.revisedPublishingInterval = revised.publishingInterval
     response.revisedLifetimeCount = revised.lifetimeCount
@@ -124,7 +139,10 @@ export class SubscriptionService {
     })
 
     const response = new DeleteSubscriptionsResponse()
-    response.responseHeader = makeResponseHeader(requestHandle)
+    response.responseHeader = makeResponseHeader(
+      requestHandle,
+      ids.length === 0 ? StatusCode.BadNothingToDo : StatusCode.Good,
+    )
     response.results = results
     response.diagnosticInfos = []
     return response
@@ -142,13 +160,33 @@ export class SubscriptionService {
     const results = ids.map(id => {
       const sub = this.subscriptionManager.getOwned(id, authToken)
       if (sub === undefined) return StatusCode.BadSubscriptionIdInvalid
-      sub.publishingEnabled = enabled
+      sub.setPublishingEnabled(enabled)
       return StatusCode.Good
     })
 
     const response = new SetPublishingModeResponse()
-    response.responseHeader = makeResponseHeader(requestHandle)
+    response.responseHeader = makeResponseHeader(
+      requestHandle,
+      ids.length === 0 ? StatusCode.BadNothingToDo : StatusCode.Good,
+    )
     response.results = results
+    response.diagnosticInfos = []
+    return response
+  }
+
+  // ── TransferSubscriptions ─────────────────────────────────────────────
+
+  /** Moves Subscriptions of other Sessions of the same client to `session` (Part 4 §5.14.7). */
+  transferSubscriptions(request: TransferSubscriptionsRequest, session: Session): TransferSubscriptionsResponse {
+    const ids = request.subscriptionIds ?? []
+    const response = new TransferSubscriptionsResponse()
+    response.responseHeader = makeResponseHeader(
+      request.requestHeader?.requestHandle ?? 0,
+      ids.length === 0 ? StatusCode.BadNothingToDo : StatusCode.Good,
+    )
+    response.results = ids.map(id =>
+      this.subscriptionManager.transferSubscription(id, session, request.sendInitialValues),
+    )
     response.diagnosticInfos = []
     return response
   }
@@ -156,78 +194,26 @@ export class SubscriptionService {
   // ── Publish (long-poll) ───────────────────────────────────────────────
 
   /**
-   * Returns a Promise that resolves with the `PublishResponse` once the server
-   * has a notification or keep-alive to send for any subscription owned by
-   * `authToken`.
+   * Processes the acknowledgements at once, and returns a Promise for the response, which is sent
+   * when a Subscription of the Session has a message for the client (Part 4 §5.14.5).
    *
-   * If the session owns no subscriptions, `Bad_NoSubscription` is returned
-   * immediately (Part 4 §5.14.5).
-   *
-   * Acknowledgements in the request are routed to the matching subscription
-   * before queueing.
+   * @param channelId - Secure channel of the request, to give it up when the channel has ended.
    */
-  publish(request: PublishRequest, authToken: NodeId): Promise<PublishResponse> {
-    const requestHandle = request.requestHeader?.requestHandle ?? 0
-    const acks = request.subscriptionAcknowledgements ?? []
-
-    // Group acknowledgements by subscriptionId for routing.
-    const acksBySubscription = new Map<number, number[]>()
-    const ackResults: StatusCode[] = []
-    for (const ack of acks) {
-      const list = acksBySubscription.get(ack.subscriptionId)
-      if (list === undefined) acksBySubscription.set(ack.subscriptionId, [ack.sequenceNumber])
-      else list.push(ack.sequenceNumber)
-      // Mark every ack as Good unconditionally — Bad_SequenceNumberUnknown is
-      // not surfaced separately by this simplified implementation.
-      ackResults.push(StatusCode.Good)
-    }
-
-    // Find subscriptions owned by this session.
-    return new Promise<PublishResponse>(resolve => {
-      // Process acks first — they affect retained NotificationMessages and
-      // must not be lost just because the publish ends up targeting a
-      // different subscription.
-      for (const [subId, seqNums] of acksBySubscription) {
-        const sub = this.subscriptionManager.getOwned(subId, authToken)
-        if (sub === undefined) continue
-        sub.processAcknowledgements(seqNums)
-      }
-
-      // Pick a subscription to enqueue the publish callback on.
-      const owned = this.findOwnedSubscriptions(authToken)
-      if (owned.length === 0) {
-        const response = new PublishResponse()
-        response.responseHeader = makeResponseHeader(
-          requestHandle,
-          StatusCode.BadNoSubscription,
-        )
-        response.subscriptionId = 0
-        response.availableSequenceNumbers = []
-        response.moreNotifications = false
-        // Always populate notificationMessage — the binary encoder dereferences it
-        // unconditionally even on error responses.
-        const empty = new NotificationMessage()
-        empty.sequenceNumber = 0
-        empty.publishTime = new Date()
-        empty.notificationData = []
-        response.notificationMessage = empty
-        response.results = ackResults
-        response.diagnosticInfos = []
-        resolve(response)
-        return
-      }
-
-      // Pick highest-priority subscription (tie-break: lowest id).
-      owned.sort((a, b) => {
-        if (a.priority !== b.priority) return b.priority - a.priority
-        return a.subscriptionId - b.subscriptionId
-      })
-      const target = owned[0]
-
-      target.enqueuePublishCallback(requestHandle, [], response => {
-        // Surface the per-ack results to the client.
-        response.results = ackResults
-        resolve(response)
+  publish(request: PublishRequest, authToken: NodeId, channelId = 0): Promise<PublishResponse> {
+    const acknowledgementResults = (request.subscriptionAcknowledgements ?? []).map(
+      ({ subscriptionId, sequenceNumber }) =>
+        this.subscriptionManager.getOwned(subscriptionId, authToken)?.acknowledge(sequenceNumber) ??
+        StatusCode.BadSubscriptionIdInvalid,
+    )
+    const { requestHandle = 0, timeoutHint = 0 } = request.requestHeader ?? {}
+    return new Promise<PublishResponse>((resolve) => {
+      this.subscriptionManager.publish(authToken, {
+        requestHandle,
+        channelId,
+        // Without a hint, the client waits as long as it takes (Part 4 §7.32).
+        expiresAt: timeoutHint > 0 ? Date.now() + timeoutHint : Infinity,
+        acknowledgementResults,
+        resolve,
       })
     })
   }
@@ -243,37 +229,19 @@ export class SubscriptionService {
    */
   republish(request: RepublishRequest, authToken: NodeId): RepublishResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
-    const response = new RepublishResponse()
     const sub = this.subscriptionManager.getOwned(request.subscriptionId, authToken)
+    const message = sub?.republish(request.retransmitSequenceNumber)
+
+    let result = StatusCode.Good
     if (sub === undefined) {
-      response.responseHeader = makeResponseHeader(
-        requestHandle,
-        StatusCode.BadSubscriptionIdInvalid,
-      )
-      return response
+      result = StatusCode.BadSubscriptionIdInvalid
+    } else if (message === undefined) {
+      result = StatusCode.BadMessageNotAvailable
     }
-
-    const message = sub.republish(request.retransmitSequenceNumber)
-    if (message === undefined) {
-      response.responseHeader = makeResponseHeader(
-        requestHandle,
-        StatusCode.BadMessageNotAvailable,
-      )
-      return response
-    }
-
-    response.responseHeader = makeResponseHeader(requestHandle)
-    response.notificationMessage = message
+    const response = new RepublishResponse()
+    response.responseHeader = makeResponseHeader(requestHandle, result)
+    // The binary encoder needs a message even if there is none.
+    response.notificationMessage = message ?? makeEmptyMessage()
     return response
-  }
-
-  // ── helpers ───────────────────────────────────────────────────────────
-
-  private findOwnedSubscriptions(
-    authToken: NodeId,
-  ): import('../subscription/subscription.js').Subscription[] {
-    const result: import('../subscription/subscription.js').Subscription[] = []
-    this.subscriptionManager.forEachOwned(authToken, s => result.push(s))
-    return result
   }
 }

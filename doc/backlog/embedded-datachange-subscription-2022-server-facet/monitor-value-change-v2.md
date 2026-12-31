@@ -14,12 +14,12 @@ The implementation:
 
 - Samples the Value attribute on each publishing tick.
 - Applies `IndexRange` (Part 4 §7.27) to the sampled value via the shared `services/indexRangeUtil.ts` helper (also used by the Read service), returning `Bad_IndexRangeInvalid` at `CreateMonitoredItems` time for syntactically invalid ranges.
-- Compares against the last reported (post-IndexRange) value via `Variant.equals` (JSON-based comparison).
+- Compares against the last reported (post-IndexRange) value via `subscription/dataChangeDetector.ts`; without a filter, every change of the value or its status is reported.
 - Emits a `DataChangeNotification` only when the sampled value differs from the previously reported value (or a semantic change is pending — see [base-info-semantic-change-bit.md](./base-info-semantic-change-bit.md)).
 - Queues at most `max(1, queueSize)` items, clamped to `MaxMonitoredItemsQueueSize`; on overflow the oldest is discarded (queue size of 1 = "latest value wins").
+- Applies a `DataChangeFilter` (Part 4 §7.22.2): all triggers, an absolute deadband for numbers, and a percent deadband (Part 8 §7.2) for Variables with an `EURange` Property. A filter that cannot be applied is refused, never ignored.
 
 Still not implemented (optional beyond this CU's core requirement):
-- `DataChangeFilter` (deadband, status/value trigger) — Part 4 §7.22. The server ignores it.
 - Per-item `samplingInterval` (every item samples on the Subscription's publishing tick — see [base-info-fixed-sampling-interval.md](./base-info-fixed-sampling-interval.md), which documents this as the intentional "fixed sampling interval" model).
 
 ## Specification References

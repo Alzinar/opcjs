@@ -15,6 +15,8 @@ const KEEP_ALIVE_INTERVAL_MS = 200;
 const RECOVERY_TIMEOUT_MS = 5_000;
 /** WebSocket, Hello, OpenSecureChannel and ActivateSession: 4 messages, or up to 6 with TLS. */
 const MAX_LOGIN_MESSAGES = 6;
+/** Message of the error if the WebSocket or the TCP connection cannot be opened. */
+const NOT_CONNECTED = /^(WebSocket error during connect|Cannot connect to localhost:\d+: .*(ECONNREFUSED|ECONNRESET).*)$/;
 
 const integerNodeId = NodeId.newString(2, 'Integer');
 
@@ -94,7 +96,7 @@ export async function verifyConnectionReplaced(
     });
 }
 
-/** With a subscription, notifications arrive again after the loss. */
+/** With a subscription, notifications arrive again after the loss, and none of them is missing. */
 export async function verifySubscriptionResumed(
     endpointUrl: string,
     proxyPort: number,
@@ -102,13 +104,15 @@ export async function verifySubscriptionResumed(
     loseConnection: (proxy: SendCommand) => Promise<unknown>,
 ): Promise<void> {
     await withClient(endpointUrl, proxyPort, control, async (client, proxy) => {
-        let notificationCount = 0;
-        await client.subscribe([integerNodeId], () => { notificationCount++; }, {
+        const values: number[] = [];
+        await client.subscribe([integerNodeId], ([{ value }]) => { values.push(Number(value)); }, {
             requestedPublishingInterval: 100,
+            // Every change is reported, whenever it happens.
+            samplingInterval: 0,
         });
         const expectNotifications = async (): Promise<void> => {
-            const countBefore = notificationCount;
-            await vi.waitFor(() => expect(notificationCount).toBeGreaterThan(countBefore + 1), {
+            const countBefore = values.length;
+            await vi.waitFor(() => expect(values.length).toBeGreaterThan(countBefore + 1), {
                 timeout: RECOVERY_TIMEOUT_MS,
             });
         };
@@ -117,6 +121,8 @@ export async function verifySubscriptionResumed(
         await expectReplaced(client, proxy, control, () => loseConnection(proxy));
 
         await expectNotifications();
+        // The RefServers increment Integer by 1.
+        expect(values).toEqual(values.map((_value, index) => values[0] + index));
     });
 }
 
@@ -165,7 +171,7 @@ export async function verifyConnectWithoutNetwork(
     await withClient(endpointUrl, proxyPort, control, async (client, proxy) => {
         await proxy('GoDown');
         try {
-            await expect(client.connect()).rejects.toThrow('WebSocket error during connect');
+            await expect(client.connect()).rejects.toThrow(NOT_CONNECTED);
         } finally {
             await proxy('GoUp');
         }
@@ -175,8 +181,8 @@ export async function verifyConnectWithoutNetwork(
             expect(error, `message ${message}`).toBeInstanceOf(Error);
             // Only one attempt was made.
             expect(await proxy('ConnectionCount')).toBe('0');
-            // After the WebSocket is open, it is the connection that was lost.
-            if ((error as Error).message !== 'WebSocket error during connect') {
+            // Once it is open, it is the connection that was lost.
+            if (!NOT_CONNECTED.test((error as Error).message)) {
                 expect(error).toBeInstanceOf(ChannelClosedError);
             }
         }

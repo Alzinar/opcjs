@@ -22,6 +22,6 @@ The server must support the `ValueAsText` Property for Variables whose value is 
 ## Implementation
 
 **Files**:
-- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` adds a representative enumerated `TrafficLight` Variable (`ns=1;i=25`, `Int32`) with a `ValueAsText` Property (`ns=1;i=26`, `LocalizedText`) giving the human-readable name of the current value.
+- `pkg/server/src/addressSpace/addressSpace.ts` — applications add the `ValueAsText` Property with `addVariable()`, and keep it in sync with the value. `addServerFacetNodes()` in `ref/opcjs/RefServer/addressSpace.ts` has an example: `TrafficLight`.
 
-**Not yet implemented**: `ValueAsText` is set once at startup rather than being kept dynamically in sync with `TrafficLight`'s current value on every `Write` (there is no generic enumeration-DataType-to-name lookup or a `Write` hook that recomputes dependent properties yet).
+**Not yet implemented**: the server does not update `ValueAsText` when the value changes. The application has to do that (`setValue()`).

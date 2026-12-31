@@ -27,6 +27,7 @@ function makeSession(): Session {
     authenticationToken: new NodeId(0, 2),
     clientNonce: new Uint8Array(0),
     serverNonce: new Uint8Array(32),
+    clientApplicationUri: '',
     security: ChannelSecurity.none,
     revisedTimeoutMs: 60_000,
     boundChannelId: 1,
@@ -35,6 +36,7 @@ function makeSession(): Session {
     lastActivityAt: new Date(),
     continuationPoints: new Map(),
     registeredNodes: new Set<string>(),
+    roles: [],
   }
 }
 
@@ -127,6 +129,15 @@ describe('AttributeService – Write (Attribute Write Values)', () => {
 
 // ── Attribute Write Index ────────────────────────────────────────────────────
 
+function addFullArrayOnlyVariable(addressSpace: AddressSpace): NodeId {
+  const nodeId = NodeId.newNumeric(1, 3)
+  addressSpace.addVariable(
+    nodeId, 'FullArrayOnly', NodeId.newNumeric(0, 6), Variant.newFrom([uaInt32(0), uaInt32(0), uaInt32(0)]), 1, undefined,
+    AccessLevelFlags.CurrentRead | AccessLevelFlags.CurrentWrite, undefined, AccessLevelExFlags.WriteFullArrayOnly,
+  )
+  return nodeId
+}
+
 describe('AttributeService – Write (Attribute Write Index)', () => {
   it('writes a partial array range via IndexRange', () => {
     const as = new AddressSpace()
@@ -151,10 +162,19 @@ describe('AttributeService – Write (Attribute Write Index)', () => {
     expect(as.read(nodeId, AttributeId.Value).value?.value).toEqual([1, 20, 30, 4])
   })
 
+  it('does not let clients change the EstimatedReturnTime of the server', () => {
+    const as = new AddressSpace()
+    const nodeId = NodeId.newNumeric(0, 12885)
+    const before = as.read(nodeId, AttributeId.Value).value?.value
+    const req = makeWriteRequest([writeValue(nodeId, new DataValue(Variant.newFrom(new Date()), StatusCode.Good))])
+    const res = new AttributeService(as).write(req, makeSession())
+    expect(res.results[0]).toBe(StatusCode.BadNotWritable)
+    expect(as.read(nodeId, AttributeId.Value).value?.value).toEqual(before)
+  })
+
   it('rejects a partial write with Bad_WriteNotSupported when WriteFullArrayOnly is set', () => {
     const as = new AddressSpace()
-    // ns=1;i=3 is the pre-populated FullArrayOnlyArray demonstration node.
-    const nodeId = NodeId.newNumeric(1, 3)
+    const nodeId = addFullArrayOnlyVariable(as)
     expect(as.read(nodeId, AttributeId.AccessLevelEx).value?.value).toBe(AccessLevelExFlags.WriteFullArrayOnly)
 
     const svc = new AttributeService(as)
@@ -167,7 +187,7 @@ describe('AttributeService – Write (Attribute Write Index)', () => {
 
   it('allows a full-array write (no IndexRange) even when WriteFullArrayOnly is set', () => {
     const as = new AddressSpace()
-    const nodeId = NodeId.newNumeric(1, 3)
+    const nodeId = addFullArrayOnlyVariable(as)
     const svc = new AttributeService(as)
 
     const req = makeWriteRequest([

@@ -83,17 +83,18 @@ async function expectIntegerReadable(client: Client): Promise<void> {
     expect(typeof (result?.value as Variant).value).toBe('number');
 }
 
-/** Whether the client can reach the endpoint: some RefServers also offer theirs over `opc.tcp`. */
-export function isWebSocketEndpoint(endpoint: EndpointDescription): boolean {
-    return /^(opc\.)?wss?:/.test(endpoint.endpointUrl ?? '');
+/** Whether the endpoint has the same transport as the URL: the RefServers offer theirs over WebSocket and `opc.tcp`. */
+function hasTransportOf(endpoint: EndpointDescription, endpointUrl: string): boolean {
+    const isTcp = (url: string): boolean => url.startsWith('opc.tcp:');
+    return isTcp(endpoint.endpointUrl ?? '') === isTcp(endpointUrl);
 }
 
-/** Discovers the endpoint with these settings that is reachable over WebSocket. */
-export async function discoverEndpoint(client: Client, { policyUri, mode }: ChannelSettings): Promise<EndpointDescription> {
+/** Discovers the endpoint with these settings and the transport of the URL. */
+export async function discoverEndpoint(client: Client, endpointUrl: string, { policyUri, mode }: ChannelSettings): Promise<EndpointDescription> {
     const endpoint = (await client.getEndpoints()).find((candidate) =>
         candidate.securityPolicyUri === policyUri
         && candidate.securityMode === mode
-        && isWebSocketEndpoint(candidate));
+        && hasTransportOf(candidate, endpointUrl));
     if (!endpoint) throw new Error(`The server offers no endpoint with ${policyUri} and mode ${mode}`);
     return endpoint;
 }
@@ -106,7 +107,7 @@ async function withSecuredClient(
 ): Promise<void> {
     const client = await createClientFor(endpointUrl);
     try {
-        const endpoint = await discoverEndpoint(client, settings);
+        const endpoint = await discoverEndpoint(client, endpointUrl, settings);
         await client.connect(endpoint);
         expectSecured(client, settings);
         await check(client, endpoint);
@@ -196,7 +197,7 @@ export async function verifyAutomaticEndpointSelection(endpointUrl: string): Pro
     });
     try {
         const [best] = (await client.getEndpoints())
-            .filter((endpoint) => isWebSocketEndpoint(endpoint) && endpoint.securityMode === SignAndEncrypt
+            .filter((endpoint) => hasTransportOf(endpoint, endpointUrl) && endpoint.securityMode === SignAndEncrypt
                 && findSecurityPolicy(endpoint.securityPolicyUri))
             .sort((a, b) => b.securityLevel - a.securityLevel);
 
@@ -216,7 +217,7 @@ export async function verifyUntrustedServerRejected(endpointUrl: string, control
         const client = await createClientFor(endpointUrl, (configuration) => {
             configuration.securityConfiguration = { certificateStore: store };
         });
-        const endpoint = await discoverEndpoint(client, basic256Sha256Encrypted);
+        const endpoint = await discoverEndpoint(client, endpointUrl, basic256Sha256Encrypted);
         const sessionsBefore = await control('SessionCount');
 
         await expect(client.connect(endpoint)).rejects.toBeInstanceOf(ServerCertificateRejectedError);

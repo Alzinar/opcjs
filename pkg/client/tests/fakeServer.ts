@@ -172,9 +172,9 @@ export class FakeServer {
 
   /** Replaces the opening of a connection to a real server. */
   openConnection() {
-    const ws = { close: vi.fn(), terminate: vi.fn() }
-    this.sockets.push(ws)
-    return { sc: this.openChannel(), ws }
+    const transport = { close: vi.fn(), terminate: vi.fn() }
+    this.sockets.push(transport)
+    return { sc: this.openChannel(), transport }
   }
 
   /** Deletes all subscriptions, as if their lifetime was over. */

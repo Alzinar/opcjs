@@ -24,21 +24,21 @@ export class DiscoveryService {
 
   constructor(
     private readonly config: ConfigurationServer,
-    private endpointUrl: string,
+    private endpointUrls: readonly string[],
   ) {
     this.logger = getLogger('services.DiscoveryService')
   }
 
-  /** Updates the endpoint URL after the listener has bound to an OS-assigned port. */
-  updateEndpointUrl(url: string): void {
-    this.endpointUrl = url
+  /** Updates the endpoint URLs after the listeners have bound to OS-assigned ports. */
+  updateEndpointUrls(urls: readonly string[]): void {
+    this.endpointUrls = urls
   }
 
   /**
    * Returns the endpoints this server exposes.
    *
-   * `profileUris` and `localeIds` filter fields are ignored — there is only
-   * one transport and no locale-specific variations.
+   * If the client asks for certain `profileUris`, it only gets the endpoints with one of these
+   * transports. `localeIds` is ignored, as there are no locale-specific variations.
    *
    * @see OPC UA Part 4 §5.4.4
    */
@@ -49,7 +49,12 @@ export class DiscoveryService {
 
     const response = new GetEndpointsResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
-    response.endpoints = await makeEndpointDescriptions(this.config, this.endpointUrl)
+    const endpoints = await makeEndpointDescriptions(this.config, this.endpointUrls)
+    const profileUris = request.profileUris ?? []
+    response.endpoints =
+      profileUris.length === 0
+        ? endpoints
+        : endpoints.filter(({ transportProfileUri }) => profileUris.includes(transportProfileUri))
     return response
   }
 
@@ -67,7 +72,7 @@ export class DiscoveryService {
 
     const response = new FindServersResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
-    response.servers = [makeApplicationDescription(this.config, this.endpointUrl)]
+    response.servers = [makeApplicationDescription(this.config, this.endpointUrls)]
     return response
   }
 }

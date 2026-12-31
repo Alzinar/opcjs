@@ -59,7 +59,7 @@ function setupClientMocks(client: Client) {
   c.methodService = methodService
   c.subscriptionHandler = {
     subscribe: vi.fn(),
-    dropLostSubscriptions: vi.fn(),
+    handleSessionReplaced: vi.fn(),
     restartPublishLoop: vi.fn(),
     stop: vi.fn(),
   }
@@ -193,7 +193,7 @@ describe('Client – automatic session refresh', () => {
         .mockRejectedValueOnce(new ChannelClosedError('connection lost'))
         .mockRejectedValueOnce(new ChannelClosedError('connection lost'))
         .mockResolvedValue([{ value: 1, statusCode: StatusCode.Good }])
-      const channel = { sc: { close: vi.fn() }, ws: { close: vi.fn(), terminate: vi.fn() } }
+      const channel = { sc: { close: vi.fn() }, transport: { close: vi.fn(), terminate: vi.fn() } }
       const openSessionChannel = vi.fn(async () => channel)
       Object.assign(client, {
         openSessionChannel,

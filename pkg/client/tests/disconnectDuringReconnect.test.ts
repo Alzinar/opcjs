@@ -46,7 +46,7 @@ describe('Client.disconnect()', () => {
 
   it('closes a channel that is opened by a reconnect already under way', async () => {
     const { client, internals } = createClient()
-    const channel = { sc: { close: vi.fn() }, ws: { close: vi.fn() } }
+    const channel = { sc: { close: vi.fn() }, transport: { close: vi.fn() } }
     let finishOpening: (value: unknown) => void = () => undefined
     internals.openSessionChannel = () =>
       new Promise((resolve) => {
@@ -60,6 +60,6 @@ describe('Client.disconnect()', () => {
 
     await expect(reconnect).rejects.toThrow('disconnected')
     expect(channel.sc.close).toHaveBeenCalled()
-    expect(channel.ws.close).toHaveBeenCalled()
+    expect(channel.transport.close).toHaveBeenCalled()
   })
 })

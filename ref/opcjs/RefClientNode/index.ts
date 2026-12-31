@@ -18,11 +18,7 @@ export const endpointUrl = 'wss://localhost:62544/RefServer/';
 // RefServer namespace index for its custom "http://opcjs.dev/UA/RefServer/" namespace.
 export const integerNodeId = NodeId.newString(2, 'Integer');
 
-// ref/opcjs/RefServer's endpoint. opcjs-server only implements the WebSocket
-// transport without TLS (see pkg/server/src/transport/webSocketListener.ts),
-// so this is really served over unencrypted ws://; downgradeWssToWs() in tests/platform.ts
-// rewrites the wss:// scheme opcjs-client always dials back down to ws:// for this
-// endpoint. Its Integer node lives in its own custom namespace
+// ref/opcjs/RefServer's endpoint. Its Integer node lives in its own custom namespace
 // ("http://opcjs.dev/UA/RefServer/", ns=2), matching the other two RefServers.
 export const opcjsEndpointUrl = 'wss://localhost:62547/RefServer';
 export const opcjsIntegerNodeId = NodeId.newString(2, 'Integer');

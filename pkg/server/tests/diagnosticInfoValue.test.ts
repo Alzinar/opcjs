@@ -28,6 +28,7 @@ const session: Session = {
   authenticationToken: new NodeId(0, 2),
   clientNonce: new Uint8Array(0),
   serverNonce: new Uint8Array(32),
+  clientApplicationUri: '',
   security: ChannelSecurity.none,
   revisedTimeoutMs: 60_000,
   boundChannelId: 1,
@@ -36,6 +37,7 @@ const session: Session = {
   lastActivityAt: new Date(),
   continuationPoints: new Map(),
   registeredNodes: new Set<string>(),
+  roles: [],
 }
 
 const baseDataTypeId = NodeId.newNumeric(0, 24)
@@ -97,12 +99,25 @@ describe('a DiagnosticInfo in a Variant', () => {
 
   it.each(refusedValues)('is not reported to a subscription: %s', (_, value) => {
     const addressSpace = makeAddressSpace(value)
-    const item = new MonitoredItem(1, variableId, AttributeId.Value, 7, 100, 10, MonitoringModeEnum.Reporting)
+    const item = new MonitoredItem(
+      1,
+      {
+        nodeId: variableId,
+        attributeId: AttributeId.Value,
+        clientHandle: 7,
+        samplingInterval: 100,
+        queueSize: 10,
+        discardOldest: true,
+        timestampsToReturn: TimestampsToReturnEnum.Both,
+        monitoringMode: MonitoringModeEnum.Reporting,
+      },
+      addressSpace,
+    )
 
-    item.sample(addressSpace)
-    item.sample(addressSpace)
+    item.sample()
+    item.sample()
 
-    const notifications = item.drainNotifications()
+    const notifications = item.takeNotifications(Infinity)
     expect(notifications).toHaveLength(1)
     expect(notifications[0].value.statusCode).toBe(StatusCode.BadEncodingError)
     expect(notifications[0].value.value).toBeUndefined()

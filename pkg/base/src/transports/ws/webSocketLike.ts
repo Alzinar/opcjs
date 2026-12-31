@@ -15,6 +15,8 @@ export type WebSocketLike = {
   send(data: Uint8Array): void
   /** Closes the connection. */
   close(): void
+  /** Closes the connection without waiting for the peer, if the implementation supports that. */
+  terminate(): void
   /** Registers the handler called whenever a binary message is received. */
   setOnMessage(handler: (data: Uint8Array) => void): void
   /** Registers the handler called when the connection is closed. */

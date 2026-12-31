@@ -57,6 +57,7 @@ Online: https://reference.opcfoundation.org/Core/Part4/v105/docs/7.28
 - `src/services/serviceBase.ts` — forwards `returnDiagnostics` into the `RequestHeader` of every service call
 - `src/readValueResult.ts` — `ReadValueResult` includes `diagnosticInfo?: DiagnosticInfo`
 - `src/method/` — `CallMethodResult` includes `diagnosticInfo?: DiagnosticInfo`
+- `diagnostics` of both results and of a `ServiceError` — the same information with its texts, looked up in the `stringTable` by `resolveDiagnosticInfo()` of `opcjs-base`
 - `src/browseNodeResult.ts` — Browse results propagate `diagnosticInfo` where available
 
 Callers opt in by passing `{ returnDiagnostics: 0xFFFF }` (or a specific bitmask) in `RequestOptions`.

@@ -19,7 +19,7 @@ async function login(endpointUrl: string, store: ICertificateStore, userName: st
         configuration.securityConfiguration = { certificateStore: store };
     }, UserIdentity.newWithUserName(userName, password));
     try {
-        await client.connect(await discoverEndpoint(client, basic256Sha256Encrypted));
+        await client.connect(await discoverEndpoint(client, endpointUrl, basic256Sha256Encrypted));
         await expectServerStateReadable(client);
         return StatusCode.Good;
     } catch (error) {

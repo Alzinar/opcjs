@@ -79,7 +79,7 @@ const CONNECTION_DATA = [
   'sessionHandler',
   'secureChannel',
   'secureChannelFacade',
-  'ws',
+  'transport',
   'attributeService',
   'methodService',
   'browseService',

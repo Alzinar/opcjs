@@ -1,18 +1,20 @@
 /**
  * Unit tests for the Base Info Client Estimated Return Time conformance unit.
  *
- * OPC UA Part 5, §12.6: when a server announces a shutdown the client reads
- * `Server/ServerStatus/EstimatedReturnTime` (ns=0, i=2992) to determine how long
+ * OPC UA Part 5, §6.3.1: when a server announces a shutdown the client reads
+ * `Server/EstimatedReturnTime` (ns=0, i=12885) to determine how long
  * to wait before attempting to reconnect.
  *
  * Special values:
- *   MinDateTime (1601-01-01, getTime() ≤ OPC_UA_MIN_DATE_TIME_MS) → server will not restart
+ *   MinDateTime (1601-01-01, no estimate, §9.4)                    → fall back to shutdownReconnectDelayMs
  *   Past DateTime                                                  → reconnect immediately (1 s)
  *   Future DateTime                                                → delay = returnTime − now
  *   Not a Date / read error                                        → fall back to shutdownReconnectDelayMs
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { NodeId } from 'opcjs-base'
 
 import { Client } from '../src/client.js'
 import { ConfigurationClient } from '../src/configuration/configurationClient.js'
@@ -45,30 +47,19 @@ describe('Client.computeReconnectDelayMs', () => {
         const client = makeClient()
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const c = client as any
-        const result: number | null = await c.computeReconnectDelayMs()
+        const result: number = await c.computeReconnectDelayMs()
         expect(result).toBe(c.configuration.shutdownReconnectDelayMs)
     })
 
-    it('returns null for MinDateTime (server will not restart)', async () => {
+    it('returns shutdownReconnectDelayMs for MinDateTime, as the server knows no estimate', async () => {
         const client = makeClient()
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const c = client as any
-        const minDateTime = new Date(OPC_UA_MIN_DATE_TIME_MS)
-        c.attributeService = { ReadValue: vi.fn().mockResolvedValue(makeDateResult(minDateTime)) }
+        const readValue = vi.fn().mockResolvedValue(makeDateResult(new Date(OPC_UA_MIN_DATE_TIME_MS)))
+        c.attributeService = { ReadValue: readValue }
 
-        const result: number | null = await c.computeReconnectDelayMs()
-        expect(result).toBeNull()
-    })
-
-    it('returns null for a date at the OPC UA epoch boundary', async () => {
-        const client = makeClient()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const c = client as any
-        // Any date at or before MinDateTime is treated as "server will not restart".
-        const epochDate = new Date(OPC_UA_MIN_DATE_TIME_MS)
-        c.attributeService = { ReadValue: vi.fn().mockResolvedValue(makeDateResult(epochDate)) }
-
-        expect(await c.computeReconnectDelayMs()).toBeNull()
+        expect(await c.computeReconnectDelayMs()).toBe(c.configuration.shutdownReconnectDelayMs)
+        expect(readValue).toHaveBeenCalledWith([NodeId.newNumeric(0, 12885)])
     })
 
     it('returns the delay for a future EstimatedReturnTime', async () => {
@@ -78,7 +69,7 @@ describe('Client.computeReconnectDelayMs', () => {
         const futureDate = new Date(Date.now() + 8_000)
         c.attributeService = { ReadValue: vi.fn().mockResolvedValue(makeDateResult(futureDate)) }
 
-        const result: number | null = await c.computeReconnectDelayMs()
+        const result: number = await c.computeReconnectDelayMs()
         // Allow small timing tolerance.
         expect(result).toBeGreaterThan(7_000)
         expect(result).toBeLessThanOrEqual(8_000)
@@ -91,7 +82,7 @@ describe('Client.computeReconnectDelayMs', () => {
         const pastDate = new Date(Date.now() - 5_000)
         c.attributeService = { ReadValue: vi.fn().mockResolvedValue(makeDateResult(pastDate)) }
 
-        const result: number | null = await c.computeReconnectDelayMs()
+        const result: number = await c.computeReconnectDelayMs()
         expect(result).toBe(c.configuration.minReconnectDelayMs)
     })
 
@@ -103,7 +94,7 @@ describe('Client.computeReconnectDelayMs', () => {
             ReadValue: vi.fn().mockResolvedValue([{ value: { value: 'not-a-date' } }]),
         }
 
-        const result: number | null = await c.computeReconnectDelayMs()
+        const result: number = await c.computeReconnectDelayMs()
         expect(result).toBe(c.configuration.shutdownReconnectDelayMs)
     })
 
@@ -115,7 +106,7 @@ describe('Client.computeReconnectDelayMs', () => {
             ReadValue: vi.fn().mockRejectedValue(new Error('network error')),
         }
 
-        const result: number | null = await c.computeReconnectDelayMs()
+        const result: number = await c.computeReconnectDelayMs()
         expect(result).toBe(c.configuration.shutdownReconnectDelayMs)
     })
 })
@@ -155,44 +146,24 @@ describe('Client.handleServerShutdownDetected – EstimatedReturnTime integratio
         expect(reconnect).toHaveBeenCalledOnce()
     })
 
-    it('fires onPermanentShutdown and does not reconnect for MinDateTime', async () => {
+    it('reconnects after shutdownReconnectDelayMs if the server knows no estimate', async () => {
         const client = makeClient()
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const c = client as any
         const shutdownDelay: number = c.configuration.shutdownReconnectDelayMs
-        const minDateTime = new Date(OPC_UA_MIN_DATE_TIME_MS)
-
         c.attributeService = {
-            ReadValue: vi.fn().mockResolvedValue(makeDateResult(minDateTime)),
+            ReadValue: vi.fn().mockResolvedValue(makeDateResult(new Date(OPC_UA_MIN_DATE_TIME_MS))),
         }
         const reconnect = vi.fn().mockResolvedValue(undefined)
         c.reconnectAndReactivate = reconnect
-
-        const permanentShutdown = vi.fn()
-        client.onPermanentShutdown = permanentShutdown
+        c.initServices = vi.fn()
 
         c.handleServerShutdownDetected()
-        await vi.advanceTimersByTimeAsync(shutdownDelay * 3)
 
-        expect(permanentShutdown).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(shutdownDelay - 100)
         expect(reconnect).not.toHaveBeenCalled()
-    })
-
-    it('resets shutdownReconnectPending after onPermanentShutdown fires', async () => {
-        const client = makeClient()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const c = client as any
-        const minDateTime = new Date(OPC_UA_MIN_DATE_TIME_MS)
-
-        c.attributeService = {
-            ReadValue: vi.fn().mockResolvedValue(makeDateResult(minDateTime)),
-        }
-        client.onPermanentShutdown = vi.fn()
-
-        c.handleServerShutdownDetected()
-        await vi.advanceTimersByTimeAsync(0)
-
-        expect(c.shutdownReconnectPending).toBe(false)
+        await vi.advanceTimersByTimeAsync(200)
+        expect(reconnect).toHaveBeenCalledOnce()
     })
 
     it('reconnects quickly when EstimatedReturnTime is already in the past', async () => {

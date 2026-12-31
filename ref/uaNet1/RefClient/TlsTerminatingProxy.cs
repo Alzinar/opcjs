@@ -8,7 +8,8 @@ namespace RefClient;
 
 /// <summary>
 /// Minimal TLS-terminating TCP proxy. The UA-.NETStandard WebSocket transport always dials
-/// <c>wss://</c>, while opcjs-server only speaks plain <c>ws://</c>; this proxy bridges the two.
+/// <c>wss://</c>, while the strict server of the opcjs RefServer only speaks plain <c>ws://</c>, as behind
+/// a reverse proxy; this one bridges the two.
 /// </summary>
 internal sealed class TlsTerminatingProxy : IDisposable
 {

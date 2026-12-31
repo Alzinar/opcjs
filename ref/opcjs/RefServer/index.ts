@@ -7,16 +7,16 @@
  * "Common address space" in ref/README.md), in a dedicated custom namespace
  * (`http://opcjs.dev/UA/RefServer/`, landing at ns=2).
  *
- * `opcjs-server` only implements the WebSocket transport without TLS (see
- * pkg/server/src/transport/webSocketListener.ts): its endpoint is
- * unencrypted `ws://`, not the `wss://` served by the other two RefServers.
+ * Listens on `opc.tcp://localhost:62560/RefServer` and `opc.wss://localhost:62547/RefServer`, with
+ * its RSA application certificate for TLS.
  *
  * Offers every SecurityPolicy of opcjs, so it has a certificate for each kind of key.
  *
- * A second, "strict" server listens on port 62550. It has its own trust list and refuses every
+ * A second, "strict" server listens on port 62550 for WebSockets without TLS, and on 62561 for TCP. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
- * Users log in anonymously, or with a name that was created with the control command `CreateUser`.
+ * Users log in anonymously, or with a name that was created with the control command `CreateUser`. The
+ * user `operator` has the role Operator, and `admin` the role SecurityAdmin.
  *
  * Also exposes a minimal, localhost-only HTTP control endpoint (see
  * `startControlServer`) that RefClient's ref-test suite uses to simulate a
@@ -25,20 +25,23 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager } from 'opcjs-server';
-import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, uaDouble, uaInt32 } from 'opcjs-base';
-import { buildAddressSpace } from './addressSpace.js';
+import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager, type TlsOptions } from 'opcjs-server';
+import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, WellKnownRoles, uaDouble, uaInt32 } from 'opcjs-base';
+import { buildAddressSpace, type RefAddressSpace } from './addressSpace.js';
 
 const port = 62547;
+const tcpPort = 62560;
 const endpointPath = '/RefServer';
 const applicationUri = 'urn:opcjs:RefServer';
 /** Port for the test-only control HTTP endpoint (see `startControlServer`). */
 const controlPort = 62548;
 /** Port of the server that only accepts trusted clients. */
 const strictPort = 62550;
+const strictTcpPort = 62561;
 /** Lowered from the 10 s default so tests can exercise session expiry quickly. */
 const minSessionTimeoutMs = 1000;
 /** Raised from the default of 5, because all tests together fail to log in more often than that. */
@@ -47,9 +50,14 @@ const maxFailedLogins = 1_000_000;
 type RefServer = {
   server: OpcUaServer;
   configuration: ConfigurationServer;
+  /** Replaced when the server restarts, like the functions that count for it. */
   addressSpace: AddressSpace;
+  integerVariable: RefAddressSpace['integerVariable'];
+  triangleVariable: RefAddressSpace['triangleVariable'];
   /** How often a client has written an attribute. */
   getWriteCount: () => number;
+  /** How often a client has called the method `Add`. */
+  getCallCount: () => number;
   /** Passwords by user name. Kept in clear text for tests only; store a hash in production. */
   users: Map<string, string>;
   /** Whether every login is refused. */
@@ -66,12 +74,16 @@ async function executeCommand(
   strictServer: StrictServer,
   line: string,
 ): Promise<string> {
-  const { server, configuration, addressSpace, getWriteCount } = refServer;
+  const { server, configuration, addressSpace, getWriteCount, getCallCount } = refServer;
   const [command, ...args] = line.trim().split(' ');
   switch (command) {
     case 'Shutdown': {
       const estimatedReturnTime = Number(args[0]);
-      addressSpace.setServerState(ServerStateEnum.Shutdown, estimatedReturnTime > 0 ? new Date(estimatedReturnTime) : undefined);
+      addressSpace.setServerState(
+        ServerStateEnum.Shutdown,
+        estimatedReturnTime > 0 ? new Date(estimatedReturnTime) : undefined,
+        { time: new Date(Date.now() + 60_000), reason: 'Simulated by a test' },
+      );
       return '';
     }
     case 'Running':
@@ -83,10 +95,15 @@ async function executeCommand(
     case 'CloseSessions':
       server.closeAllSessions();
       return '';
+    case 'ExpireSessions':
+      server.closeAllSessions({ deleteSubscriptions: false });
+      return '';
     case 'SessionCount':
       return String(server.sessionCount);
     case 'WriteCount':
       return String(getWriteCount());
+    case 'CallCount':
+      return String(getCallCount());
     case 'RefuseLogins':
       if (args[0] !== 'on' && args[0] !== 'off') throw new Error('RefuseLogins needs on or off');
       refServer.areLoginsRefused = args[0] === 'on';
@@ -105,6 +122,12 @@ async function executeCommand(
       }
       configuration.maxFailedLogins = failures;
       configuration.loginLockoutMs = durationMs;
+      return '';
+    }
+    case 'Restart': {
+      const downtimeMs = Number(args[0]);
+      if (!(downtimeMs >= 0) || args.length > 2) throw new Error('Restart needs a duration, and optionally one URI');
+      await restart(refServer, downtimeMs, args[1]);
       return '';
     }
     case 'AddNamespace': {
@@ -170,14 +193,32 @@ function startControlServer(refServer: RefServer, strictServer: StrictServer): H
   return httpServer;
 }
 
+/** Folder of a certificate store below the shared, gitignored tmp/ folder. */
+function getPkiBaseDir(directory: string): string {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+  return path.join(repoRoot, 'tmp', 'ref', 'opcjs', 'RefServer', directory);
+}
+
+/** Reads the RSA certificate of a store, which has to exist, and its private key. */
+async function readTlsOptions(directory: string): Promise<TlsOptions> {
+  const ownDir = path.join(getPkiBaseDir(directory), 'own');
+  const readPem = async (label: string, ...file: string[]): Promise<string> => {
+    const lines = (await readFile(path.join(ownDir, ...file))).toString('base64').match(/.{1,64}/g) ?? [];
+    return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`;
+  };
+  return {
+    cert: await readPem('CERTIFICATE', 'certs', 'own.der'),
+    key: await readPem('PRIVATE KEY', 'private', 'own.key'),
+  };
+}
+
 /** Opens a certificate store under the shared, gitignored tmp/ folder; creates the server certificates on first use. */
 async function openCertificateStore(
   directory: string,
   unknownCertificatePolicy: 'reject' | 'trust',
 ): Promise<ICertificateStore> {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
   const certificateStore = await createDefaultCertificateStore({
-    pkiBaseDir: path.join(repoRoot, 'tmp', 'ref', 'opcjs', 'RefServer', directory),
+    pkiBaseDir: getPkiBaseDir(directory),
     unknownCertificatePolicy,
   });
   for (const keyType of CERTIFICATE_KEY_TYPES) {
@@ -190,23 +231,33 @@ async function openCertificateStore(
 
 export async function createServer(): Promise<RefServer> {
   const users = new Map<string, string>();
+  const certificateStore = await openCertificateStore('pki', 'trust');
   const configuration = ConfigurationServer.fromOptions({
     productName: 'RefServer',
     company: 'opcjs',
+    softwareVersion: '1.2.3',
+    buildNumber: '45',
+    buildDate: new Date('2026-01-01T00:00:00Z'),
     applicationUri,
     // Test convenience only; never trust unknown certificates in production.
-    certificateStore: await openCertificateStore('pki', 'trust'),
+    certificateStore,
     port,
+    tls: await readTlsOptions('pki'),
+    tcpPort,
     endpointPath,
     authenticateUser: ({ userName, password }) => users.get(userName) === password,
+    assignRoles: ({ userName }) => {
+      if (userName === 'operator') return [WellKnownRoles.Operator];
+      return userName === 'admin' ? [WellKnownRoles.SecurityAdmin] : [];
+    },
     maxFailedLogins,
+    enableDiagnostics: true,
   });
   configuration.minSessionTimeoutMs = minSessionTimeoutMs;
 
   const server = new OpcUaServer(configuration);
-  const { addressSpace, integerVariable, triangleVariable } = buildAddressSpace();
-  server.addressSpace = addressSpace;
-  const getWriteCount = countWrites(addressSpace);
+  const refServer: RefServer = { server, configuration, ...createAddressSpace(), users, areLoginsRefused: false };
+  server.addressSpace = refServer.addressSpace;
 
   // Change the Integer and Triangle variables periodically so subscribing clients observe
   // changing values, without requiring a client-initiated Write.
@@ -215,15 +266,35 @@ export async function createServer(): Promise<RefServer> {
   let triangleStep = 1;
   const changeTimer = setInterval(() => {
     counter += 1;
-    integerVariable.setValue(Variant.newFrom(uaInt32(counter)));
+    refServer.integerVariable.setValue(Variant.newFrom(uaInt32(counter)));
 
     triangle += triangleStep;
     if (triangle >= 100 || triangle <= 0) triangleStep = -triangleStep;
-    triangleVariable.setValue(Variant.newFrom(uaDouble(triangle)));
+    refServer.triangleVariable.setValue(Variant.newFrom(uaDouble(triangle)));
   }, 200);
   changeTimer.unref();
 
-  return { server, configuration, addressSpace, getWriteCount, users, areLoginsRefused: false };
+  return refServer;
+}
+
+/** Builds the address space, see {@link buildAddressSpace}, and counts what clients do with it. */
+function createAddressSpace(precedingNamespaceUri?: string): RefAddressSpace & Pick<RefServer, 'getWriteCount'> {
+  const refAddressSpace = buildAddressSpace(precedingNamespaceUri);
+  return { ...refAddressSpace, getWriteCount: countWrites(refAddressSpace.addressSpace) };
+}
+
+/**
+ * Stops the server and starts it again after `downtimeMs` with a new address space. For clients, it is the
+ * same as another process: the connections, sessions, subscriptions and written values are gone.
+ */
+async function restart(refServer: RefServer, downtimeMs: number, precedingNamespaceUri?: string): Promise<void> {
+  const { server } = refServer;
+  await server.stop();
+  await new Promise(resolve => setTimeout(resolve, downtimeMs));
+  Object.assign(refServer, createAddressSpace(precedingNamespaceUri));
+  server.addressSpace = refServer.addressSpace;
+  await server.start();
+  refuseLoginsOnDemand(refServer);
 }
 
 /** Counts the calls of `write()`, which the server makes once per written attribute. */
@@ -262,6 +333,7 @@ async function createStrictServer(): Promise<StrictServer> {
     certificateStore,
     allowSecurityPolicyNone: false,
     port: strictPort,
+    tcpPort: strictTcpPort,
     endpointPath,
   }));
   return { server, certificateStore };
@@ -276,11 +348,9 @@ async function main(): Promise<void> {
   await strictServer.server.start();
   const controlServer = startControlServer(refServer, strictServer);
 
-  // opcjs-server's endpointUrl getter labels the scheme "opc.wss://" even though the
-  // listener never performs a TLS handshake — see the module doc comment above.
   console.log('Server started.');
-  for (const { endpointUrl } of [server, strictServer.server]) {
-    console.log(`  ${endpointUrl.replace(/^opc\.wss:\/\//, 'opc.ws://')}`);
+  for (const endpointUrl of [server, strictServer.server].flatMap(({ endpointUrls }) => endpointUrls)) {
+    console.log(`  ${endpointUrl}`);
   }
   console.log('Press Ctrl+C to exit...');
 

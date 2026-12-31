@@ -30,6 +30,13 @@ export async function withNewClientCertificate(
     }
 }
 
+/** Pause between two attempts to receive an Error message. */
+const RETRY_DELAY_MS = 20;
+
+function wait(durationMs: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, durationMs));
+}
+
 /** Adds the certificate of a client to the trust list of the server. */
 export async function trustClient(
     store: ICertificateStore,
@@ -57,8 +64,8 @@ function addressAs(endpoint: EndpointDescription, endpointUrl: string): Endpoint
  * A server must not open a channel to a client whose certificate it does not trust, and reports
  * nothing but Bad_SecurityChecksFailed. The same client is accepted once it is trusted.
  *
- * @param options.maxAttempts - Attempts to receive the status code. More than one is needed for a server
- * that aborts the connection right after its Error message, which can then get lost on the way.
+ * @param options.retryForMs - How long to repeat the attempt until the status code is received. Needed for a
+ * server that aborts the connection right after its Error message, which then often gets lost on the way.
  * @param options.isErrorOptional - For a server that loses nearly all of these messages: the client only has
  * to be refused.
  */
@@ -66,7 +73,7 @@ export async function verifyUntrustedClientRejected(
     endpointUrl: string,
     settings: ChannelSettings,
     control: ControlCommand,
-    { maxAttempts = 1, isErrorOptional = false }: { maxAttempts?: number; isErrorOptional?: boolean } = {},
+    { retryForMs = 0, isErrorOptional = false }: { retryForMs?: number; isErrorOptional?: boolean } = {},
 ): Promise<void> {
     const keyType = findSecurityPolicy(settings.policyUri)?.certificateKeyType;
     await withNewClientCertificate(async (store) => {
@@ -74,12 +81,18 @@ export async function verifyUntrustedClientRejected(
             configuration.securityConfiguration = { certificateStore: store };
         });
         // Discovery needs no security, so it works for untrusted clients, too.
-        const endpoint = addressAs(await discoverEndpoint(client, settings), endpointUrl);
+        const endpoint = addressAs(await discoverEndpoint(client, endpointUrl, settings), endpointUrl);
 
-        let rejection: unknown;
-        for (let attempt = 0; attempt < maxAttempts && !(rejection instanceof SecureChannelError); attempt++) {
-            rejection = await client.connect(endpoint).then(() => undefined, (error: unknown) => error);
-            expect(rejection).toBeInstanceOf(Error);
+        const connectRejected = async (): Promise<unknown> => {
+            const error: unknown = await client.connect(endpoint).then(() => undefined, (reason: unknown) => reason);
+            expect(error).toBeInstanceOf(Error);
+            return error;
+        };
+        const retryUntil = performance.now() + retryForMs;
+        let rejection = await connectRejected();
+        while (rejection instanceof ChannelClosedError && performance.now() < retryUntil) {
+            await wait(RETRY_DELAY_MS);
+            rejection = await connectRejected();
         }
         if (!isErrorOptional || !(rejection instanceof ChannelClosedError)) {
             expect(rejection).toBeInstanceOf(SecureChannelError);

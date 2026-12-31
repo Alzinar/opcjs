@@ -126,13 +126,13 @@ beforeEach(() => {
     certificateStore: serverStore,
   })
   manager = new SessionManager(config)
-  service = new SessionService(manager, config, ENDPOINT_URL)
+  service = new SessionService(manager, config, [ENDPOINT_URL])
   return () => manager.closeAllSessions()
 })
 
 describe('endpoints', () => {
   it('include all policies with RSA keys once the server has an RSA certificate', async () => {
-    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
 
     const [unsecured, ...secured] = endpoints
     expect([unsecured.securityPolicyUri, unsecured.securityMode]).toEqual([
@@ -162,14 +162,14 @@ describe('endpoints', () => {
       getOwn,
     })
 
-    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
 
     config.certificateStore = serverStore
-    expect(endpoints).toEqual(await makeEndpointDescriptions(config, ENDPOINT_URL))
+    expect(endpoints).toEqual(await makeEndpointDescriptions(config, [ENDPOINT_URL]))
   })
 
   it('rank encryption above any policy that only signs', async () => {
-    const secured = (await makeEndpointDescriptions(config, ENDPOINT_URL)).slice(1)
+    const secured = (await makeEndpointDescriptions(config, [ENDPOINT_URL])).slice(1)
     const levels = (mode: MessageSecurityModeEnum) =>
       secured.filter((e) => e.securityMode === mode).map((e) => e.securityLevel)
 
@@ -181,7 +181,7 @@ describe('endpoints', () => {
   it('omit SecurityPolicy None when it is not allowed', async () => {
     config.allowSecurityPolicyNone = false
 
-    const endpoints = await makeEndpointDescriptions(config, ENDPOINT_URL)
+    const endpoints = await makeEndpointDescriptions(config, [ENDPOINT_URL])
 
     expect(endpoints.map((e) => e.securityPolicyUri)).not.toContain(SECURITY_POLICY_NONE_URI)
     await expect(service.createSession(makeCreateRequest(), CHANNEL_ID)).rejects.toMatchObject({

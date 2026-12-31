@@ -1,7 +1,9 @@
 import {
     CreateSubscriptionRequest, CreateSubscriptionResponse, DeleteSubscriptionsRequest,
-    DeleteSubscriptionsResponse, getLogger, ISecureChannel, NodeId, PublishRequest, PublishResponse,
+    DeleteSubscriptionsResponse, getLogger, ISecureChannel, NodeId, NotificationMessage, PublishRequest, PublishResponse,
+    RepublishRequest, RepublishResponse,
     StatusCode, StatusCodeToString, SubscriptionAcknowledgement,
+    TransferResult, TransferSubscriptionsRequest, TransferSubscriptionsResponse,
 } from "opcjs-base";
 import { ServiceBase } from "./serviceBase";
 import { SubscriptionOptions } from "./subscriptionOptions";
@@ -85,6 +87,43 @@ export class SubscriptionService extends ServiceBase {
 
         this.logger.debug("Received PublishResponse.");
         return response;
+    }
+
+    /**
+     * Requests a message again that the client has not received (OPC UA Part 4, Section 5.14.6).
+     *
+     * @throws {ServiceError} With `BadMessageNotAvailable` if the server does not have it (any more).
+     */
+    async republish(subscriptionId: number, sequenceNumber: number): Promise<NotificationMessage> {
+        const request = new RepublishRequest()
+        request.requestHeader = this.createRequestHeader()
+        request.subscriptionId = subscriptionId
+        request.retransmitSequenceNumber = sequenceNumber
+
+        this.logger.debug(`Sending RepublishRequest for message ${sequenceNumber}...`)
+        const response = await this.secureChannel.issueServiceRequest(request) as RepublishResponse
+
+        this.checkServiceResult(response.responseHeader?.serviceResult, 'RepublishRequest')
+        return response.notificationMessage
+    }
+
+    /**
+     * Moves subscriptions of another Session to this one (OPC UA Part 4, Section 5.14.7). The server
+     * only reports what has changed since then, or was not delivered before.
+     *
+     * @returns The result for each of the `subscriptionIds`.
+     */
+    async transferSubscriptions(subscriptionIds: number[]): Promise<TransferResult[]> {
+        const request = new TransferSubscriptionsRequest()
+        request.requestHeader = this.createRequestHeader()
+        request.subscriptionIds = subscriptionIds
+        request.sendInitialValues = false
+
+        this.logger.debug('Sending TransferSubscriptionsRequest...')
+        const response = await this.secureChannel.issueServiceRequest(request) as TransferSubscriptionsResponse
+
+        this.checkServiceResult(response.responseHeader?.serviceResult, 'TransferSubscriptionsRequest')
+        return response.results ?? []
     }
 
     constructor(authToken: NodeId, secureChannel: ISecureChannel) {

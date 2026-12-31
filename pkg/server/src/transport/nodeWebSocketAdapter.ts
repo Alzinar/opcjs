@@ -28,6 +28,10 @@ export class NodeWebSocketAdapter implements WebSocketLike {
     }
   }
 
+  terminate(): void {
+    this.ws.terminate()
+  }
+
   setOnMessage(handler: (data: Uint8Array) => void): void {
     this.ws.on('message', (raw: RawData) => {
       let chunk: Uint8Array

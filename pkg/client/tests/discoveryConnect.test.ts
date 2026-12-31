@@ -32,8 +32,8 @@ describe('Client.getEndpoints', () => {
     const scClose = vi.fn()
     const wsClose = vi.fn()
     const sc = { issueServiceRequest: vi.fn().mockResolvedValue(response), close: scClose }
-    const ws = { close: wsClose }
-    c.openTransportAndChannel = vi.fn().mockResolvedValue({ ws, sc })
+    const transport = { close: wsClose }
+    c.openTransportAndChannel = vi.fn().mockResolvedValue({ transport, sc })
 
     const result = await client.getEndpoints()
 
@@ -50,8 +50,8 @@ describe('Client.getEndpoints', () => {
     const scClose = vi.fn()
     const wsClose = vi.fn()
     const sc = { issueServiceRequest: vi.fn().mockRejectedValue(new Error('network error')), close: scClose }
-    const ws = { close: wsClose }
-    c.openTransportAndChannel = vi.fn().mockResolvedValue({ ws, sc })
+    const transport = { close: wsClose }
+    c.openTransportAndChannel = vi.fn().mockResolvedValue({ transport, sc })
 
     await expect(client.getEndpoints()).rejects.toThrow('network error')
 

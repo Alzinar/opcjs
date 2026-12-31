@@ -124,12 +124,13 @@ export async function verifySubscriptionOfDeadConnectionResumed(
     });
 }
 
-/** With the Session, its subscriptions are lost. The client must not reconnect again and again because of that. */
+/** With the Session, its subscriptions are lost. The client creates them again, without reconnecting again and again. */
 export async function verifySubscriptionLostWithSession(endpointUrl: string, control: ControlCommand): Promise<void> {
     await withClient(endpointUrl, control, 200, async (client) => {
         await client.connect();
         const firstSession = client.getSession();
-        await client.subscribe([integerNodeId], () => undefined, { requestedPublishingInterval: 100 });
+        let notificationCount = 0;
+        await client.subscribe([integerNodeId], () => { notificationCount++; }, { requestedPublishingInterval: 100 });
         await control('CloseSessions');
         await control('DropConnections');
         await vi.waitFor(() => expect(client.getSession()).not.toBe(firstSession), { timeout: 5_000 });
@@ -138,9 +139,8 @@ export async function verifySubscriptionLostWithSession(endpointUrl: string, con
         await new Promise((resolve) => setTimeout(resolve, 1_000));
 
         expect(client.getSession()).toBe(secondSession);
-        let notificationCount = 0;
-        await client.subscribe([integerNodeId], () => { notificationCount++; }, { requestedPublishingInterval: 100 });
-        await vi.waitFor(() => expect(notificationCount).toBeGreaterThan(1), { timeout: 5_000 });
+        const countBefore = notificationCount;
+        await vi.waitFor(() => expect(notificationCount).toBeGreaterThan(countBefore + 1), { timeout: 5_000 });
     });
 }
 

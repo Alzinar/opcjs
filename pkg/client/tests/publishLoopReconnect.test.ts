@@ -11,12 +11,14 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ChannelClosedError, NodeId } from 'opcjs-base'
+import { ChannelClosedError, NodeId, ServiceError, StatusCode } from 'opcjs-base'
 
 import { Client } from '../src/client.js'
 import { ConfigurationClient } from '../src/configuration/configurationClient.js'
 import { SubscriptionHandler } from '../src/subscription/subscriptionHandler.js'
 import { UserIdentity } from '../src/userIdentity.js'
+
+const messageNotAvailable = new ServiceError('not available', StatusCode.BadMessageNotAvailable)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -177,7 +179,7 @@ describe('SubscriptionHandler – publish error callback', () => {
 
     // Simulate service update after reconnect.
     handler.updateServices(
-      { createSubscription: vi.fn(), publish } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
+      { createSubscription: vi.fn(), publish, republish: vi.fn().mockRejectedValue(messageNotAvailable) } as unknown as ConstructorParameters<typeof SubscriptionHandler>[0],
       { createMonitoredItems: vi.fn() } as unknown as ConstructorParameters<typeof SubscriptionHandler>[1],
     )
     handler.restartPublishLoop()
@@ -398,7 +400,7 @@ describe('Client – disconnect stops the subscription handler', () => {
     c.session = undefined
     c.sessionHandler = undefined
     c.secureChannelFacade = { close: vi.fn() }
-    c.ws = { close: vi.fn() }
+    c.transport = { close: vi.fn() }
 
     await client.disconnect()
 

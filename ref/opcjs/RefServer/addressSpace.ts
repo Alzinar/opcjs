@@ -4,13 +4,24 @@
  * Everything lives in the custom namespace `http://opcjs.dev/UA/RefServer/` (ns=2) with string
  * NodeIds, except where a numeric/GUID/opaque identifier is the point of the node. Expected
  * values are verified by tst/node/tests/commonAddressSpace.ts.
- *
- * The `Methods` object (Add/Slow) is intentionally absent: opcjs-server has no Call service yet.
  */
 
-import { AccessLevelFlags, AddressSpace, AttributeId, ObjectIds, ObjectTypeIds, ReferenceTypeIds } from 'opcjs-server';
-import type { VariableNode } from 'opcjs-server';
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
+  AccessLevelExFlags,
+  AccessLevelFlags,
+  AddressSpace,
+  AttributeId,
+  MethodError,
+  ObjectIds,
+  ObjectTypeIds,
+  ReferenceTypeIds,
+  VariableTypeIds,
+} from 'opcjs-server';
+import type { MethodArgument, MethodHandler, VariableNode } from 'opcjs-server';
+import {
+  AccessRestrictionFlags,
   CurrencyUnitType,
   DataValue,
   DiagnosticInfo,
@@ -18,6 +29,9 @@ import {
   ExpandedNodeId,
   ExtensionObject,
   LocalizedText,
+  PermissionFlags,
+  type RolePermission,
+  WellKnownRoles,
   NodeId,
   QualifiedName,
   Range,
@@ -51,6 +65,8 @@ export type RefAddressSpace = {
   integerVariable: VariableNode;
   /** Triangle wave (0..100, step 1), advanced by the server entry point. */
   triangleVariable: VariableNode;
+  /** How often a client has called the method `Add`. */
+  getCallCount: () => number;
 };
 
 type VariantInput = Parameters<typeof Variant.newFrom>[0];
@@ -108,8 +124,19 @@ const SCALAR_TYPES = (customNamespaceIndex: number): ScalarType[] => [
   },
 ];
 
-export function buildAddressSpace(): RefAddressSpace {
+/**
+ * Builds the common address space.
+ *
+ * @param precedingNamespaceUri - URI of an additional namespace, which gets the index 2 that the custom
+ *   namespace has otherwise.
+ */
+export function buildAddressSpace(precedingNamespaceUri?: string): RefAddressSpace {
   const addressSpace = new AddressSpace();
+  if (precedingNamespaceUri !== undefined) {
+    // Has the NodeId that `Integer` has otherwise, so clients notice if they use outdated indexes.
+    const decoyId = NodeId.newString(addressSpace.addNamespace(precedingNamespaceUri), 'Integer');
+    addressSpace.addVariable(decoyId, 'Integer', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(-1)));
+  }
   const ns = addressSpace.addNamespace(CUSTOM_NAMESPACE_URI);
 
   const objectsFolder = NodeId.newNumeric(0, ObjectIds.ObjectsFolder);
@@ -244,7 +271,131 @@ export function buildAddressSpace(): RefAddressSpace {
   );
   addProperty(mode.nodeId, 'Mode', 'RestrictToList', 1, Variant.newFrom(true));
 
-  return { addressSpace, integerVariable, triangleVariable };
+  // Nodes that depend on the roles of the user, or on the security of the channel.
+  const permissions = addFolder('Permissions', objectsFolder);
+  const { Browse, Call, Read, ReadRolePermissions, Write } = PermissionFlags;
+  const { Anonymous, AuthenticatedUser, Operator, SecurityAdmin } = WellKnownRoles;
+  const addProtected = (name: string, rolePermissions: RolePermission[]): void => {
+    addVariable(id(name), name, 6, Variant.newFrom(uaInt32(42)), -1, permissions);
+    addressSpace.setRolePermissions(id(name), rolePermissions);
+  };
+  addProtected('Protected_Int32', [
+    { roleId: Anonymous, permissions: Browse },
+    { roleId: AuthenticatedUser, permissions: Browse | Read },
+    { roleId: Operator, permissions: Browse | Read | Write },
+    { roleId: SecurityAdmin, permissions: Browse | ReadRolePermissions },
+  ]);
+  addProtected('Hidden_Int32', [{ roleId: AuthenticatedUser, permissions: Browse | Read }]);
+  addVariable(id('Encrypted_Int32'), 'Encrypted_Int32', 6, Variant.newFrom(uaInt32(42)), -1, permissions);
+  addressSpace.setAccessRestrictions(id('Encrypted_Int32'), AccessRestrictionFlags.EncryptionRequired);
+  const protectedMethod = addressSpace.addMethod(id('Permissions.Protected'), 'Protected').nodeId;
+  addressSpace.addReference(permissions, NodeId.newNumeric(0, ReferenceTypeIds.HasComponent), protectedMethod);
+  addressSpace.implementMethod(protectedMethod, { execute: () => undefined });
+  addressSpace.setRolePermissions(protectedMethod, [
+    { roleId: Anonymous, permissions: Browse },
+    { roleId: AuthenticatedUser, permissions: Browse },
+    { roleId: Operator, permissions: Browse | Call },
+  ]);
+
+  addServerFacetNodes(addressSpace, ns);
+  const getCallCount = addMethods(addressSpace, ns);
+
+  return { addressSpace, integerVariable, triangleVariable, getCallCount };
+}
+
+/** Adds examples of optional features of opcjs-server, which the other RefServers do not have. */
+function addServerFacetNodes(addressSpace: AddressSpace, ns: number): void {
+  const ns0 = (identifier: number) => NodeId.newNumeric(0, identifier);
+  const addVariable = (name: string, dataTypeId: number, value: Variant, accessLevel: number, accessLevelEx = 0): NodeId => {
+    const { nodeId } = addressSpace.addVariable(
+      NodeId.newString(ns, name), name, ns0(dataTypeId), value, Array.isArray(value.value) ? 1 : -1,
+      undefined, accessLevel, undefined, accessLevelEx,
+    );
+    addressSpace.addReference(ns0(ObjectIds.ObjectsFolder), ns0(ReferenceTypeIds.Organizes), nodeId);
+    return nodeId;
+  };
+  const addProperty = (ownerId: NodeId, name: string, dataTypeId: number, value: Variant): void => {
+    const property = addressSpace.addVariable(
+      NodeId.newString(ns, `${ownerId.identifier}.${name}`), name, ns0(dataTypeId), value, Array.isArray(value.value) ? 1 : -1,
+    );
+    addressSpace.addReference(ownerId, ns0(ReferenceTypeIds.HasProperty), property.nodeId);
+  };
+
+  addVariable(
+    'PiConstant', 11, Variant.newFrom(uaDouble(Math.PI)), AccessLevelFlags.CurrentRead,
+    AccessLevelExFlags.Constant | AccessLevelExFlags.NonVolatile,
+  );
+  addVariable(
+    'FullArrayOnlyArray', 6, Variant.newFrom([uaInt32(0), uaInt32(0), uaInt32(0)]), READ_WRITE, AccessLevelExFlags.WriteFullArrayOnly,
+  );
+
+  const statusFlags = addVariable('StatusFlags', 7, Variant.newFrom(uaUint32(0b101)), AccessLevelFlags.CurrentRead);
+  addressSpace.addReference(statusFlags, ns0(ReferenceTypeIds.HasTypeDefinition), ns0(VariableTypeIds.OptionSetType));
+  addProperty(statusFlags, 'OptionSetValues', 21, Variant.newFrom([
+    new LocalizedText(undefined, 'Running'),
+    new LocalizedText(undefined, 'Alarm'),
+    new LocalizedText(undefined, 'Maintenance'),
+  ]));
+
+  const trafficLight = addVariable('TrafficLight', 6, Variant.newFrom(uaInt32(1)), AccessLevelFlags.CurrentRead);
+  addProperty(trafficLight, 'ValueAsText', 21, Variant.newFrom(new LocalizedText(undefined, 'Yellow')));
+
+  // An ObjectType that implements an interface, and has a default name for its instances as an AddIn.
+  const interfaceType = addressSpace.addObjectType(NodeId.newString(ns, 'IDemoCapabilityType'), 'IDemoCapabilityType');
+  addressSpace.addReference(ns0(ObjectTypeIds.BaseInterfaceType), ns0(ReferenceTypeIds.HasSubtype), interfaceType.nodeId);
+  const addInType = addressSpace.addObjectType(NodeId.newString(ns, 'DemoAddInType'), 'DemoAddInType');
+  addressSpace.addReference(ns0(ObjectTypeIds.BaseObjectType), ns0(ReferenceTypeIds.HasSubtype), addInType.nodeId);
+  addressSpace.addReference(addInType.nodeId, ns0(ReferenceTypeIds.HasInterface), interfaceType.nodeId);
+  addProperty(addInType.nodeId, 'DefaultInstanceBrowseName', 20, Variant.newFrom(new QualifiedName(ns, 'DemoAddIn')));
+  const addIn = addressSpace.addObject(NodeId.newString(ns, 'DemoAddIn'), 'DemoAddIn');
+  addressSpace.addReference(addIn.nodeId, ns0(ReferenceTypeIds.HasTypeDefinition), addInType.nodeId);
+  addressSpace.addReference(ns0(ObjectIds.Server), ns0(ReferenceTypeIds.HasAddIn), addIn.nodeId);
+
+  const view = addressSpace.addView(NodeId.newString(ns, 'ServerView'), 'ServerView');
+  addressSpace.addReference(ns0(ObjectIds.ViewsFolder), ns0(ReferenceTypeIds.Organizes), view.nodeId);
+}
+
+/** Adds the `Methods` object. Returns a function that tells how often `Add` was called. */
+function addMethods(addressSpace: AddressSpace, ns: number): () => number {
+  const ns0 = (identifier: number) => NodeId.newNumeric(0, identifier);
+  const methods = addressSpace.addObject(NodeId.newString(ns, 'Methods'), 'Methods');
+  addressSpace.addReference(ns0(ObjectIds.ObjectsFolder), ns0(ReferenceTypeIds.Organizes), methods.nodeId);
+  addressSpace.addReference(methods.nodeId, ns0(ReferenceTypeIds.HasTypeDefinition), ns0(ObjectTypeIds.BaseObjectType));
+
+  const argument = (name: string, dataTypeId: number, valueRank = -1): MethodArgument =>
+    ({ name, dataType: ns0(dataTypeId), valueRank });
+  const addMethod = (name: string, inputArguments: MethodArgument[], outputArguments: MethodArgument[], execute: MethodHandler) => {
+    const method = addressSpace.addMethod(NodeId.newString(ns, `Methods.${name}`), name);
+    addressSpace.addReference(methods.nodeId, ns0(ReferenceTypeIds.HasComponent), method.nodeId);
+    addressSpace.implementMethod(method.nodeId, { inputArguments, outputArguments, execute });
+  };
+
+  let callCount = 0;
+  addMethod('Add', [argument('a', 6), argument('b', 6)], [argument('sum', 6)], ([a, b]) => {
+    callCount++;
+    return [Variant.newFrom(uaInt32((Number(a.value) + Number(b.value)) | 0))];
+  });
+  addMethod('Slow', [argument('ms', 7)], [], async ([ms]) => {
+    await delay(Number(ms.value));
+  });
+  addMethod('HashStringToMd5', [argument('input', 12)], [argument('hash', 15)], ([input]) =>
+    [Variant.newFrom(new Uint8Array(createHash('md5').update(String(input.value ?? '')).digest()))]);
+  addMethod('Md5HashToHex', [argument('hash', 15)], [argument('hex', 12)], ([hash]) =>
+    [Variant.newFrom(Buffer.from((hash.value ?? new Uint8Array()) as Uint8Array).toString('hex'))]);
+  addMethod('HexToBytes', [argument('hex', 12)], [argument('bytes', 15)], ([hex]) => {
+    const text = String(hex.value ?? '');
+    if (!/^([0-9a-f]{2})*$/i.test(text)) {
+      throw new MethodError('not a hexadecimal number', StatusCode.BadInvalidArgument);
+    }
+    return [Variant.newFrom(new Uint8Array(Buffer.from(text, 'hex')))];
+  });
+  addMethod('EchoByteString', [argument('input', 15)], [argument('output', 15)], inputs => inputs);
+  addMethod('EchoLocalizedText', [argument('input', 21)], [argument('output', 21)], inputs => inputs);
+  addMethod('EchoLocalizedTextArray', [argument('input', 21, 1)], [argument('output', 21, 1)], inputs => inputs);
+  addMethod('SumDoubleArray', [argument('values', 11, 1)], [argument('sum', 11)], ([values]) =>
+    [Variant.newFrom(uaDouble(((values.value ?? []) as number[]).reduce((sum, value) => sum + value, 0)))]);
+
+  return () => callCount;
 }
 
 function makeRange(low: number, high: number): Range {

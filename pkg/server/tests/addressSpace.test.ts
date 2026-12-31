@@ -1,10 +1,13 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 
 import {
+  BuiltInType,
   DataValue,
+  type ExtensionObject,
   NodeId,
   SamplingIntervalDiagnosticsDataType,
   ServerStateEnum,
+  type ServerStatusDataType,
   Variant,
   StatusCode,
   uaInt32,
@@ -18,7 +21,7 @@ const BUILTIN_LOCALIZED_TEXT = 21
 
 import { AddressSpace } from '../src/addressSpace/addressSpace.js'
 import { AttributeId } from '../src/addressSpace/node.js'
-import { CustomIds } from '../src/addressSpace/wellKnownIds.js'
+import { ObjectIds, ReferenceTypeIds } from '../src/addressSpace/wellKnownIds.js'
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -58,6 +61,23 @@ describe('AddressSpace – pre-populated nodes', () => {
     expect(dv.statusCode).toBe(StatusCode.Good)
   })
 
+  it('ServerStatus/CurrentTime node (i=2258) is a component of ServerStatus with the current time', () => {
+    vi.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') })
+    try {
+      const as = new AddressSpace()
+      const currentTimeId = NodeId.newNumeric(0, 2258)
+      expect(as.read(currentTimeId, AttributeId.DataType).value?.value).toEqual(NodeId.newNumeric(0, 294)) // UtcTime
+
+      vi.setSystemTime(new Date('2026-01-01T00:00:05Z'))
+
+      expect(as.read(currentTimeId, AttributeId.Value).value?.value).toEqual(new Date('2026-01-01T00:00:05Z'))
+      const components = as.getNode(NodeId.newNumeric(0, 2256))?.getReferences() ?? []
+      expect(components.map(({ targetNodeId }) => targetNodeId.toString())).toContain(currentTimeId.toString())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ServerStatus/State node (i=2259) follows setServerState', () => {
     const as = new AddressSpace()
     const stateId = NodeId.newNumeric(0, 2259)
@@ -66,6 +86,149 @@ describe('AddressSpace – pre-populated nodes', () => {
     as.setServerState(ServerStateEnum.Shutdown)
 
     expect(as.read(stateId, AttributeId.Value).value?.value).toBe(4) // Shutdown
+  })
+})
+
+describe('AddressSpace – Server/EstimatedReturnTime (i=12885)', () => {
+  const estimatedReturnTimeId = NodeId.newNumeric(0, 12885)
+  const noEstimate = new Date('1601-01-01T00:00:00Z')
+
+  it('is a property of the Server object without an estimate', () => {
+    const as = new AddressSpace()
+    const reference = as.getNode(NodeId.newNumeric(0, 2253))?.getReferences()
+      .find(({ targetNodeId }) => targetNodeId.toString() === estimatedReturnTimeId.toString())
+    expect(reference?.referenceTypeId).toEqual(NodeId.newNumeric(0, 46)) // HasProperty
+    expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(noEstimate)
+  })
+
+  it('has the estimate until the server is running again', () => {
+    const as = new AddressSpace()
+    const returnTime = new Date('2030-01-01T00:00:00Z')
+    as.setServerState(ServerStateEnum.Shutdown, returnTime)
+    expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(returnTime)
+
+    as.setServerState(ServerStateEnum.Running)
+    expect(as.read(estimatedReturnTimeId, AttributeId.Value).value?.value).toEqual(noEstimate)
+  })
+})
+
+describe('AddressSpace – ServerStatus/SecondsTillShutdown (i=2992)', () => {
+  const secondsTillShutdownId = NodeId.newNumeric(0, 2992)
+  const serverStatusId = NodeId.newNumeric(0, 2256)
+  const now = new Date('2026-01-01T00:00:00Z')
+  let as: AddressSpace
+
+  /** The value of the node, which must be the one in the structure of `ServerStatus`. */
+  function readSeconds(): unknown {
+    const seconds = as.read(secondsTillShutdownId, AttributeId.Value).value?.value
+    const status = as.read(serverStatusId, AttributeId.Value).value?.value as ExtensionObject
+    expect((status.data as ServerStatusDataType).secondsTillShutdown).toBe(seconds)
+    return seconds
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now })
+    as = new AddressSpace()
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('is a UInt32 component of ServerStatus', () => {
+    const reference = as.getNode(serverStatusId)?.getReferences()
+      .find(({ targetNodeId }) => targetNodeId.toString() === secondsTillShutdownId.toString())
+    expect(reference?.referenceTypeId).toEqual(NodeId.newNumeric(0, 47)) // HasComponent
+    expect(as.read(secondsTillShutdownId, AttributeId.DataType).value?.value).toEqual(NodeId.newNumeric(0, 7))
+    expect(as.read(secondsTillShutdownId, AttributeId.Value).value?.type).toBe(BuiltInType.UInt32)
+  })
+
+  it('counts down to the shutdown', () => {
+    expect(readSeconds()).toBe(0)
+
+    as.setServerState(ServerStateEnum.Shutdown, undefined, { time: new Date(now.getTime() + 10_000) })
+    expect(readSeconds()).toBe(10)
+    vi.advanceTimersByTime(3_500)
+    expect(readSeconds()).toBe(7)
+    vi.advanceTimersByTime(10_000)
+    expect(readSeconds()).toBe(0)
+  })
+
+  it('is 0 if the time of the shutdown is not known, or if the server is running again', () => {
+    const shutdownTime = new Date(now.getTime() + 10_000)
+    as.setServerState(ServerStateEnum.Shutdown)
+    expect(readSeconds()).toBe(0)
+
+    as.setServerState(ServerStateEnum.Shutdown, undefined, { time: shutdownTime })
+    as.setServerState(ServerStateEnum.Running, undefined, { time: shutdownTime })
+    expect(readSeconds()).toBe(0)
+  })
+})
+
+describe('AddressSpace – components of ServerStatus (i=2256)', () => {
+  const numeric = (id: number): NodeId => NodeId.newNumeric(0, id)
+
+  const description = {
+    productUri: 'urn:product',
+    manufacturerName: 'Manufacturer',
+    productName: 'Product',
+    softwareVersion: '1.2.3',
+    buildNumber: '45',
+    buildDate: new Date('2026-01-01T00:00:00Z'),
+  }
+
+  const readValue = (as: AddressSpace, id: number): unknown =>
+    as.read(numeric(id), AttributeId.Value).value?.value
+
+  const readStatus = (as: AddressSpace): ServerStatusDataType =>
+    (readValue(as, 2256) as ExtensionObject).data as ServerStatusDataType
+
+  it.each<[string, number, number, number, (status: ServerStatusDataType) => unknown]>([
+    ['StartTime', 2256, 2257, 294, ({ startTime }) => startTime],
+    ['State', 2256, 2259, 852, ({ state }) => state],
+    ['ShutdownReason', 2256, 2993, 21, ({ shutdownReason }) => shutdownReason],
+    ['ProductName', 2260, 2261, 12, ({ buildInfo }) => buildInfo.productName],
+    ['ProductUri', 2260, 2262, 12, ({ buildInfo }) => buildInfo.productUri],
+    ['ManufacturerName', 2260, 2263, 12, ({ buildInfo }) => buildInfo.manufacturerName],
+    ['SoftwareVersion', 2260, 2264, 12, ({ buildInfo }) => buildInfo.softwareVersion],
+    ['BuildNumber', 2260, 2265, 12, ({ buildInfo }) => buildInfo.buildNumber],
+    ['BuildDate', 2260, 2266, 294, ({ buildInfo }) => buildInfo.buildDate],
+  ])('%s has the value of the structure', (browseName, parentId, id, dataTypeId, getExpected) => {
+    const as = new AddressSpace()
+    as.setBuildInfo(description)
+
+    expect(readValue(as, id)).toEqual(getExpected(readStatus(as)))
+    expect(as.read(numeric(id), AttributeId.BrowseName).value?.value).toMatchObject({ name: browseName })
+    expect(as.read(numeric(id), AttributeId.DataType).value?.value).toEqual(numeric(dataTypeId))
+    const reference = as.getNode(numeric(parentId))?.getReferences()
+      .find(({ targetNodeId }) => targetNodeId.toString() === numeric(id).toString())
+    expect(reference?.referenceTypeId).toEqual(numeric(47)) // HasComponent
+  })
+
+  it('BuildInfo has the value of the structure', () => {
+    const as = new AddressSpace()
+    as.setBuildInfo(description)
+    expect((readValue(as, 2260) as ExtensionObject).data).toEqual(readStatus(as).buildInfo)
+    expect(readStatus(as).buildInfo).toMatchObject(description)
+  })
+
+  it('BuildInfo has no made-up values', () => {
+    expect(readStatus(new AddressSpace()).buildInfo).toMatchObject({
+      productUri: '',
+      manufacturerName: '',
+      productName: '',
+      softwareVersion: '',
+      buildNumber: '',
+      buildDate: new Date('1601-01-01T00:00:00Z'),
+    })
+  })
+
+  it('ShutdownReason has the reason until the server is running again', () => {
+    const as = new AddressSpace()
+    as.setServerState(ServerStateEnum.Shutdown, undefined, { reason: 'Maintenance' })
+    expect(readValue(as, 2993)).toMatchObject({ text: 'Maintenance' })
+    expect(readStatus(as).shutdownReason).toMatchObject({ text: 'Maintenance' })
+
+    as.setServerState(ServerStateEnum.Running)
+    expect(readValue(as, 2993)).toMatchObject({ text: '' })
   })
 })
 
@@ -84,9 +247,32 @@ describe('AddressSpace – addNamespace', () => {
     const dv = as.read(NodeId.newNumeric(0, 2255), AttributeId.Value)
     expect(dv.value?.value).toEqual([
       'http://opcfoundation.org/UA/',
-      'urn:opcjs-server:default-namespace',
+      'urn:opcjs-server:default-instance',
       'http://example.com/UA/Test/',
     ])
+  })
+
+  it('keeps the added namespaces if the ApplicationUri is set', () => {
+    const as = new AddressSpace()
+    as.addNamespace('http://example.com/UA/Test/')
+    as.setApplicationUri('urn:my:server')
+    const dv = as.read(NodeId.newNumeric(0, 2255), AttributeId.Value)
+    expect(dv.value?.value).toEqual([
+      'http://opcfoundation.org/UA/',
+      'urn:my:server',
+      'http://example.com/UA/Test/',
+    ])
+  })
+
+  it('describes namespace 1 with the ApplicationUri in the namespace metadata', () => {
+    const as = new AddressSpace()
+    as.setApplicationUri('urn:my:server')
+    const metadata = NodeId.newString(1, 'NamespaceMetadata')
+    expect(as.getNode(metadata)?.browseName).toMatchObject({ namespaceIndex: 1, name: 'urn:my:server' })
+    expect(as.read(metadata, AttributeId.BrowseName).value?.value).toMatchObject({ namespaceIndex: 1, name: 'urn:my:server' })
+    expect(as.getNode(metadata)?.displayName.text).toBe('urn:my:server')
+    expect(as.read(metadata, AttributeId.DisplayName).value?.value).toMatchObject({ text: 'urn:my:server' })
+    expect(as.read(NodeId.newString(1, 'NamespaceMetadata.NamespaceUri'), AttributeId.Value).value?.value).toBe('urn:my:server')
   })
 
   it('assigns increasing indexes across multiple calls', () => {
@@ -187,19 +373,145 @@ describe('AddressSpace – addVariable', () => {
   })
 })
 
+// ── Standard nodes ────────────────────────────────────────────────────────────
+
+describe('AddressSpace – standard nodes', () => {
+  // From https://github.com/OPCFoundation/UA-Nodeset/blob/latest/Schema/NodeIds.csv
+  it.each([
+    [2253, 'EstimatedReturnTime', 12885],
+    [2253, 'LocalTime', 17634],
+    [2253, 'Namespaces', 11715],
+    [11715, 'http://opcfoundation.org/UA/', 15957],
+    [15957, 'NamespaceUri', 15958],
+    [15957, 'NamespaceVersion', 15959],
+    [15957, 'NamespacePublicationDate', 15960],
+    [15957, 'IsNamespaceSubset', 15961],
+    [15957, 'StaticNodeIdTypes', 15962],
+    [15957, 'StaticNumericNodeIdRange', 15963],
+    [15957, 'StaticStringNodeIdPattern', 15964],
+    [2253, 'ServerDiagnostics', 2274],
+    [2274, 'SamplingIntervalDiagnosticsArray', 2289],
+    [2274, 'EnabledFlag', 2294],
+    [2274, 'ServerDiagnosticsSummary', 2275],
+    [2275, 'ServerViewCount', 2276],
+    [2275, 'CurrentSessionCount', 2277],
+    [2275, 'CumulatedSessionCount', 2278],
+    [2275, 'SecurityRejectedSessionCount', 2279],
+    [2275, 'SessionTimeoutCount', 2281],
+    [2275, 'SessionAbortCount', 2282],
+    [2275, 'PublishingIntervalCount', 2284],
+    [2275, 'CurrentSubscriptionCount', 2285],
+    [2275, 'CumulatedSubscriptionCount', 2286],
+    [2275, 'SecurityRejectedRequestsCount', 2287],
+    [2275, 'RejectedRequestsCount', 2288],
+    [2275, 'RejectedSessionCount', 3705],
+    [2274, 'SubscriptionDiagnosticsArray', 2290],
+    [2274, 'SessionsDiagnosticsSummary', 3706],
+    [3706, 'SessionDiagnosticsArray', 3707],
+    [3706, 'SessionSecurityDiagnosticsArray', 3708],
+    [58, 'SessionsDiagnosticsSummaryType', 2026],
+    [58, 'SessionDiagnosticsObjectType', 2029],
+    [63, 'ServerDiagnosticsSummaryType', 2150],
+    [63, 'SamplingIntervalDiagnosticsArrayType', 2164],
+    [63, 'SubscriptionDiagnosticsArrayType', 2171],
+    [63, 'SubscriptionDiagnosticsType', 2172],
+    [63, 'SessionDiagnosticsArrayType', 2196],
+    [63, 'SessionDiagnosticsVariableType', 2197],
+    [63, 'SessionSecurityDiagnosticsArrayType', 2243],
+    [63, 'SessionSecurityDiagnosticsType', 2244],
+    [2268, 'ModellingRules', 2996],
+    [2268, 'AggregateFunctions', 2997],
+    [2268, 'MaxSessions', 24095],
+    [2268, 'MaxSubscriptions', 24096],
+    [2268, 'MaxMonitoredItems', 24097],
+    [2268, 'MaxSubscriptionsPerSession', 24098],
+    [2268, 'MaxMonitoredItemsPerSubscription', 24104],
+    [2268, 'MaxMonitoredItemsQueueSize', 31916],
+    [11704, 'MaxNodesPerRead', 11705],
+    [11704, 'MaxNodesPerWrite', 11707],
+    [11704, 'MaxNodesPerMethodCall', 11709],
+    [11704, 'MaxNodesPerBrowse', 11710],
+    [11704, 'MaxNodesPerRegisterNodes', 11711],
+    [11704, 'MaxNodesPerTranslateBrowsePathsToNodeIds', 11712],
+    [11704, 'MaxMonitoredItemsPerCall', 11714],
+    [85, 'Locations', 31915],
+    [62, 'OptionSetType', 11487],
+    [62, 'SelectionListType', 16309],
+    [47, 'HasAddIn', 17604],
+  ])('i=%i has the child %s with i=%i', (parentId, name, id) => {
+    const as = new AddressSpace()
+    const nodeId = NodeId.newNumeric(0, id)
+    expect(as.getNode(nodeId)?.browseName).toMatchObject({ namespaceIndex: 0, name })
+    const parents = as.getNode(nodeId)?.getReferences().filter(({ isForward }) => !isForward)
+    expect(parents?.map(({ targetNodeId }) => targetNodeId.toString())).toContain(NodeId.newNumeric(0, parentId).toString())
+  })
+
+  it('leaves namespace 1 to the application, except for the namespace metadata', () => {
+    const as = new AddressSpace()
+    const found = new Set<string>()
+    const visit = (nodeId: NodeId): void => {
+      const key = nodeId.toString()
+      if (found.has(key)) return
+      found.add(key)
+      as.getNode(nodeId)?.getReferences().forEach(({ targetNodeId }) => visit(targetNodeId))
+    }
+    visit(NodeId.newNumeric(0, ObjectIds.RootFolder))
+    expect(found.size).toBeGreaterThan(100)
+    const own = [...found].filter(key => key.startsWith('ns=1;'))
+    expect(own).toHaveLength(8)
+    expect(own.filter(key => !key.startsWith('ns=1;s=NamespaceMetadata'))).toEqual([])
+  })
+
+  it('does not tell limits that the server does not have', () => {
+    const as = new AddressSpace()
+    for (const id of [ObjectIds.ServerCapabilities_MaxArrayLength, ObjectIds.ServerCapabilities_MaxStringLength, ObjectIds.ServerCapabilities_MaxByteStringLength]) {
+      expect(as.getNode(NodeId.newNumeric(0, id))).toBeUndefined()
+    }
+  })
+
+  it.each([
+    ['namespace 0', NodeId.newNumeric(0, ObjectIds.OPCUANamespaceMetadata), {
+      NamespaceUri: 'http://opcfoundation.org/UA/',
+      NamespaceVersion: '1.05.07',
+      NamespacePublicationDate: new Date('2026-07-30T00:00:00Z'),
+      IsNamespaceSubset: true,
+      StaticNodeIdTypes: [0],
+      StaticNumericNodeIdRange: [],
+      StaticStringNodeIdPattern: undefined,
+    }],
+    ['namespace 1', NodeId.newString(1, 'NamespaceMetadata'), {
+      NamespaceUri: 'urn:opcjs-server:default-instance',
+      NamespaceVersion: undefined,
+      NamespacePublicationDate: new Date('1601-01-01T00:00:00Z'),
+      IsNamespaceSubset: false,
+      StaticNodeIdTypes: [],
+      StaticNumericNodeIdRange: [],
+      StaticStringNodeIdPattern: undefined,
+    }],
+  ])('describes %s with all mandatory properties', (_name, metadataId, expected) => {
+    const as = new AddressSpace()
+    const properties = as.getNode(metadataId)?.getReferences()
+      .filter(({ isForward, referenceTypeId }) => isForward && referenceTypeId.identifier === ReferenceTypeIds.HasProperty)
+      .map(({ targetNodeId }) => as.getNode(targetNodeId))
+    expect(properties?.every(property => property?.browseName.namespaceIndex === 0)).toBe(true)
+    expect(Object.fromEntries(properties?.map(property =>
+      [property?.browseName.name, property?.read(AttributeId.Value).value?.value]) ?? [])).toEqual(expected)
+  })
+})
+
 // ── Embedded DataChange Subscription 2022 Server Facet ───────────────────────
 
 describe('AddressSpace – Base Info Server Capabilities Subscriptions', () => {
   it('exposes MaxSubscriptions, MaxMonitoredItems, MaxSubscriptionsPerSession, MaxMonitoredItemsPerSubscription and MaxMonitoredItemsQueueSize', () => {
     const as = new AddressSpace()
     for (const id of [
-      CustomIds.ServerCapabilities_MaxSubscriptions,
-      CustomIds.ServerCapabilities_MaxMonitoredItems,
-      CustomIds.ServerCapabilities_MaxSubscriptionsPerSession,
-      CustomIds.ServerCapabilities_MaxMonitoredItemsPerSubscription,
-      CustomIds.ServerCapabilities_MaxMonitoredItemsQueueSize,
+      ObjectIds.ServerCapabilities_MaxSubscriptions,
+      ObjectIds.ServerCapabilities_MaxMonitoredItems,
+      ObjectIds.ServerCapabilities_MaxSubscriptionsPerSession,
+      ObjectIds.ServerCapabilities_MaxMonitoredItemsPerSubscription,
+      ObjectIds.ServerCapabilities_MaxMonitoredItemsQueueSize,
     ]) {
-      const dv = as.read(NodeId.newNumeric(1, id), AttributeId.Value)
+      const dv = as.read(NodeId.newNumeric(0, id), AttributeId.Value)
       expect(dv.statusCode).toBe(StatusCode.Good)
       expect(dv.value?.value).toBeGreaterThan(0)
     }
@@ -207,14 +519,14 @@ describe('AddressSpace – Base Info Server Capabilities Subscriptions', () => {
 
   it('exposes MaxMonitoredItemsPerCall under OperationLimits', () => {
     const as = new AddressSpace()
-    const dv = as.read(NodeId.newNumeric(1, CustomIds.OperationLimits_MaxMonitoredItemsPerCall), AttributeId.Value)
+    const dv = as.read(NodeId.newNumeric(0, ObjectIds.OperationLimits_MaxMonitoredItemsPerCall), AttributeId.Value)
     expect(dv.statusCode).toBe(StatusCode.Good)
     expect(dv.value?.value).toBeGreaterThan(0)
   })
 
   it('exposes an AggregateFunctions folder', () => {
     const as = new AddressSpace()
-    const dv = as.read(NodeId.newNumeric(1, CustomIds.ServerCapabilities_AggregateFunctions), AttributeId.NodeClass)
+    const dv = as.read(NodeId.newNumeric(0, ObjectIds.ServerCapabilities_AggregateFunctions), AttributeId.NodeClass)
     expect(dv.statusCode).toBe(StatusCode.Good)
   })
 })
@@ -223,7 +535,7 @@ describe('AddressSpace – Base Info Fixed SamplingInterval', () => {
   it('SamplingIntervalDiagnosticsArray reads as empty until wired', () => {
     const as = new AddressSpace()
     const dv = as.read(
-      NodeId.newNumeric(1, CustomIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
+      NodeId.newNumeric(0, ObjectIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
       AttributeId.Value,
     )
     expect(dv.statusCode).toBe(StatusCode.Good)
@@ -240,7 +552,7 @@ describe('AddressSpace – Base Info Fixed SamplingInterval', () => {
     as.wireSubscriptionDiagnostics(() => [diag])
 
     const dv = as.read(
-      NodeId.newNumeric(1, CustomIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
+      NodeId.newNumeric(0, ObjectIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
       AttributeId.Value,
     )
     expect(dv.value?.value).toEqual([])
@@ -256,13 +568,13 @@ describe('AddressSpace – Base Info Fixed SamplingInterval', () => {
     as.wireSubscriptionDiagnostics(() => [diag])
 
     as.write(
-      NodeId.newNumeric(1, CustomIds.ServerDiagnostics_EnabledFlag),
+      NodeId.newNumeric(0, ObjectIds.ServerDiagnostics_EnabledFlag),
       AttributeId.Value,
       new DataValue(Variant.newFrom(true), StatusCode.Good),
     )
 
     const dv = as.read(
-      NodeId.newNumeric(1, CustomIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
+      NodeId.newNumeric(0, ObjectIds.ServerDiagnostics_SamplingIntervalDiagnosticsArray),
       AttributeId.Value,
     )
     expect(dv.statusCode).toBe(StatusCode.Good)

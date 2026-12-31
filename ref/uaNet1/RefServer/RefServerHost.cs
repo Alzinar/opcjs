@@ -41,6 +41,15 @@ internal sealed class RefServerHost : StandardServer
             }
         };
 
+        // The SDK leaves it to the application to assign roles, even to anonymous users.
+        server.SessionManager.ImpersonateUser += (_, args) =>
+        {
+            if (args.NewIdentity is null or AnonymousIdentityToken)
+            {
+                args.Identity = args.EffectiveIdentity = new RoleBasedIdentity(new UserIdentity(), [Role.Anonymous]);
+            }
+        };
+
         if (userName is null || password is null)
         {
             return;
@@ -57,7 +66,8 @@ internal sealed class RefServerHost : StandardServer
                 token.DecryptedPassword is { } suppliedPassword &&
                 CryptographicOperations.FixedTimeEquals(suppliedPassword, password))
             {
-                IUserIdentity identity = new UserIdentity(token);
+                IUserIdentity identity = new RoleBasedIdentity(
+                    new UserIdentity(token), [Role.AuthenticatedUser, Role.Operator]);
                 args.Identity = identity;
                 args.EffectiveIdentity = identity;
                 return;
@@ -129,13 +139,29 @@ internal sealed class RefServerHost : StandardServer
         await store.AddAsync(certificate);
     }
 
-    /// <summary>Closes every session and deletes its subscriptions, without notifying the clients.</summary>
-    public void CloseSessions()
+    /// <summary>
+    /// Closes every session and deletes all subscriptions, without notifying the clients. That includes
+    /// subscriptions without a session: the SDK leaves one behind if a session is closed while it still
+    /// creates a subscription.
+    /// </summary>
+    public async Task CloseSessions()
+    {
+        CloseSessions(deleteSubscriptions: true);
+        foreach (ISubscription subscription in ServerInternal.SubscriptionManager.GetSubscriptions())
+        {
+            await ServerInternal.DeleteSubscriptionAsync(subscription.Id);
+        }
+    }
+
+    /// <summary>Closes every session like after its timeout: the subscriptions stay until their lifetime ends.</summary>
+    public void ExpireSessions() => CloseSessions(deleteSubscriptions: false);
+
+    private void CloseSessions(bool deleteSubscriptions)
     {
         foreach (ISession session in ServerInternal.SessionManager.GetSessions())
         {
             var context = new OperationContext(session, DiagnosticsMasks.None);
-            ServerInternal.CloseSession(context, session.Id, deleteSubscriptions: true);
+            ServerInternal.CloseSession(context, session.Id, deleteSubscriptions);
         }
     }
 

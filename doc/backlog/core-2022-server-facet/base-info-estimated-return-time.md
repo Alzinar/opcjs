@@ -17,10 +17,10 @@ The server must support the `EstimatedReturnTime` Property on the `Server` Objec
 
 | Reference | Section | Topic |
 |-----------|---------|-------|
-| OPC 10000-5 | §8.2 | Server Object / EstimatedReturnTime |
+| OPC 10000-5 | §6.3.1, §8.3.2, §9.4 | Server Object / EstimatedReturnTime |
 | profiles.opcfoundation.org | [CU 3198](https://profiles.opcfoundation.org/conformanceunit/3198) | Base Info Estimated Return Time |
 
 ## Implementation
 
 **Files**:
-- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates `EstimatedReturnTime` (`ns=0;i=2992`) as a `HasComponent` child of `ServerStatus`, defaulted to OPC UA `MinDateTime` (`-11_644_473_600_000` ms epoch) to indicate no planned shutdown; writable so an operator/administration path can set it before a planned outage.
+- `pkg/server/src/addressSpace/addressSpace.ts` — `populateOptionalExtras()` creates `EstimatedReturnTime` (`ns=0;i=12885`) as a property of `Server`, defaulted to OPC UA `MinDateTime` (`-11_644_473_600_000` ms epoch) because no estimate is known, and reset to it by `setServerState()` when the server is running. Clients cannot write it.

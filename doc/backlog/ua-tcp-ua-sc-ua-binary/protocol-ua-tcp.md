@@ -6,7 +6,7 @@
 
 ## Description
 
-The UA-TCP profile defines a lightweight framing protocol layered on top of TCP (or, in this implementation, WebSocket) that prepends a fixed 8-byte message header to every message and implements a mandatory Hello/Ack handshake at connection time.
+The UA-TCP profile defines a lightweight framing protocol layered on top of TCP or WebSocket (this implementation supports both) that prepends a fixed 8-byte message header to every message and implements a mandatory Hello/Ack handshake at connection time.
 
 ### Message header (OPC 10000-6 §7.1.2)
 
@@ -43,7 +43,7 @@ The server responds with an `ACK` (Acknowledge) message:
 | `MaxMessageSize` | UInt32 | Server's max message size |
 | `MaxChunkCount` | UInt32 | Server's max chunk count |
 
-Negotiated values: for each buffer/size parameter the effective limit is `min(client, server)`.
+Negotiated values: the effective limit is the minimum of what one side sends and what the other one receives, for each direction.
 
 If the server rejects the handshake it sends an `ERR` message with a status code and closes the connection.
 
@@ -56,7 +56,7 @@ If the server rejects the handshake it sends an `ERR` message with a status code
 
 ### ReverseHello (OPC 10000-6 §7.1.2.6)
 
-A server can initiate a reverse connection by sending a `RHE` (ReverseHello) message to a listening client, enabling clients behind firewalls to receive connections.
+A server can initiate a reverse connection by sending a `RHE` (ReverseHello) message to a listening client, enabling clients behind firewalls to receive connections. Not implemented.
 
 ## Specification References
 
@@ -71,13 +71,14 @@ Online: https://reference.opcfoundation.org/Core/Part6/v105/docs/7.2
 
 ## Implementation
 
-**File**: `src/transport/tcpConnectionHandler.ts`
+**Files**: `pkg/base/src/transports/`, `pkg/server/src/transport/`
 
-- Constructs and sends `HEL` on WebSocket open.
-- Parses `ACK` frame and stores negotiated buffer sizes.
-- Raises an error on `ERR` frames.
-- `TcpMessageDecoupler` extracts complete message frames from the byte stream.
-- `TcpMessageInjector` prepends the 8-byte header when sending.
+- `clientTransport.ts` selects the transport of a client by its URL: `tcp/tcpTransport.ts` for `opc.tcp://`, otherwise a WebSocket.
+- `tcpListener.ts` (server) accepts TCP connections if `tcpPort` is set.
+- `tcpConnectionHandler.ts` (client) sends `HEL`, stores the negotiated buffer sizes of `ACK`, and raises an error on `ERR`.
+- `tcpServerHandshakeTransform.ts` (server) answers `HEL`, which has to be the first message, with `ACK`. A connection without `HEL` is closed after `helloTimeoutMs`.
+- `TcpMessageDecoupler` extracts complete messages from the byte stream, and rejects invalid ones and those larger than negotiated.
+- Slow peers: a sender waits until the peer accepts more data, and does not read more than it can process.
 
 ## Related Conformance Units
 

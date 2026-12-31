@@ -7,6 +7,7 @@ import {
   ChannelClosedError,
   type IOpcType,
   NodeId,
+  NotificationMessage,
   PublishRequest,
   PublishResponse,
   ReadRequest,
@@ -358,6 +359,13 @@ describe('a connection that is lost', () => {
       requestedMaxKeepAliveCount: 10,
     })
     expire()
+    // A subscription that was created again gets its keep-alive messages. Otherwise, the connection
+    // would be considered dead again and again.
+    server.onPublish = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10_000))
+      const notificationMessage = Object.assign(new NotificationMessage(), { sequenceNumber: 1, notificationData: [] })
+      return Object.assign(withHeader(new PublishResponse()), { subscriptionId: SUBSCRIPTION_ID, notificationMessage })
+    }
     // Lets time pass while connecting, so that an endless loop does not block the test.
     const { onCreate } = server
     server.onCreate = async () => {
@@ -376,32 +384,27 @@ describe('a connection that is lost', () => {
     // Another subscription works.
     server.requests.length = 0
     await client.subscribe([nodeId], () => undefined)
+    // The previous Publish request may still wait for its answer.
+    await vi.advanceTimersByTimeAsync(10_000)
     expect(server.requests.some((request) => request instanceof PublishRequest)).toBe(true)
   })
 
-  describe('for good, because the server will not come back', () => {
+  describe('for good, because the server refuses the client', () => {
     const KEEP_ALIVES_MS = KEEP_ALIVE_INTERVAL_MS * 10
     let attemptCount: number
+    let isRefused: boolean
 
-    /** The server announces its shutdown before or after it closes the connection. */
-    async function shutDownForGood(isAnnouncedFirst: boolean): Promise<void> {
-      const internals = client as unknown as {
-        handleServerShutdownDetected(): void
-        computeReconnectDelayMs(): Promise<null>
-      }
-      client.onPermanentShutdown = vi.fn()
-      internals.computeReconnectDelayMs = async () => {
-        if (!isAnnouncedFirst) await new Promise((resolve) => setTimeout(resolve, 100))
-        return null
-      }
-      isNetworkDown = true
+    /** The connection is lost, and the only attempt to replace it fails. */
+    async function loseForGood(): Promise<void> {
+      isRefused = true
+      client.onRecoveryFailed = vi.fn()
       server.onRead = () => Promise.reject(new ChannelClosedError('connection lost'))
-      internals.handleServerShutdownDetected()
-      await vi.advanceTimersByTimeAsync(10)
       server.openChannels.at(-1)?.close()
       failPublish(new ChannelClosedError('connection lost'))
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(client.onPermanentShutdown).toHaveBeenCalledOnce()
+      // Longer than the delay before the attempt.
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(client.onRecoveryFailed).toHaveBeenCalledOnce()
+      expect(attemptCount).toBe(1)
     }
 
     let failPublish: (error: Error) => void
@@ -416,22 +419,19 @@ describe('a connection that is lost', () => {
       Object.assign(client, {
         openSessionChannel: async () => {
           attemptCount++
+          if (isRefused) throw new Error('refused')
           if (isNetworkDown) throw new ChannelClosedError('unreachable')
           return server.openConnection()
         },
       })
     })
 
-    it.each([
-      ['before', true],
-      // The client is still reading when the server will be back, and waits for that.
-      ['after', false],
-    ])('is not replaced if that is announced %s the loss', async (_name, isFirst) => {
-      await shutDownForGood(isFirst)
+    it('is not replaced again', async () => {
+      await loseForGood()
 
       await vi.advanceTimersByTimeAsync(KEEP_ALIVES_MS)
 
-      expect(attemptCount).toBe(0)
+      expect(attemptCount).toBe(1)
       await client.disconnect({ force: true })
       expect(vi.getTimerCount()).toBe(0)
     })
@@ -440,8 +440,8 @@ describe('a connection that is lost', () => {
       ['a request', () => client.read([nodeId])],
       ['connect()', () => client.connect()],
     ])('is monitored again if %s finds the server after all', async (_name, recover) => {
-      await shutDownForGood(true)
-      isNetworkDown = false
+      await loseForGood()
+      isRefused = false
       server.onRead = new FakeServer().onRead
       await recover()
 

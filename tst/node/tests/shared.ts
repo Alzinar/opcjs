@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
-import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client';
-import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
+import { Client, ConfigurationClient, UserIdentity, type ValueSubscriptionCallback } from 'opcjs-client';
+import { BuiltInType, CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, DataChangeNotification, type DataValue, ExpandedNodeId, ExtensionObject, LocalizedText, NodeId, type QualifiedName, type ServerStatusDataType, StatusCode, TimestampsToReturnEnum, Variant, uaDouble, uaInt32, uaInt64 } from 'opcjs-base';
 import { certificateStoreOptions, type ServerState } from './platform.js';
 import {
     ADD_METHOD, ECHO_BYTE_STRING_METHOD, ECHO_LOCALIZED_TEXT_ARRAY_METHOD, ECHO_LOCALIZED_TEXT_METHOD,
@@ -209,6 +209,42 @@ export async function verifyDetectShutdown(
         await client.disconnect();
     }
 }
+/**
+ * After a shutdown announcement, the client reconnects on its own: at the `Server/EstimatedReturnTime`, or
+ * after `shutdownReconnectDelayMs` if the server knows no estimate (OPC 10000-5 §6.3.1 and §9.4).
+ */
+export async function verifyReconnectAfterShutdown(
+    endpointUrl: string,
+    setServerState: (state: ServerState, estimatedReturnTime?: number) => Promise<void>,
+    { hasEstimate }: { hasEstimate: boolean },
+): Promise<void> {
+    const delayMs = 1_500;
+    const client = await createClientFor(endpointUrl, (configuration) => {
+        configuration.keepAliveIntervalMs = 200;
+        // Must not matter if there is an estimate.
+        configuration.shutdownReconnectDelayMs = hasEstimate ? 1_000_000 : delayMs;
+    });
+    const onServerShutdown = vi.fn();
+    const onRecoveryFailed = vi.fn();
+    Object.assign(client, { onServerShutdown, onRecoveryFailed });
+    try {
+        await client.connect();
+        const session = client.getSession();
+        const start = Date.now();
+        await setServerState('Shutdown', hasEstimate ? start + delayMs : undefined);
+        await vi.waitFor(() => expect(onServerShutdown).toHaveBeenCalledOnce(), { timeout: 5_000 });
+
+        // Activating the session on another channel creates another object.
+        await vi.waitFor(() => expect(client.getSession()).not.toBe(session), { timeout: 5_000 });
+
+        expect(Date.now() - start).toBeGreaterThanOrEqual(delayMs - 50);
+        expect(onRecoveryFailed).not.toHaveBeenCalled();
+    } finally {
+        await setServerState('Running');
+        await client.disconnect();
+    }
+}
+
 /** Sends one line of the RefServers' control protocol (see "Control channel" in ref/README.md). */
 export type ControlCommand = (line: string) => Promise<string>;
 
@@ -572,7 +608,7 @@ export async function verifyEchoLocalizedTextArray(client: Client): Promise<void
     }
 }
 
-const SERVER_OBJECT_NOTIFIER = NodeId.newNumeric(0, 2253);
+export const SERVER_OBJECT_NOTIFIER = NodeId.newNumeric(0, 2253);
 const REFRESH_START_TYPE_ID = 2787;
 const REFRESH_END_TYPE_ID = 2788;
 const EVENT_TIMEOUT_MS = 10_000;
@@ -585,7 +621,7 @@ function eventTypeIdentifier(event: EventNotification): unknown {
 }
 
 /** Collects events until a RefreshStart..RefreshEnd sequence arrived; resolves with what was received on timeout. */
-function waitForRefreshEvents(): { callback: (batch: EventNotification[]) => void; result: Promise<EventNotification[]> } {
+export function waitForRefreshEvents(): { callback: (batch: EventNotification[]) => void; result: Promise<EventNotification[]> } {
     const events: EventNotification[] = [];
     let resolveEvents: (events: EventNotification[]) => void = () => undefined;
     const result = new Promise<EventNotification[]>((resolve) => {
@@ -654,9 +690,12 @@ const INTEGER = NodeId.newString(2, 'Integer');
 const UNKNOWN_NODE = NodeId.newString(2, 'DoesNotExist');
 const SERVER_ARRAY = NodeId.newNumeric(0, 2254);
 const NAMESPACE_ARRAY = NodeId.newNumeric(0, 2255);
+const CURRENT_TIME = NodeId.newNumeric(0, 2258);
+const SECONDS_TILL_SHUTDOWN = NodeId.newNumeric(0, 2992);
+const ESTIMATED_RETURN_TIME = NodeId.newNumeric(0, 12885);
 
 /** Runs `action` with a connected {@link RawClient} and disconnects it afterwards. */
-async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
+export async function withRawClient(endpointUrl: string, action: (client: RawClient) => Promise<void>): Promise<void> {
     const client = new RawClient();
     try {
         await client.connect(endpointUrl);
@@ -670,7 +709,7 @@ async function withRawClient(endpointUrl: string, action: (client: RawClient) =>
  * Returns the service result of a request. A failed service may be answered with a ServiceFault
  * (uaNet1; `issueServiceRequest` rejects) or with the regular response type (opcjs-server).
  */
-async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResult?: number } }>): Promise<number | undefined> {
+export async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResult?: number } }>): Promise<number | undefined> {
     try {
         return (await request).responseHeader?.serviceResult;
     } catch (error) {
@@ -678,6 +717,43 @@ async function serviceResultOf(request: Promise<{ responseHeader?: { serviceResu
         if (serviceResult === undefined) throw error;
         return Number(serviceResult);
     }
+}
+
+/** A request without any operation is refused (OPC 10000-4 §5.11.2.3 and §7.38.2), and the session goes on. */
+export async function verifyEmptyRead(client: Client): Promise<void> {
+    try {
+        await client.connect();
+        await expect(client.read([])).rejects.toMatchObject({ statusCode: StatusCode.BadNothingToDo });
+        expect((await client.read([CURRENT_TIME]))[0]?.statusCode).toBe(StatusCode.Good);
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/** The server enforces the limits that it reports in ServerCapabilities (OPC 10000-5 §6.3.2 and §6.3.11). */
+export async function verifyServerLimits(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [maxRead, maxItemsPerCall, maxSubscriptions, maxItems] = await readStandardValues(client, [11705, 11714, 24098, 24104]) as number[];
+        const repeat = (count: number): NodeId[] => new Array<NodeId>(count).fill(CURRENT_TIME);
+
+        expect(await client.read(repeat(maxRead))).toHaveLength(maxRead);
+        expect(await serviceResultOf(client.read(repeat(maxRead + 1)).then(() => ({})))).toBe(StatusCode.BadTooManyOperations);
+
+        const subscriptionId = await client.createSubscription();
+        for (let count = 1; count < maxSubscriptions; count++) {
+            await client.createSubscription();
+        }
+        await expect(client.createSubscription()).rejects.toThrow(StatusCode.BadTooManySubscriptions.toString(16));
+
+        const createItems = (count: number) => client.createMonitoredItems(
+            subscriptionId, repeat(count).map((nodeId, clientHandle) => ({ nodeId, clientHandle })));
+        expect(await serviceResultOf(createItems(maxItemsPerCall + 1))).toBe(StatusCode.BadTooManyOperations);
+        for (let created = 0; created < maxItems; created += maxItemsPerCall) {
+            const { results } = await createItems(Math.min(maxItemsPerCall, maxItems - created));
+            expect(results.every(({ statusCode }) => statusCode === StatusCode.Good)).toBe(true);
+        }
+        expect((await createItems(1)).results[0].statusCode).toBe(StatusCode.BadTooManyMonitoredItems);
+    });
 }
 
 /** Creates, activates and closes an anonymous session, checking the server's session count via `control`. */
@@ -721,8 +797,10 @@ export async function verifySecretAuthenticationTokens(endpointUrl: string): Pro
             expect(tokens[0]?.toString()).not.toBe(tokens[1]?.toString());
 
             // The victim's sessionId is public, and Sessions used to have the next number as token.
-            const sessionNumber = Number(victim.sessionId?.identifier);
-            const guesses = [0, 1, 2, 3].map((offset) => NodeId.newNumeric(0, sessionNumber + offset));
+            const sessionId = victim.sessionId!;
+            const sessionNumber = Number(/\d+$/.exec(String(sessionId.identifier))?.[0]);
+            expect(sessionNumber).toBeGreaterThan(0);
+            const guesses = [sessionId, ...[0, 1, 2, 3].map((offset) => NodeId.newNumeric(0, sessionNumber + offset))];
             try {
                 for (const guess of guesses) {
                     attacker.authenticationToken = guess;
@@ -751,7 +829,96 @@ export async function verifyReadNamespaceArray(endpointUrl: string): Promise<voi
     });
 }
 
-/** Reads `Server/ServerArray`, which must not be empty. */
+/** Reads `Server/ServerStatus/CurrentTime` twice (OPC 10000-5 §12.10). Server and client run on the same computer. */
+export async function verifyReadCurrentTime(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const readTime = async (): Promise<number> => {
+            const [result] = await client.read([CURRENT_TIME]);
+            expect(result.statusCode).toBe(StatusCode.Good);
+            expect(result.value?.value).toBeInstanceOf(Date);
+            return (result.value?.value as Date).getTime();
+        };
+        const first = await readTime();
+        expect(Math.abs(first - Date.now())).toBeLessThan(5_000);
+        // The .NET servers may update the value only once per second.
+        await vi.waitFor(async () => expect(await readTime()).toBeGreaterThan(first), { timeout: 5_000, interval: 100 });
+    });
+}
+
+/** Reads variables of the standard namespace, which all must have a value. */
+async function readStandardValues(client: RawClient, ids: number[]): Promise<unknown[]> {
+    const results: DataValue[] = await client.read(ids.map((id) => NodeId.newNumeric(0, id)));
+    expect(results.map(({ statusCode }) => statusCode)).toEqual(ids.map(() => StatusCode.Good));
+    return results.map(({ value }) => value?.value);
+}
+
+/** The components of `Server/ServerStatus` have the values of its structure (OPC 10000-5 §7.6 and §7.7). */
+export async function verifyReadServerStatus(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [status, buildInfo, ...values] = await readStandardValues(
+            client, [2256, 2260, 2257, 2259, 2261, 2262, 2263, 2264, 2265, 2266]);
+
+        const expected = (status as ExtensionObject).data as ServerStatusDataType;
+        expect((buildInfo as ExtensionObject).data).toEqual(expected.buildInfo);
+        const { productName, productUri, manufacturerName, softwareVersion, buildNumber, buildDate } = expected.buildInfo;
+        expect(values).toEqual([
+            expected.startTime, expected.state,
+            productName, productUri, manufacturerName, softwareVersion, buildNumber, buildDate,
+        ]);
+        expect(expected.startTime.getTime()).toBeLessThanOrEqual(Date.now());
+        // Has no text while the server is running.
+        const [shutdownReason] = await client.read([NodeId.newNumeric(0, 2993)]);
+        expect(shutdownReason.statusCode).toBe(StatusCode.Good);
+        expect((shutdownReason.value?.value as LocalizedText | undefined)?.text ?? '').toBe('');
+    });
+}
+
+/** `Server/ServerStatus/BuildInfo` has the values that the server was configured with (OPC 10000-5 §12.4). */
+export async function verifyReadBuildInfo(endpointUrl: string, expected: Record<string, unknown>): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [buildInfo] = await readStandardValues(client, [2260]);
+        expect((buildInfo as ExtensionObject).data).toMatchObject(expected);
+    });
+}
+
+/** A server that announces its shutdown tells the time that is left, and the reason (OPC 10000-5 §12.10). */
+export async function verifyReadShutdownAnnouncement(
+    endpointUrl: string,
+    setServerState: (state: ServerState) => Promise<void>,
+): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        await setServerState('Shutdown');
+        try {
+            const [seconds, reason] = await readStandardValues(client, [2992, 2993]);
+            expect(seconds).toBeGreaterThan(50);
+            expect(seconds).toBeLessThanOrEqual(60);
+            expect(reason).toMatchObject({ text: 'Simulated by a test' });
+        } finally {
+            await setServerState('Running');
+        }
+    });
+}
+
+/** While the server is running, `Server/ServerStatus/SecondsTillShutdown` is 0 (OPC 10000-5 §12.10). */
+export async function verifyReadSecondsTillShutdown(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [result] = await client.read([SECONDS_TILL_SHUTDOWN]);
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.value?.type).toBe(BuiltInType.UInt32);
+        expect(result.value?.value).toBe(0);
+    });
+}
+
+/** While the server is running, `Server/EstimatedReturnTime` has the null value `MinDateTime` (OPC 10000-5 §9.4). */
+export async function verifyReadEstimatedReturnTime(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [result] = await client.read([ESTIMATED_RETURN_TIME]);
+        expect(result.statusCode).toBe(StatusCode.Good);
+        expect(result.value?.value).toEqual(new Date('1601-01-01T00:00:00Z'));
+    });
+}
+
+/** The first entry of `Server/ServerArray` and the URI of namespace 1 are the ApplicationUri that the server tells in its endpoints (OPC 10000-5 §6.3.1). */
 export async function verifyReadServerArray(endpointUrl: string): Promise<void> {
     await withRawClient(endpointUrl, async (client) => {
         const results = await client.read([SERVER_ARRAY]);
@@ -760,6 +927,70 @@ export async function verifyReadServerArray(endpointUrl: string): Promise<void> 
         const uris = results[0].value?.value as string[];
         expect(Array.isArray(uris)).toBe(true);
         expect(uris.length).toBeGreaterThan(0);
+
+        const [endpoint] = await (await createClientFor(endpointUrl)).getEndpoints();
+        expect(uris[0]).toBe(endpoint.server?.applicationUri);
+        // Namespace 1 has the same URI.
+        const [namespaceArray] = await client.read([NAMESPACE_ARRAY]);
+        expect((namespaceArray.value?.value as string[])[1]).toBe(endpoint.server?.applicationUri);
+    });
+}
+
+/** Standard nodes that a server may leave out, from https://github.com/OPCFoundation/UA-Nodeset/blob/latest/Schema/NodeIds.csv */
+const OPTIONAL_STANDARD_NODES: Readonly<Record<number, string>> = {
+    2274: 'ServerDiagnostics',
+    2289: 'SamplingIntervalDiagnosticsArray',
+    2294: 'EnabledFlag',
+    2996: 'ModellingRules',
+    2997: 'AggregateFunctions',
+    11487: 'OptionSetType',
+    11704: 'OperationLimits',
+    11705: 'MaxNodesPerRead',
+    11707: 'MaxNodesPerWrite',
+    11709: 'MaxNodesPerMethodCall',
+    11710: 'MaxNodesPerBrowse',
+    11711: 'MaxNodesPerRegisterNodes',
+    11712: 'MaxNodesPerTranslateBrowsePathsToNodeIds',
+    11714: 'MaxMonitoredItemsPerCall',
+    11715: 'Namespaces',
+    12885: 'EstimatedReturnTime',
+    15957: 'http://opcfoundation.org/UA/',
+    16309: 'SelectionListType',
+    17604: 'HasAddIn',
+    17634: 'LocalTime',
+    24095: 'MaxSessions',
+    24096: 'MaxSubscriptions',
+    24097: 'MaxMonitoredItems',
+    24098: 'MaxSubscriptionsPerSession',
+    24104: 'MaxMonitoredItemsPerSubscription',
+    31915: 'Locations',
+    31916: 'MaxMonitoredItemsQueueSize',
+};
+
+/** Clients find the standard nodes with their NodeIds. */
+export async function verifyStandardNodeNames(endpointUrl: string, { requireAll = false } = {}): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const entries = Object.entries(OPTIONAL_STANDARD_NODES);
+        const results = await client.read(entries.map(([id]) => NodeId.newNumeric(0, Number(id))), undefined, { attributeId: 3 });
+        const found = results.flatMap(({ statusCode, value }, index) =>
+            statusCode === StatusCode.BadNodeIdUnknown ? [] : [[entries[index][0], (value?.value as QualifiedName).name]]);
+        expect(found.length).toBeGreaterThan(10);
+        expect(found).toEqual(requireAll ? entries : entries.filter(([id]) => found.some(([foundId]) => foundId === id)));
+    });
+}
+
+/** The metadata of namespace 0 has all mandatory properties (OPC 10000-5 §6.3.13). */
+export async function verifyReadNamespaceMetadata(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const [uri, version, publicationDate, isSubset, idTypes, range, pattern] = await readStandardValues(
+            client, [15958, 15959, 15960, 15961, 15962, 15963, 15964]);
+        expect(uri).toBe('http://opcfoundation.org/UA/');
+        expect(version).toMatch(/^1\.05\.\d+$/);
+        expect(publicationDate).toBeInstanceOf(Date);
+        expect(isSubset).toBe(true);
+        expect(idTypes).toEqual([0]);
+        expect(range).toEqual([]);
+        expect(pattern ?? '').toBe('');
     });
 }
 
@@ -779,6 +1010,48 @@ export async function verifyReadMultipleNodes(endpointUrl: string): Promise<void
         expect(results[0].statusCode).toBe(StatusCode.Good);
         expect(results[1].statusCode).toBe(StatusCode.BadNodeIdUnknown);
     });
+}
+
+/** The client reads more nodes than the server may accept in one request (OPC 10000-5 §6.3.11). */
+export async function verifyLargeRead(endpointUrl: string): Promise<void> {
+    const client = await createClientFor(endpointUrl);
+    try {
+        await client.connect();
+        const isUnknown = (index: number): boolean => index % 7 === 0;
+        const ids = Array.from({ length: 2_500 }, (_, index) => (isUnknown(index) ? UNKNOWN_NODE : CURRENT_TIME));
+
+        const results = await client.read(ids);
+
+        expect(results.map(({ statusCode }) => statusCode)).toEqual(
+            ids.map((_, index) => (isUnknown(index) ? StatusCode.BadNodeIdUnknown : StatusCode.Good)));
+    } finally {
+        await client.disconnect();
+    }
+}
+
+/**
+ * The client monitors more nodes than the server may accept in one request.
+ *
+ * @param maxItems - Number of items that the server allows in one subscription.
+ */
+export async function verifyLargeSubscription(endpointUrl: string, maxItems = Infinity): Promise<void> {
+    const client = await createClientFor(endpointUrl);
+    try {
+        await client.connect();
+        const ids = new Array<NodeId>(1_500).fill(CURRENT_TIME);
+        const onValues = vi.fn<ValueSubscriptionCallback>();
+        const { failedItems } = await client.subscribe(ids, onValues, { requestedPublishingInterval: 100 });
+
+        const failedCount = Math.max(0, ids.length - maxItems);
+        expect(failedItems.map(({ statusCode }) => statusCode)).toEqual(
+            new Array(failedCount).fill(StatusCode.BadTooManyMonitoredItems));
+        await vi.waitFor(() => {
+            const reportedCount = onValues.mock.calls.reduce((sum, [values]) => sum + values.length, 0);
+            expect(reportedCount).toBeGreaterThanOrEqual(ids.length - failedCount);
+        }, { timeout: 10_000 });
+    } finally {
+        await client.disconnect();
+    }
 }
 
 /** Reads `ServerArray` with `timestampsToReturn` and asserts which timestamps are (not) returned. */
@@ -858,10 +1131,62 @@ export async function verifyMonitorUnknownSubscription(endpointUrl: string): Pro
     });
 }
 
-/** Publishing without any subscription fails with Bad_NoSubscription. */
-export async function verifyPublishWithoutSubscription(endpointUrl: string): Promise<void> {
+/**
+ * Publishing without any subscription fails with Bad_NoSubscription. The .NET servers answer
+ * Bad_SessionClosed instead while any other Session has a subscription, so there must be none.
+ */
+export async function verifyPublishWithoutSubscription(endpointUrl: string, control: ControlCommand): Promise<void> {
+    await control('CloseSessions');
     await withRawClient(endpointUrl, async (client) => {
         expect(await serviceResultOf(client.publish())).toBe(StatusCode.BadNoSubscription);
+    });
+}
+
+/** The first message tells the client that the subscription works, long before a keep-alive is due (§5.14.1.1). */
+export async function verifyFirstMessage(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const subscriptionId = await client.createSubscription({
+            requestedPublishingInterval: 100,
+            requestedMaxKeepAliveCount: 1_000,
+            requestedLifetimeCount: 3_000,
+        });
+        const response = await client.publish();
+        expect(response.subscriptionId).toBe(subscriptionId);
+        expect(response.notificationMessage.sequenceNumber).toBe(1);
+        expect(response.notificationMessage.notificationData ?? []).toHaveLength(0);
+        await client.deleteSubscriptions([subscriptionId]);
+    });
+}
+
+/** Every acknowledgement has its own result (§5.14.5.4). */
+export async function verifyAcknowledgementResults(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const subscriptionId = await client.createSubscription({
+            requestedPublishingInterval: 100,
+            requestedMaxKeepAliveCount: 2,
+            requestedLifetimeCount: 100,
+        });
+        const { results } = await client.publish([
+            { subscriptionId, sequenceNumber: 4711 },
+            { subscriptionId: 99999, sequenceNumber: 1 },
+        ]);
+        expect(results).toEqual([StatusCode.BadSequenceNumberUnknown, StatusCode.BadSubscriptionIdInvalid]);
+        await client.deleteSubscriptions([subscriptionId]);
+    });
+}
+
+/** Subscriptions without notifications do not expire while the client sends Publish requests (§5.14.1.1). */
+export async function verifyIdleSubscriptionsKept(endpointUrl: string): Promise<void> {
+    await withRawClient(endpointUrl, async (client) => {
+        const settings = { requestedPublishingInterval: 50, requestedMaxKeepAliveCount: 5, requestedLifetimeCount: 15 };
+        const subscriptionIds = [await client.createSubscription(settings), await client.createSubscription(settings)];
+        // Several times the lifetime.
+        const end = performance.now() + 3_000;
+        while (performance.now() < end) {
+            await Promise.all([client.publish(), client.publish()]);
+        }
+        const { results } = await client.deleteSubscriptions(subscriptionIds);
+        expect(results).toEqual([StatusCode.Good, StatusCode.Good]);
     });
 }
 

@@ -2,6 +2,7 @@ import {
   ActivateSessionRequest,
   BrowseNextRequest,
   BrowseRequest,
+  CallRequest,
   ChannelSecurity,
   CloseSessionRequest,
   CreateMonitoredItemsRequest,
@@ -20,20 +21,27 @@ import {
   RepublishRequest,
   SetMonitoringModeRequest,
   SetPublishingModeRequest,
+  SetTriggeringRequest,
   StatusCode,
+  TransferSubscriptionsRequest,
   TranslateBrowsePathsToNodeIdsRequest,
   UnregisterNodesRequest,
   WriteRequest,
   getLogger,
 } from 'opcjs-base'
-import type { IOpcType, ILogger } from 'opcjs-base'
+import type { IOpcType, ILogger, ResponseHeader } from 'opcjs-base'
 
+import { DEFAULT_SERVER_LIMITS, type ServerLimits } from '../configuration/serverLimits.js'
+import type { ServerDiagnostics } from '../diagnostics/serverDiagnostics.js'
 import { SessionError } from '../sessions/sessionManager.js'
 import type { SessionManager } from '../sessions/sessionManager.js'
 import type { AttributeService } from './attributeService.js'
 import type { DiscoveryService } from './discoveryService.js'
+import type { MethodService } from './methodService.js'
 import type { MonitoredItemService } from './monitoredItemService.js'
+import { hasNothingToDo, hasTooManyOperations } from './operationLimits.js'
 import { makeServiceFault } from './responseHeader.js'
+import { applyReturnDiagnostics } from './returnDiagnostics.js'
 import type { SessionService } from './sessionService.js'
 import type { SubscriptionService } from './subscriptionService.js'
 import type { ViewService } from './viewService.js'
@@ -62,6 +70,10 @@ export class ServiceDispatcher {
     private readonly subscriptionSvc: SubscriptionService,
     private readonly monitoredItemSvc: MonitoredItemService,
     private readonly viewSvc: ViewService,
+    /** Optional: without it, the Call service is not supported. */
+    private readonly methodSvc?: MethodService,
+    private readonly limits: Readonly<ServerLimits> = DEFAULT_SERVER_LIMITS,
+    private readonly diagnostics?: ServerDiagnostics,
   ) {
     this.logger = getLogger('services.ServiceDispatcher')
   }
@@ -80,12 +92,22 @@ export class ServiceDispatcher {
     security = ChannelSecurity.none,
     clientAddress?: string,
   ): Promise<IOpcType> {
+    const authToken = extractAuthToken(request)
+    const session = authToken && this.diagnostics && this.sessionManager.getSession(authToken)
+    const finish = this.diagnostics?.startRequest(request, session)
     try {
-      return await this.route(request, channelId, security, clientAddress)
+      const response = await this.route(request, channelId, security, clientAddress)
+      applyReturnDiagnostics(request, response)
+      finish?.(extractServiceResult(response))
+      return response
     } catch (err) {
       if (err instanceof SessionError) {
-        return makeServiceFault(extractRequestHandle(request), err.statusCode)
+        const fault = makeServiceFault(extractRequestHandle(request), err.statusCode, err.message)
+        applyReturnDiagnostics(request, fault)
+        finish?.(err.statusCode)
+        return fault
       }
+      finish?.(StatusCode.BadUnexpectedError)
       throw err
     }
   }
@@ -129,6 +151,12 @@ export class ServiceDispatcher {
     if (isRequestStale(request)) {
       return makeServiceFault(extractRequestHandle(request), StatusCode.BadTimeout)
     }
+    if (hasTooManyOperations(request, this.limits)) {
+      return makeServiceFault(extractRequestHandle(request), StatusCode.BadTooManyOperations)
+    }
+    if (hasNothingToDo(request)) {
+      return makeServiceFault(extractRequestHandle(request), StatusCode.BadNothingToDo)
+    }
 
     if (request instanceof CloseSessionRequest) {
       return this.sessionSvc.closeSession(request)
@@ -151,7 +179,8 @@ export class ServiceDispatcher {
       return this.viewSvc.browseNext(request, session)
     }
     if (request instanceof TranslateBrowsePathsToNodeIdsRequest) {
-      return this.viewSvc.translateBrowsePathsToNodeIds(request)
+      const session = this.sessionManager.validateSession(authToken)
+      return this.viewSvc.translateBrowsePathsToNodeIds(request, session)
     }
     if (request instanceof RegisterNodesRequest) {
       const session = this.sessionManager.validateSession(authToken)
@@ -160,6 +189,10 @@ export class ServiceDispatcher {
     if (request instanceof UnregisterNodesRequest) {
       const session = this.sessionManager.validateSession(authToken)
       return this.viewSvc.unregisterNodes(request, session)
+    }
+    if (request instanceof CallRequest && this.methodSvc !== undefined) {
+      const session = this.sessionManager.validateSession(authToken)
+      return await this.methodSvc.call(request, session)
     }
     if (request instanceof CreateSubscriptionRequest) {
       const session = this.sessionManager.validateSession(authToken)
@@ -175,10 +208,14 @@ export class ServiceDispatcher {
       return this.subscriptionSvc.setPublishingMode(request, authToken)
     }
     if (request instanceof PublishRequest) {
-      return this.subscriptionSvc.publish(request, authToken)
+      return this.subscriptionSvc.publish(request, authToken, channelId)
     }
     if (request instanceof RepublishRequest) {
       return this.subscriptionSvc.republish(request, authToken)
+    }
+    if (request instanceof TransferSubscriptionsRequest) {
+      const session = this.sessionManager.validateSession(authToken)
+      return this.subscriptionSvc.transferSubscriptions(request, session)
     }
     if (request instanceof CreateMonitoredItemsRequest) {
       return this.monitoredItemSvc.createMonitoredItems(request, authToken)
@@ -191,6 +228,9 @@ export class ServiceDispatcher {
     }
     if (request instanceof SetMonitoringModeRequest) {
       return this.monitoredItemSvc.setMonitoringMode(request, authToken)
+    }
+    if (request instanceof SetTriggeringRequest) {
+      return this.monitoredItemSvc.setTriggering(request, authToken)
     }
 
     this.logger.warn(`Unhandled request type: ${request.constructor.name}`)
@@ -211,6 +251,10 @@ type RequestLike = {
 
 function extractAuthToken(request: IOpcType): NodeId | undefined {
   return (request as RequestLike).requestHeader?.authenticationToken
+}
+
+function extractServiceResult(response: IOpcType): StatusCode {
+  return (response as { responseHeader?: ResponseHeader }).responseHeader?.serviceResult ?? StatusCode.Good
 }
 
 function extractRequestHandle(request: IOpcType): number {

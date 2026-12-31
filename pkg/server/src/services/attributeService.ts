@@ -1,6 +1,5 @@
 import {
   DataValue,
-  DiagnosticInfo,
   NodeId,
   NumericRange,
   ReadRequest,
@@ -9,6 +8,7 @@ import {
   TimestampsToReturnEnum,
   Variant,
   WriteRequest,
+  PermissionFlags,
   WriteResponse,
   getLogger,
 } from 'opcjs-base'
@@ -17,11 +17,13 @@ import type { ILogger, NumericRangeDimension, VariantArrayValue, WriteValue } fr
 import { AccessLevelExFlags, AccessLevelFlags, AttributeId } from '../addressSpace/node.js'
 import { ReferenceTypeIds } from '../addressSpace/wellKnownIds.js'
 import type { IAddressSpace } from '../addressSpace/iAddressSpace.js'
+import { checkAccess, readAs } from '../security/accessControl.js'
 import type { Session } from '../sessions/session.js'
 import type { SubscriptionManager } from '../subscription/subscriptionManager.js'
 import { makeResponseHeader } from './responseHeader.js'
 import { containsDiagnosticInfo, refuseDiagnosticInfo } from './diagnosticInfoValue.js'
 import { applyIndexRange } from './indexRangeUtil.js'
+import { applyTimestamps } from './timestamps.js'
 
 /**
  * BrowseNames of "semantic" Properties whose value change requires the
@@ -60,7 +62,7 @@ export class AttributeService {
   /**
    * Handles `ReadRequest` → `ReadResponse`.
    *
-   * Iterates `nodesToRead`, calls {@link IAddressSpace.read} for each, slices
+   * Iterates `nodesToRead`, reads each of them with the permissions of the session, slices
    * the result with `indexRange`, and stamps timestamps based on
    * `timestampsToReturn`.
    *
@@ -72,9 +74,8 @@ export class AttributeService {
    * requested `maxAge` cannot be met.
    *
    * @param request - Decoded `ReadRequest` from the client
-   * @param session - Validated session (provided for audit / future use)
+   * @param session - Validated session, whose permissions apply
    */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   read(request: ReadRequest, session: Session): ReadResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
 
@@ -98,7 +99,7 @@ export class AttributeService {
         return new DataValue(undefined, StatusCode.BadNodeIdInvalid)
       }
 
-      const raw = this.addressSpace.read(item.nodeId, item.attributeId)
+      const raw = readAs(this.addressSpace, session, item.nodeId, item.attributeId)
       const sliced = applyIndexRange(raw, item.indexRange)
 
       return applyTimestamps(refuseDiagnosticInfo(sliced), timestampsToReturn, now)
@@ -107,7 +108,7 @@ export class AttributeService {
     const response = new ReadResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
@@ -121,25 +122,24 @@ export class AttributeService {
    * `Bad_TypeMismatch` (OPC UA Part 6 §5.1.9).
    *
    * @param request - Decoded `WriteRequest` from the client
-   * @param session - Validated session (provided for audit / future use)
+   * @param session - Validated session, whose permissions apply
    */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   write(request: WriteRequest, session: Session): WriteResponse {
     const requestHandle = request.requestHeader?.requestHandle ?? 0
     const nodesToWrite = request.nodesToWrite ?? []
 
     this.logger.debug(`Write ${nodesToWrite.length} node(s)`)
 
-    const results = nodesToWrite.map(wv => this.writeOne(wv))
+    const results = nodesToWrite.map(wv => this.writeOne(wv, session))
 
     const response = new WriteResponse()
     response.responseHeader = makeResponseHeader(requestHandle)
     response.results = results
-    response.diagnosticInfos = new Array<DiagnosticInfo>(results.length).fill(new DiagnosticInfo())
+    response.diagnosticInfos = []
     return response
   }
 
-  private writeOne(wv: WriteValue): StatusCode {
+  private writeOne(wv: WriteValue, session: Session): StatusCode {
     if (wv.nodeId == null) {
       return StatusCode.BadNodeIdInvalid
     }
@@ -161,6 +161,10 @@ export class AttributeService {
     const accessLevel = (accessLevelDv.value?.value as number | undefined) ?? 0
     if ((accessLevel & AccessLevelFlags.CurrentWrite) === 0) {
       return StatusCode.BadNotWritable
+    }
+    const access = checkAccess(this.addressSpace, session, wv.nodeId, PermissionFlags.Write)
+    if (access !== StatusCode.Good) {
+      return access
     }
 
     let newVariant = wv.value.value
@@ -273,32 +277,4 @@ function mergeStringRange(
   }
   const merged = value.slice(0, dim.start) + replacement + value.slice(end + 1)
   return new Variant(current.type, merged)
-}
-
-/**
- * Copy a `DataValue` applying the `timestampsToReturn` filter.
- *
- * OPC UA Part 4 §7.35:
- *   - Source: only sourceTimestamp is set (as provided by the address space)
- *   - Server: only serverTimestamp is set
- *   - Both: both are set
- *   - Neither: no timestamps are set
- */
-function applyTimestamps(
-  dv: DataValue,
-  ttr: TimestampsToReturnEnum,
-  serverNow: Date,
-): DataValue {
-  const wantSource =
-    ttr === TimestampsToReturnEnum.Source || ttr === TimestampsToReturnEnum.Both
-  const wantServer =
-    ttr === TimestampsToReturnEnum.Server || ttr === TimestampsToReturnEnum.Both
-
-  return new DataValue(
-    dv.value,
-    dv.statusCode,
-    // Source timestamp is the responsibility of the address space; never substitute server time.
-    wantSource ? dv.sourceTimestamp : undefined,
-    wantServer ? serverNow : undefined,
-  )
 }

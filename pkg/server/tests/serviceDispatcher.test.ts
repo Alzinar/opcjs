@@ -51,9 +51,9 @@ function makeStack() {
   const subscriptionManager = new SubscriptionManager(addressSpace)
   const subscriptionSvc = new SubscriptionService(subscriptionManager)
   const monitoredItemSvc = new MonitoredItemService(subscriptionManager)
-  const sessionSvc = new SessionService(sessionManager, cfg, ENDPOINT_URL, subscriptionManager)
+  const sessionSvc = new SessionService(sessionManager, cfg, [ENDPOINT_URL], subscriptionManager)
   const attributeSvc = new AttributeService(addressSpace)
-  const discoverySvc = new DiscoveryService(cfg, ENDPOINT_URL)
+  const discoverySvc = new DiscoveryService(cfg, [ENDPOINT_URL])
   const viewSvc = new ViewService(addressSpace)
   const dispatcher = new ServiceDispatcher(
     sessionManager,
@@ -249,6 +249,7 @@ describe('SessionService (via dispatcher)', () => {
     rdReq.nodesToRead = []
     const rdRes = await dispatcher.dispatch(rdReq, 1)
     expect(rdRes).toBeInstanceOf(ServiceFault)
+    expect((rdRes as ServiceFault).responseHeader.serviceResult).toBe(StatusCode.BadSessionIdInvalid)
   })
 })
 
@@ -436,7 +437,7 @@ describe('ServiceDispatcher session validation', () => {
     rdReq.requestHeader.timeoutHint = 60_000
     rdReq.maxAge = 0
     rdReq.timestampsToReturn = 0
-    rdReq.nodesToRead = []
+    rdReq.nodesToRead = [Object.assign(new ReadValueId(), { nodeId: new NodeId(), attributeId: 13 })]
 
     const res = await dispatcher.dispatch(rdReq, 1)
     expect(res).toBeInstanceOf(ReadResponse)
@@ -538,6 +539,7 @@ describe('AttributeService', () => {
       authenticationToken: new NodeId(0, 2),
       clientNonce: new Uint8Array(0),
       serverNonce: new Uint8Array(32),
+      clientApplicationUri: '',
       security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
@@ -546,6 +548,7 @@ describe('AttributeService', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
 
     const item = new ReadValueId()
@@ -578,6 +581,7 @@ describe('AttributeService', () => {
       authenticationToken: new NodeId(0, 2),
       clientNonce: new Uint8Array(0),
       serverNonce: new Uint8Array(32),
+      clientApplicationUri: '',
       security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
@@ -586,6 +590,7 @@ describe('AttributeService', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
 
     const item = new ReadValueId()
@@ -616,6 +621,7 @@ describe('AttributeService', () => {
       authenticationToken: new NodeId(0, 2),
       clientNonce: new Uint8Array(0),
       serverNonce: new Uint8Array(32),
+      clientApplicationUri: '',
       security: ChannelSecurity.none,
       revisedTimeoutMs: 60_000,
       boundChannelId: 1,
@@ -624,6 +630,7 @@ describe('AttributeService', () => {
       lastActivityAt: new Date(),
       continuationPoints: new Map(),
       registeredNodes: new Set<string>(),
+      roles: [],
     }
 
     const item = new ReadValueId()
@@ -652,6 +659,7 @@ function makeTestSession() {
     authenticationToken: new NodeId(0, 2),
     clientNonce: new Uint8Array(0),
     serverNonce: new Uint8Array(32),
+    clientApplicationUri: '',
     security: ChannelSecurity.none,
     revisedTimeoutMs: 60_000,
     boundChannelId: 1,
@@ -660,6 +668,7 @@ function makeTestSession() {
     lastActivityAt: new Date(),
     continuationPoints: new Map(),
     registeredNodes: new Set<string>(),
+    roles: [],
   }
 }
 

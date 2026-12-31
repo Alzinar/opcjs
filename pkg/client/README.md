@@ -15,7 +15,7 @@ import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client'
 import { NodeId } from 'opcjs-base'
 
 const config = ConfigurationClient.getSimple('MyApp', 'MyCompany')
-const client = new Client('opc.tcp://localhost:4840', UserIdentity.newAnonymous(), config)
+const client = new Client('opc.tcp://localhost:4840', config, UserIdentity.newAnonymous())
 
 await client.connect()
 
@@ -28,15 +28,26 @@ await client.disconnect()
 
 ## API
 
-### `new Client(endpointUrl, identity, configuration)`
+### `new Client(endpointUrl, configuration, identity)`
 
 Creates a new client instance. Does not connect until `connect()` is called.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `endpointUrl` | `string` | OPC UA server endpoint (e.g. `opc.tcp://host:4840`) |
-| `identity` | `UserIdentity` | Credentials used for `ActivateSession` |
+| `endpointUrl` | `string` | OPC UA server endpoint, see [Transports](#transports) (e.g. `opc.tcp://host:4840`) |
 | `configuration` | `ConfigurationClient` | Application description, encoder/decoder, and security settings |
+| `identity` | `UserIdentity` | Credentials used for `ActivateSession` |
+
+### Transports
+
+The scheme of the `endpointUrl` selects the transport:
+
+| URL | Transport | Runs in |
+|-----|-----------|---------|
+| `opc.tcp://` | TCP; the default port is 4840 | Node.js 20.16, 22.3 or later |
+| `opc.wss://`, `wss://` | WebSocket with TLS | Browsers, and Node.js with a global `WebSocket` |
+
+In a browser, connecting to an `opc.tcp://` URL fails, because browsers have no TCP sockets.
 
 ### `client.getEndpoints(): Promise<EndpointDescription[]>`
 
@@ -50,7 +61,7 @@ await client.connect(chosen)
 
 ### `client.connect(endpoint?: EndpointDescription): Promise<void>`
 
-Opens the WebSocket transport, establishes a TCP/SecureChannel, creates an OPC UA session, and starts the keep-alive timer.
+Opens the TCP connection or WebSocket, establishes a SecureChannel, creates an OPC UA session, and starts the keep-alive timer.
 
 When `endpoint` is provided (e.g. from `getEndpoints()` or a config file), its `endpointUrl` is used directly, bypassing the endpoint selection normally performed during connect. Omit it to use the `endpointUrl` passed to the `Client` constructor, as before.
 
@@ -66,7 +77,7 @@ Requests such as `read()` that are sent while `connect()` is under way wait for 
 
 ### Request timeout
 
-If the server does not answer a request within `configuration.requestTimeoutMs` (default: 60 000 ms), the request rejects with a `RequestTimeoutError` (`statusCode` = `BadRequestTimeout`, exported by `opcjs-base`). The same limit applies to `connect()` for each of its steps, including the answer to the Hello message, and to `getEndpoints()`. Only opening the WebSocket has a fixed limit of 10 seconds. The server receives it as `timeoutHint` of the request (OPC UA Part 4 §7.32).
+If the server does not answer a request within `configuration.requestTimeoutMs` (default: 60 000 ms), the request rejects with a `RequestTimeoutError` (`statusCode` = `BadRequestTimeout`, exported by `opcjs-base`). The same limit applies to `connect()` for each of its steps, including the answer to the Hello message, and to `getEndpoints()`. Only opening the connection has a fixed limit of 10 seconds. The server receives it as `timeoutHint` of the request (OPC UA Part 4 §7.32).
 
 ```ts
 const config = ConfigurationClient.getSimple('MyApp', 'MyCompany')
@@ -88,7 +99,7 @@ The client reconnects on its own and activates its session again (OPC UA Part 4 
 
 If the reconnect fails because the server cannot be reached or refuses the client only temporarily, for example with `BadTooManySessions`, `BadServerTooBusy`, `BadResourceUnavailable` or `BadShutdown`, the client repeats it until it succeeds: after `minReconnectDelayMs` (default: 1 000 ms), and then with a delay that doubles with each failure up to `maxReconnectDelayMs` (default: 30 000 ms). The same goes for a connection that is lost again and again. A request always tries to reconnect at once.
 
-The client stops reconnecting on its own if repeating it would be pointless: the server refuses the login or the certificate, its endpoints have changed, it answers with any other error that is not known to be temporary, it rejects the connection 10 times in a row, or it announces that it will not restart. It then calls `onRecoveryFailed`.
+The client stops reconnecting on its own if repeating it would be pointless: the server refuses the login or the certificate, its endpoints have changed, it answers with any other error that is not known to be temporary, or it rejects the connection 10 times in a row. It then calls `onRecoveryFailed`.
 
 #### `client.onRecoveryFailed?: (failure: RecoveryFailure) => void`
 
@@ -101,7 +112,7 @@ client.onRecoveryFailed = (failure) => {
     // the subscriptions without another report, so call subscribe() again as well.
     showError(failure.error)
   } else {
-    // The connection works or is being restored, but these subscriptions are gone.
+    // The connection works or is being restored, but the client could not restore these subscriptions.
     console.warn(failure.subscriptionIds, failure.error)
     void subscribeAgain()
   }
@@ -109,9 +120,30 @@ client.onRecoveryFailed = (failure) => {
 ```
 
 - With `affected: 'connection'`, it is called once each time the client stops. The next request still tries to connect, except after 10 rejections in a row; if it succeeds, the client monitors the connection again.
-- With `affected: 'subscriptions'`, the session was replaced by a new one, the server ended the subscriptions, or it refuses to report anything for them. The client does not create them again.
+- With `affected: 'subscriptions'`, the subscriptions are gone for good: the server had lost them and refused to [create them again](#restored-subscriptions), it ended them for a reason of its own, or it refuses to report anything for them.
+  **Breaking change:** Subscriptions that the client restores are not reported here any more. Do not call `subscribe()` for them, otherwise you get every value twice.
 - It is not called after `disconnect()`, nor if `connect()` itself fails.
 - `connect()` and `subscribe()` can be called from within the callback, and errors it throws do not affect the client. If no callback is set, the client logs an error.
+
+#### Restored subscriptions
+
+A server loses the subscriptions of the client when it restarts, when their lifetime ends, or when it ends the session and does not transfer them to the new one. The client then creates them again with the same nodes, options and callback. `client.onSubscriptionRestored?: (subscription: Subscription) => void` tells you about each of them:
+
+```ts
+const alarms = await client.subscribeEvent([NodeId.newNumeric(0, 2253)], showEvents)
+
+client.onSubscriptionRestored = (subscription) => {
+  if (subscription.failedItems.length > 0) console.warn(subscription.failedItems)
+  // Events that occurred in the meantime are missing. Ask for the current alarms.
+  if (subscription === alarms) void alarms.conditionRefresh()
+}
+```
+
+- The object that `subscribe()` returned stays valid, but its `subscriptionId`, revised values and `failedItems` change.
+- Value changes and events between the loss and the new subscription are missing. The callback gets the current value of each node first, even if it has not changed.
+- If the namespaces of the server have changed, the client monitors the same nodes with their new NodeIds, which the callback then gets as well. Nodes whose namespace does not exist any more are in `failedItems`. A subscription with its own `eventFilter` is only created again if the previous namespaces have kept their indexes.
+- If the connection is lost meanwhile or the server is busy, the client continues on the next connection. If the server refuses the subscription for another reason, the client calls `onRecoveryFailed`.
+- A subscription is not created again after `delete()`, if another client has taken it over, or if the server loses it once more before it has reported anything for it.
 
 #### Requests that are interrupted
 
@@ -119,7 +151,7 @@ A request that may change something on the server is never sent a second time on
 
 | Request | If the connection is lost before the answer | If it was not sent yet |
 |---------|---------------------------------------------|------------------------|
-| `read()`, `browse()`, `getSelectionList()` | Repeated once on the new connection; `browse()` starts from the beginning | Sent once there is a new connection |
+| `read()`, `browse()`, `getSelectionList()`, `getPermissions()` | Repeated once on the new connection; `browse()` starts from the beginning | Sent once there is a new connection |
 | `write()`, `callMethod()`, `subscribe()`, `subscribeEvent()` | Rejects with a `RequestAbandonedError`, the client reconnects in the background | Sent once there is a new connection |
 | `cancel()`, `subscription.delete()`, `subscription.conditionRefresh()` | Rejects with a `RequestAbandonedError` | Rejects |
 
@@ -131,22 +163,29 @@ If there is no new connection, requests reject with a `ChannelClosedError`, whos
 
 The first `connect()` is not repeated: it rejects at once if there is no connection.
 
+### Large requests
+
+Servers limit how many operations one request may contain, and refuse larger ones with `BadTooManyOperations`. The client therefore splits the requests of `read()`, `subscribe()` and `subscribeEvent()` according to `MaxNodesPerRead` and `MaxMonitoredItemsPerCall` of the server (OPC UA Part 5 §6.3.11), and returns the results as if it was one request:
+
+- It reads the limit once per session, before the first request with more than one operation. If the server does not report a limit, nothing is split.
+- The requests are sent one after another, so the values of a large `read()` are not all from the same moment.
+- If one of them fails, the whole call fails. `subscribe()` then deletes the subscription again.
+- All requests of a `read()` have the same `requestHandle`. `cancel()` ends the one that the server is working on; the rest is not sent.
+- Other limits still apply: nodes beyond the number of monitored items that the server allows in a subscription are listed in `failedItems`, and `subscribeEvent()` rejects.
+
 ### Server shutdown detection
 
-The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/ServerStatus/EstimatedReturnTime` and schedules a reconnect — or fires `onPermanentShutdown` when the server sends `MinDateTime` (Base Info Client Estimated Return Time). Until the scheduled time, only a request makes the client connect. After `onPermanentShutdown`, the client no longer reconnects on its own, only with the next request or `connect()`; it also calls [`onRecoveryFailed`](#lost-connections), unless `connect()` was called in the meantime.
+The client monitors for a pending server shutdown (Session Client Detect Shutdown, OPC UA Part 4 §5.13.6.2 / Part 5 §12.6) via two paths: the keep-alive read seeing `ServerStatus/State = Shutdown`, and a subscription `StatusChangeNotification` carrying `BadShutdown` / `BadServerHalted`. Either path fires `onServerShutdown`, then reads `Server/EstimatedReturnTime` and reconnects at that time (Base Info Client Estimated Return Time, OPC UA Part 5 §6.3.1). If the server knows no estimate (`MinDateTime`), or the time cannot be read, the client waits for `shutdownReconnectDelayMs` instead (default: 5 000 ms). Until then, only a request makes it connect.
 
 ```ts
 client.onServerShutdown = () => {
   console.warn('Server is shutting down; a reconnect will be attempted automatically.')
 }
-client.onPermanentShutdown = () => {
-  console.warn('Server will not restart — closing client.')
-}
 ```
 
 ### `client.disconnect(options?: DisconnectOptions): Promise<void>`
 
-Ends any connection attempt still under way, sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and shuts down the WebSocket transport. If the server does not answer, it closes the connection after about 10 seconds at the latest.
+Ends any connection attempt still under way, sends `CloseSession` (with `deleteSubscriptions=true`), closes the SecureChannel, and closes the connection. If the server does not answer, it closes the connection after about 10 seconds at the latest.
 
 If the connection is lost at that moment, the session cannot be closed and stays open on the server until it times out. The same applies to a session that the server refuses to reactivate after a reconnect.
 
@@ -172,7 +211,10 @@ const [result] = await client.read([NodeId.newNumeric(0, 2258)])
 // result.value          — the read value
 // result.statusCode     — OPC UA StatusCode
 // result.diagnosticInfo — populated when returnDiagnostics > 0
+// result.diagnostics    — the same with its texts, e.g. diagnostics?.localizedText
 ```
+
+Any number of nodes can be passed, see [Large requests](#large-requests).
 
 ### `client.getSelectionList(nodeId): Promise<SelectionList | null>`
 
@@ -200,7 +242,31 @@ Browses the `HierarchicalReferences` of a node. Set `recursive` to `true` to tra
 
 Continuation points are handled automatically: all pages are fetched and merged before the promise resolves.
 
+The promise rejects with a `ServiceError` if the node cannot be browsed, e.g. with `BadNodeIdUnknown` or `BadUserAccessDenied`. With `recursive`, nodes below it that cannot be browsed are only listed. Servers leave out nodes that the user may not see.
+
 Each `BrowseNodeResult.isRemote()` reports whether the reference points to a Node on a different OPC UA server (`ExpandedNodeId.serverIndex > 0` or a `namespaceUri` set — Base Info Client Remote Nodes conformance unit). This client has no multi-server discovery registry, so recursive browse skips remote nodes rather than mis-resolving them as local; `resolveLocalNodeId()` (from `opcjs-client`) throws a `RemoteNodeError` if you attempt to resolve one directly. To access a remote Node, connect to its server with a separate, pre-configured `Client`.
+
+### `client.getPermissions(nodeId): Promise<NodePermissions>`
+
+Reads what the current user may do with a node, for example to disable a button:
+
+```ts
+import { AccessRestrictionFlags, PermissionFlags } from 'opcjs-base'
+
+const { userPermissions, accessRestrictions = 0 } = await client.getPermissions(nodeId)
+const canWrite = userPermissions === undefined || (userPermissions & PermissionFlags.Write) !== 0
+const needsEncryption = (accessRestrictions & AccessRestrictionFlags.EncryptionRequired) !== 0
+```
+
+| Property | Content |
+|----------|---------|
+| `userPermissions` | `PermissionFlags` of the user, i.e. of all their Roles together |
+| `rolePermissions` | Permissions of every Role; usually only administrators may read them |
+| `accessRestrictions` | `AccessRestrictionFlags`: the security that the channel needs |
+| `userAccessLevel` | `AccessLevelFlags` of a Variable for the user |
+| `isUserExecutable` | Whether the user may call a Method |
+
+A property is `undefined` if the server does not publish it or the user may not read it. If the node has no own permissions, the result contains the defaults of its namespace. The permissions can change with the user, see `impersonate()`; only the result of a request tells for sure whether it is allowed. The promise rejects with a `ServiceError` if the node is unknown or hidden from the user.
 
 ### `client.callMethod(objectId, methodId, inputArguments?, options?): Promise<CallMethodResult>`
 
@@ -217,6 +283,7 @@ const result = await client.callMethod(
 // result.values         — output argument values
 // result.statusCode     — OPC UA StatusCode
 // result.diagnosticInfo — populated when returnDiagnostics > 0
+// result.diagnostics    — the same with its texts, e.g. diagnostics?.localizedText
 ```
 
 ### `client.subscribe(ids, callback, options?): Promise<Subscription>`
@@ -230,12 +297,19 @@ Can be called more than once per session: each call creates an independent Subsc
 const subscription = await client.subscribe(
   [NodeId.newNumeric(0, 2258)],
   (notifications) => {
-    for (const { id, value } of notifications) {
-      console.log(id, value)
+    for (const { id, value, statusCode } of notifications) {
+      if (StatusCodeIs(statusCode, StatusCode.Good)) {
+        console.log(id, value)
+      }
     }
   },
   { requestedPublishingInterval: 1000 },
 )
+
+// Nodes that the server refuses to monitor, e.g. because they do not exist.
+for (const { id, statusCode } of subscription.failedItems) {
+  console.warn(id, StatusCodeToString(statusCode))
+}
 
 // A second, independent subscription with a slower publishing interval.
 await client.subscribe(
@@ -247,6 +321,8 @@ await client.subscribe(
 // When monitoring is no longer needed:
 await subscription.delete()
 ```
+
+If a queue was full, `StatusCodeGetFlagBits(statusCode).Overflow` is `true` for the value next to the lost ones.
 
 `SubscriptionOptions` (all optional, server may revise):
 
@@ -294,10 +370,11 @@ a stale handle does not affect a newer subscription; `conditionRefresh()` reject
 
 | Property | Description |
 |----------|-------------|
-| `subscriptionId` | Server-assigned subscription ID |
+| `subscriptionId` | Server-assigned subscription ID. It changes when the client [creates the subscription again](#restored-subscriptions), and so may the other values |
 | `revisedPublishingInterval` | Publishing interval accepted by the server |
 | `revisedLifetimeCount` | Lifetime count accepted by the server |
 | `revisedMaxKeepAliveCount` | Maximum keep-alive count accepted by the server |
+| `failedItems` | Nodes that the server does not monitor, with the reason |
 
 `conditionRefresh()` calls the `ConditionType.ConditionRefresh` method (`ns=0;i=3875`) through
 the current session with this subscription ID as a UInt32 input. Use it only on event
@@ -310,10 +387,12 @@ be retried.
 
 ### Subscription limits
 
-- Subscriptions survive a reconnect as long as the server still has the session. If the client has to create a new session, or if the server reports that it has no subscription any more, they are lost: the client logs an error, and their callbacks are not called any more. Call `subscribe()` again.
+- Subscriptions survive a reconnect. If the client has to create a new session, it transfers them to it (`TransferSubscriptions`, OPC UA Part 4 §6.7). This only works as long as the server still has them, i.e. until their lifetime ends, and usually only for users with a name or on secured channels: servers must refuse it to anonymous users without security.
+- If the server does not transfer a subscription, or reports that it has none any more, the client [creates it again](#restored-subscriptions). Only if that fails, it calls [`onRecoveryFailed`](#lost-connections), and the callback of the subscription is not called any more.
+- After such a reconnect, the client first requests the notifications that were lost with the connection (`Republish`, OPC UA Part 4 §6.7), so none are missing unless the queues of the server overflow meanwhile. If some are lost for good, it logs a warning.
 - A subscription is created for the batch of NodeIds supplied to either method.
 - Value and event monitoring are mutually exclusive on the same subscription.
-- The client currently does not expose modify, transfer, or republish.
+- The client currently does not expose modify. It transfers subscriptions and requests lost notifications on its own only.
 
 ## Authentication
 
@@ -403,3 +482,11 @@ await store.addTrusted(caCertDer)
 ```
 
 When `securityConfiguration.certificateStore` is not set, `Client` lazily creates and reuses a default store on first connect. If that default store has no own certificate yet, `connect()` automatically generates a self-signed `ApplicationInstanceCertificate` (subject taken from `ConfigurationClient.applicationUri` / `applicationName`) so every deployed instance has a valid default identity without any manual installation step (Security Default ApplicationInstance Certificate conformance unit). It contains an RSA key. A certificate with another kind of key is generated when an endpoint that requires it is passed to `connect()`. A certificate in the store that cannot be read is logged and only prevents the use of the policies that need it; it is never replaced automatically. A caller-supplied `certificateStore` is assumed to already be provisioned and is left untouched. `securityConfiguration.validateServerCertificate` lets you override how the server's certificate (received in `CreateSessionResponse`) is validated — e.g. for pinning or extra OCSP checks — without reimplementing the store; it defaults to delegating to `ICertificateStore.validate()`. On rejection, `connect()` throws `ServerCertificateRejectedError`.
+
+## Changes
+
+See the [changelog](https://github.com/Alzinar/opcjs/blob/main/CHANGELOG.md), which also lists the breaking changes of each version.
+
+## License
+
+MIT
