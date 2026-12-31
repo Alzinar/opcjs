@@ -24,25 +24,27 @@ import { verifySubscriptionTransferred, verifyTransferRefused } from './transfer
 import { verifyConnectTimeout, verifyDeadConnectionReplaced, verifyForcedDisconnect, verifyForcedDisconnectFromSilentServer, verifyRequestTimeout, verifySocketClosedByForcedDisconnect, verifySubscriptionOfDeadConnectionResumed, verifySubscriptionLostWithSession, verifySubscriptionOutlivesRequestTimeout } from './unresponsiveServer.js';
 import { createClientFor, verifyBrowse, verifyCallAdd, verifyConditionRefreshEvents, verifyEchoLargeByteString, verifyEchoLocalizedText, verifyEchoLocalizedTextArray, verifyHashRoundTrip, verifyHashStringToMd5, verifyHexToBytes, verifyMd5HashToHex, verifySumDoubleArray, verifyCommonAddressSpaceOf, verifyControlChannel, verifyDetectShutdown, verifyDropConnections, verifyGetEndpoints, verifyImpersonate, verifyReadInteger, verifyReadWriteInt64Array, verifySessionLimit, verifySessionTimeout, verifySubscribeChangingNumber, verifyIndependentSessions, verifyAcknowledgementResults, verifyFirstMessage, verifyIdleSubscriptionsKept, verifyKeepAlive, verifyMonitorUnknownSubscription, verifyPublishDataChanges, verifyPublishWithoutSubscription, verifyLargeRead, verifyLargeSubscription, verifyReadMultipleNodes, verifyEmptyRead, verifyReconnectAfterShutdown, verifyReadCurrentTime, verifyReadEstimatedReturnTime, verifyReadSecondsTillShutdown, verifyReadServerStatus, verifyReadBuildInfo, verifyReadShutdownAnnouncement, verifyReadNamespaceArray, verifyReadServerArray, verifyStandardNodeNames, verifyReadNamespaceMetadata, verifyServerLimits, verifyReadUnknownNode, verifySecretAuthenticationTokens, verifySessionLifecycle, verifyTimestampsToReturn } from './shared.js';
 import { describeTcp, describeTcpRejections } from './tcp.js';
-import { hasTcpSockets, downgradeWssToWs, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
+import { hasTcpSockets, downgradeWssToWs, redialsAfterTlsHello, sendControlCommandHttp, sendBusyCommand, sendProxyCommand, setServerStateHttp, startBusyEndpoint, startConnectionProxy, type ServerState, webSocketImplementations } from './platform.js';
 import { Client } from 'opcjs-client';
 import { StatusCode, TimestampsToReturnEnum } from 'opcjs-base';
 
-// opcjs-server only exposes an unencrypted ws:// listener.
-downgradeWssToWs();
-
 const endpointUrl = 'wss://localhost:62547/RefServer';
 /** The second server of the same process, which only accepts trusted clients. */
-const strictEndpointUrl = 'wss://localhost:62550/RefServer';
+const strictPort = 62550;
+const strictEndpointUrl = `wss://localhost:${strictPort}/RefServer`;
 /** Port of the relay that rejects connections or stops answering on demand (see busyEndpoint.ts). */
 const busyPort = 62553;
 const busyEndpointUrl = `wss://localhost:${busyPort}/RefServer`;
+/** The strict server shows that `opcjs-server` works without TLS as well, e.g. behind a TLS proxy. */
+const portsWithoutTls = [strictPort, busyPort];
 /** Port of the proxy that loses connections (see connectionProxy.ts). */
 const proxyPort = 62554;
 // Test-only, localhost-only HTTP control endpoint (see startControlServer in
 // ref/opcjs/RefServer/index.ts), used only by the "detect shutdown" suite below.
 const controlUrl = 'http://127.0.0.1:62548/server-state';
 const controlCommandUrl = 'http://127.0.0.1:62548/control';
+
+downgradeWssToWs(portsWithoutTls);
 
 async function createClient(): Promise<Client> {
     return createClientFor(endpointUrl);
@@ -61,7 +63,7 @@ async function setServerState(state: ServerState, estimatedReturnTime?: number):
     return setServerStateHttp(controlUrl, state, estimatedReturnTime);
 }
 
-beforeAll(() => startBusyEndpoint(busyPort, endpointUrl.replace(/^wss:/, 'ws:')));
+beforeAll(() => startBusyEndpoint(busyPort, endpointUrl));
 afterAll(() => sendBusyCommand(busyPort, 'Stop'));
 
 const channels = securedChannels(allPolicies);
@@ -269,8 +271,8 @@ describe('lost session', () => {
 });
 
 describe.each(webSocketImplementations)('with the %s WebSocket', (implementation) => {
-    beforeAll(() => downgradeWssToWs(implementation));
-    afterAll(() => downgradeWssToWs());
+    beforeAll(() => downgradeWssToWs(portsWithoutTls, implementation));
+    afterAll(() => downgradeWssToWs(portsWithoutTls));
 
     describe('connection loss', () => {
         beforeAll(() => startConnectionProxy(proxyPort, 62547));
@@ -292,7 +294,7 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
         }, 40_000);
 
         it('makes connect() fail at once', async () => {
-            await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control);
+            await verifyConnectWithoutNetwork(endpointUrl, proxyPort, control, redialsAfterTlsHello ? 2 : 1);
         }, 20_000);
 
         const countedRequests = [['write()', countedWrite], ['callMethod()', countedCall]] as const;
@@ -630,7 +632,7 @@ if (hasTcpSockets) {
     describeTcp({ endpointUrl: 'opc.tcp://localhost:62560/RefServer', control, policies: allPolicies, proxyPort: 62565 });
     describeTcpRejections({
         strictEndpointUrl: 'opc.tcp://localhost:62561/RefServer',
-        webSocketAddress: 'opc.tcp://localhost:62547/RefServer',
+        webSocketAddress: 'opc.tcp://localhost:62550/RefServer',
         control,
         policies: allPolicies,
     });

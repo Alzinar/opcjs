@@ -4,7 +4,7 @@ OPC UA 1.05 server library for Node.js.
 
 ## Features
 
-- Transports: WebSocket without TLS (via `ws`), and [TCP](#transports) (`opc.tcp://`)
+- Transports: [WebSocket](#transports) with [TLS](#tls) (`opc.wss://`) or without, and [TCP](#transports) (`opc.tcp://`)
 - SecurityPolicy None, Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss, RSA_DH_AesGcm, ECC_nistP256_AesGcm, ECC_nistP384_AesGcm and ECC_curve25519_AesGcm (`Sign`, `SignAndEncrypt`)
 - Anonymous users, and [logins with user name and password](#user-authentication). Any other user identity token is rejected with `BadIdentityTokenInvalid`, even if it cannot be decoded; the connection stays usable
 - [Roles and permissions](#roles-and-permissions) for nodes and namespaces
@@ -90,12 +90,37 @@ console.log(server.endpointUrls) // ['opc.wss://localhost:4843/opcua', 'opc.tcp:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `port` | 4840 | Port for WebSockets. The server has no TLS, so clients of `opc.wss://` need a TLS proxy in front of it |
+| `port` | 4840 | Port for WebSockets |
+| `tls` | — | Certificate and private key for [TLS](#tls) on `port` |
 | `tcpPort` | — | Port for TCP. 4840 is the registered one for `opc.tcp://`, but then `port` has to be another one |
 | `allowWebSocket` | `true` | `false` makes the server accept TCP only |
 | `helloTimeoutMs` | 10 000 | A connection is closed if the client has not sent the Hello message by then |
 
-Both transports share the sessions, users and security policies, and `GetEndpoints` lists the endpoints of both. The server listens on all network interfaces; `hostname` is only used in its endpoint URLs. The server does not open connections to clients itself (ReverseHello).
+Both transports share the sessions, users and security policies, and `GetEndpoints` lists the endpoints of both. The server listens on all network interfaces; `hostname` is only used in its endpoint URLs. The server does not open connections to clients itself (ReverseHello). `stop()` ends all connections.
+
+### TLS
+
+Clients of `opc.wss://` expect a WebSocket with TLS, and browsers refuse any other one on pages that were loaded with `https://`. Set `tls` to provide it:
+
+```ts
+import { readFileSync } from 'node:fs'
+
+const readCertificate = () => ({
+  cert: readFileSync('/etc/opcua/fullchain.pem'), // PEM, including the intermediate certificates
+  key: readFileSync('/etc/opcua/privkey.pem'),
+})
+const server = new OpcUaServer({ productName: 'MyServer', hostname: 'opcua.example.com', port: 443, tls: readCertificate() })
+await server.start()
+
+// Whenever the certificate was renewed. Connections and sessions stay open.
+server.setTlsCertificate(readCertificate())
+```
+
+- Without `tls`, the server only accepts `ws://`, although its endpoint URL starts with `opc.wss://`. Clients then need a TLS proxy in front of it.
+- Browsers only connect if they trust the issuer of the certificate, and it is valid for the hostname. It is independent of the certificates in the `certificateStore`, which OPC UA uses for secured channels and which are usually self-signed.
+- `passphrase` decrypts the private key if necessary. `start()` rejects if the certificate and the key cannot be used.
+- TLS only protects the WebSocket port. Clients on `tcpPort` need a secured channel.
+- The server does not ask for TLS client certificates. Users log in as [described below](#user-authentication).
 
 ## Methods
 

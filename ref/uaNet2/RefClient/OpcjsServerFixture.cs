@@ -9,41 +9,41 @@ using Opc.Ua.Configuration;
 namespace RefClient;
 
 /// <summary>
-/// Starts the opcjs RefServer (ref/opcjs/RefServer, <c>node dist/index.js</c>) plus TLS proxies in
-/// front of its two endpoints, and connects clients to it. Used once for the whole test run.
+/// Starts the opcjs RefServer (ref/opcjs/RefServer, <c>node dist/index.js</c>) plus a TLS proxy in
+/// front of its strict server, and connects clients to them. Used once for the whole test run.
 /// Set <c>OPCUA_EXTERNAL_SERVER=1</c> to use an already running RefServer instead.
 /// </summary>
 public sealed class OpcjsServerFixture : IAsyncLifetime
 {
-    /// <summary>Port that the server advertises, which is not the one of the proxy.</summary>
+    /// <summary>Port of the server for WebSockets with TLS.</summary>
     public const int ServerPort = 62547;
 
-    /// <summary>URL of the server for connections over TCP, which need no proxy.</summary>
+    /// <summary>URL of the server for connections over TCP.</summary>
     public const string TcpEndpointUrl = "opc.tcp://localhost:62560/RefServer";
 
     /// <summary>Namespace of the common address space.</summary>
     public const string NamespaceUri = "http://opcjs.dev/UA/RefServer/";
 
     private const int controlPort = 62548;
-    /// <summary>Port of the second server in the same process, which only accepts trusted clients.</summary>
+    /// <summary>Port of the second server in the same process, which only accepts trusted clients, and has no TLS.</summary>
     private const int strictServerPort = 62550;
 
     private readonly HttpClient controlClient = new() { BaseAddress = new Uri($"http://127.0.0.1:{controlPort}") };
     private readonly DefaultTransportBindingRegistry transports = DefaultTransportBindingRegistry.WithDefaultTcp();
     private readonly List<ClientChannelManager> channelManagers = [];
     private Process? server;
-    private TlsTerminatingProxy? proxy;
     private TlsTerminatingProxy? strictProxy;
     private ApplicationConfiguration? configuration;
 
     /// <summary>Discards all logs.</summary>
     public ITelemetryContext Telemetry { get; } = DefaultTelemetry.Create(_ => { });
 
-    /// <summary>The URL the client dials: the TLS proxy in front of opcjs-server's plain ws:// listener.</summary>
-    public string EndpointUrl => CreateUrl(proxy);
+    /// <summary>URL of the server for WebSockets.</summary>
+    public string EndpointUrl { get; } = $"opc.wss://localhost:{ServerPort}/RefServer";
 
-    /// <summary>Like <see cref="EndpointUrl"/>, for the server that only accepts trusted clients.</summary>
-    public string StrictEndpointUrl => CreateUrl(strictProxy);
+    /// <summary>URL of the TLS proxy in front of the server that only accepts trusted clients.</summary>
+    public string StrictEndpointUrl =>
+        $"opc.wss://localhost:{(strictProxy ?? throw CreateNotInitializedException()).Port}/RefServer";
 
     public ApplicationConfiguration Configuration => configuration ?? throw CreateNotInitializedException();
 
@@ -54,7 +54,6 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         {
             server = await StartServer(Path.Combine(FindRepoRoot(), "ref", "opcjs", "RefServer"));
         }
-        proxy = new TlsTerminatingProxy(ServerPort);
         strictProxy = new TlsTerminatingProxy(strictServerPort);
         transports.RegisterChannelFactory(new OpcWssTransportChannelFactory());
         configuration = await CreateConfiguration("pki");
@@ -68,7 +67,6 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
             await manager.DisposeAsync();
         }
         strictProxy?.Dispose();
-        proxy?.Dispose();
         controlClient.Dispose();
         if (server is { HasExited: false })
         {
@@ -113,14 +111,14 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
             .Build($"urn:localhost:opcjs:{applicationName}", $"uri:opcjs.dev:{applicationName}")
             .AsClient()
             .AddSecurityConfiguration(applicationCertificates, pkiRoot)
-            // For tests only; also applies to the TLS certificates of the proxies.
+            // For tests only; also applies to the TLS certificates.
             .SetAutoAcceptUntrustedCertificates(true)
             .CreateAsync();
         await application.CheckApplicationInstanceCertificatesAsync(silent: true);
         return result;
     }
 
-    /// <summary>Discovers the server's endpoints through the proxy.</summary>
+    /// <summary>Discovers the server's endpoints over a WebSocket.</summary>
     public Task<ArrayOf<EndpointDescription>> GetEndpoints() =>
         GetEndpoints(CreateChannelManager(Configuration), EndpointUrl);
 
@@ -133,7 +131,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         Connect(Configuration, EndpointUrl, mode, securityPolicy);
 
     /// <summary>
-    /// Opens a session, on a channel of its own, to the server behind one of the proxies. It is anonymous
+    /// Opens a session, on a channel of its own, to one of the servers. It is anonymous
     /// without <paramref name="identity"/>. The client renews its security token before
     /// <paramref name="tokenLifetimeMs"/> is over, or else after the default time of the stack, and tells
     /// <paramref name="onToken"/> about each renewal.
@@ -152,7 +150,7 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         EndpointDescription description = (await GetEndpoints(channels, endpointUrl)).ToArray()!
             .First(endpoint => HaveSameTransport(endpoint.EndpointUrl!, endpointUrl) && endpoint.SecurityMode == mode &&
                 (mode == MessageSecurityMode.None || endpoint.SecurityPolicyUri == securityPolicy));
-        // The server advertises its own (plain ws://) port; dial the TLS proxy instead.
+        // The strict server advertises its own (plain ws://) port; dial the TLS proxy instead.
         description.EndpointUrl = endpointUrl;
 
         channels.OnDiagnostics += (_, token) => onToken?.Invoke(token);
@@ -213,9 +211,6 @@ public sealed class OpcjsServerFixture : IAsyncLifetime
         channelManagers.Add(manager);
         return manager;
     }
-
-    private static string CreateUrl(TlsTerminatingProxy? proxy) =>
-        $"opc.wss://localhost:{(proxy ?? throw CreateNotInitializedException()).Port}/RefServer";
 
     private static InvalidOperationException CreateNotInitializedException() =>
         new($"{nameof(InitializeAsync)} has not completed.");

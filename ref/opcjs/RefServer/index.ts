@@ -7,13 +7,12 @@
  * "Common address space" in ref/README.md), in a dedicated custom namespace
  * (`http://opcjs.dev/UA/RefServer/`, landing at ns=2).
  *
- * Listens on `opc.tcp://localhost:62560/RefServer` and on a WebSocket without TLS, which is all
- * `opcjs-server` implements (see pkg/server/src/transport/webSocketListener.ts): that endpoint is
- * unencrypted `ws://`, not the `wss://` served by the other two RefServers.
+ * Listens on `opc.tcp://localhost:62560/RefServer` and `opc.wss://localhost:62547/RefServer`, with
+ * its RSA application certificate for TLS.
  *
  * Offers every SecurityPolicy of opcjs, so it has a certificate for each kind of key.
  *
- * A second, "strict" server listens on port 62550, and on 62561 for TCP. It has its own trust list and refuses every
+ * A second, "strict" server listens on port 62550 for WebSockets without TLS, and on 62561 for TCP. It has its own trust list and refuses every
  * client that was not added to it with the control command `TrustClient`.
  *
  * Users log in anonymously, or with a name that was created with the control command `CreateUser`. The
@@ -26,10 +25,11 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager } from 'opcjs-server';
+import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager, type TlsOptions } from 'opcjs-server';
 import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, WellKnownRoles, uaDouble, uaInt32 } from 'opcjs-base';
 import { buildAddressSpace } from './addressSpace.js';
 
@@ -184,14 +184,32 @@ function startControlServer(refServer: RefServer, strictServer: StrictServer): H
   return httpServer;
 }
 
+/** Folder of a certificate store below the shared, gitignored tmp/ folder. */
+function getPkiBaseDir(directory: string): string {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+  return path.join(repoRoot, 'tmp', 'ref', 'opcjs', 'RefServer', directory);
+}
+
+/** Reads the RSA certificate of a store, which has to exist, and its private key. */
+async function readTlsOptions(directory: string): Promise<TlsOptions> {
+  const ownDir = path.join(getPkiBaseDir(directory), 'own');
+  const readPem = async (label: string, ...file: string[]): Promise<string> => {
+    const lines = (await readFile(path.join(ownDir, ...file))).toString('base64').match(/.{1,64}/g) ?? [];
+    return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`;
+  };
+  return {
+    cert: await readPem('CERTIFICATE', 'certs', 'own.der'),
+    key: await readPem('PRIVATE KEY', 'private', 'own.key'),
+  };
+}
+
 /** Opens a certificate store under the shared, gitignored tmp/ folder; creates the server certificates on first use. */
 async function openCertificateStore(
   directory: string,
   unknownCertificatePolicy: 'reject' | 'trust',
 ): Promise<ICertificateStore> {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
   const certificateStore = await createDefaultCertificateStore({
-    pkiBaseDir: path.join(repoRoot, 'tmp', 'ref', 'opcjs', 'RefServer', directory),
+    pkiBaseDir: getPkiBaseDir(directory),
     unknownCertificatePolicy,
   });
   for (const keyType of CERTIFICATE_KEY_TYPES) {
@@ -204,6 +222,7 @@ async function openCertificateStore(
 
 export async function createServer(): Promise<RefServer> {
   const users = new Map<string, string>();
+  const certificateStore = await openCertificateStore('pki', 'trust');
   const configuration = ConfigurationServer.fromOptions({
     productName: 'RefServer',
     company: 'opcjs',
@@ -212,8 +231,9 @@ export async function createServer(): Promise<RefServer> {
     buildDate: new Date('2026-01-01T00:00:00Z'),
     applicationUri,
     // Test convenience only; never trust unknown certificates in production.
-    certificateStore: await openCertificateStore('pki', 'trust'),
+    certificateStore,
     port,
+    tls: await readTlsOptions('pki'),
     tcpPort,
     endpointPath,
     authenticateUser: ({ userName, password }) => users.get(userName) === password,
@@ -300,11 +320,9 @@ async function main(): Promise<void> {
   await strictServer.server.start();
   const controlServer = startControlServer(refServer, strictServer);
 
-  // opcjs-server's endpointUrls getter labels the scheme "opc.wss://" even though the
-  // listener never performs a TLS handshake — see the module doc comment above.
   console.log('Server started.');
   for (const endpointUrl of [server, strictServer.server].flatMap(({ endpointUrls }) => endpointUrls)) {
-    console.log(`  ${endpointUrl.replace(/^opc\.wss:\/\//, 'opc.ws://')}`);
+    console.log(`  ${endpointUrl}`);
   }
   console.log('Press Ctrl+C to exit...');
 

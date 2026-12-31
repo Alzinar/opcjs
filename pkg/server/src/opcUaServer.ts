@@ -23,6 +23,7 @@ import { ConnectionHandler } from './transport/connectionHandler.js'
 import type { Listener } from './transport/listener.js'
 import { NodeWebSocketAdapter } from './transport/nodeWebSocketAdapter.js'
 import { TcpListener } from './transport/tcpListener.js'
+import type { TlsOptions } from './transport/tlsOptions.js'
 import { WebSocketListener } from './transport/webSocketListener.js'
 
 /**
@@ -32,8 +33,8 @@ import { WebSocketListener } from './transport/webSocketListener.js'
  * {@link ServerOptions} bag which is converted via
  * {@link ConfigurationServer.fromOptions}.
  *
- * Accepts connections over WebSockets and, with {@link ServerOptions.tcpPort}, over TCP. Users are
- * anonymous or, with
+ * Accepts connections over WebSockets, encrypted with {@link ServerOptions.tls}, and over TCP with
+ * {@link ServerOptions.tcpPort}. Users are anonymous or, with
  * {@link ServerOptions.authenticateUser}, log in with a password. Offers SecurityPolicy
  * None and, when a certificate store is configured, those that its certificates
  * allow.  Start with {@link start} and stop cleanly with {@link stop}.
@@ -46,7 +47,7 @@ export class OpcUaServer {
   private readonly config: ConfigurationServer
   private readonly logger: ILogger
   private running = false
-  private webSocketListener?: Listener
+  private webSocketListener?: WebSocketListener
   private tcpListener?: Listener
   private sessionManager?: SessionManager
   private subscriptionManager?: SubscriptionManager
@@ -121,6 +122,21 @@ export class OpcUaServer {
   }
 
   /**
+   * Replaces the TLS certificate of the WebSocket port, for example before it expires. New connections
+   * use it at once; existing ones and their sessions are not affected.
+   *
+   * @throws If the server was created without {@link ServerOptions.tls}, or is running and cannot use
+   *   the certificate. It keeps the previous one then.
+   */
+  setTlsCertificate(tls: TlsOptions): void {
+    if (!this.config.tls) {
+      throw new Error('The server does not use TLS: set the option tls.')
+    }
+    this.webSocketListener?.setTlsCertificate(tls)
+    this.config.tls = tls
+  }
+
+  /**
    * Raises an Event, which is sent to all clients that subscribed to its source and whose filter it
    * passes. The Server object reports the Events of all sources.
    *
@@ -147,6 +163,9 @@ export class OpcUaServer {
     }
     if (this.endpointUrls.length === 0) {
       throw new Error('Nobody could connect: allow WebSockets, or set tcpPort.')
+    }
+    if (this.config.tls && !this.config.allowWebSocket) {
+      throw new Error('TLS is only available for WebSockets, but they are not allowed.')
     }
     const { limits } = this.config
     checkServerLimits(limits)
@@ -215,6 +234,7 @@ export class OpcUaServer {
         this.config.endpointPath,
         (ws, clientAddress) =>
           accept(createWebSocketTransport(new NodeWebSocketAdapter(ws)), this.endpointUrls[0], clientAddress),
+        { tls: this.config.tls, tlsHandshakeTimeoutMs: this.config.helloTimeoutMs },
       )
     }
     if (this.config.tcpPort !== undefined) {

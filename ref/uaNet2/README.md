@@ -49,9 +49,9 @@ against [`ref/opcjs/RefServer`](../opcjs/README.md#refserver).
 
 - `OpcjsServerFixture.cs` — starts `ref/opcjs/RefServer` once per run (build it first with `npm run build`),
   or uses an already running one when `OPCUA_EXTERNAL_SERVER=1` is set, and connects clients to it.
-- `TlsTerminatingProxy.cs` — the WebSocket transport of the stack always dials `wss://`, while `opcjs-server`
-  only speaks plain `ws://`, so the tests connect through a small TLS-terminating proxy. Version 2.0
-  validates its self-signed certificate itself, so nothing is added to the user's trusted root store.
+- `TlsTerminatingProxy.cs` — the WebSocket transport of the stack always dials `wss://`, while the strict server
+  of `ref/opcjs/RefServer` only speaks plain `ws://`, so the tests connect to it through a small TLS-terminating
+  proxy. Version 2.0 validates the self-signed TLS certificates itself, so nothing is added to the user's trusted root store.
 - `SecuredChannels.cs` — the security policies that the tests are run with.
 - `OpcjsRefServerTests.cs` — discovery, secured channels, user tokens, writing, subscribing and shutdown detection.
 - `OpcjsAddressSpaceTests.cs` — browsing, and reading the common address space.

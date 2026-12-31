@@ -24,7 +24,6 @@ public sealed class OpcjsRefServerTests(OpcjsServerFixture server)
             Assert.False(string.IsNullOrEmpty(endpoint.SecurityPolicyUri));
             Assert.False(string.IsNullOrEmpty(endpoint.Server?.ApplicationUri));
         }
-        // The server advertises its own host/port, not the TLS proxy's.
         Assert.Contains(endpoints, e =>
             e.EndpointUrl.Contains($":{OpcjsServerFixture.ServerPort}") && e.EndpointUrl.Contains("/RefServer"));
     }

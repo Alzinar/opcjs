@@ -19,6 +19,7 @@ import {
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from './serverLimits.js'
 import type { RoleAssigner } from '../security/roleAssignment.js'
 import type { UserAuthenticator } from '../security/userNameAuthentication.js'
+import type { TlsOptions } from '../transport/tlsOptions.js'
 
 /**
  * All options accepted by {@link OpcUaServer}.
@@ -54,8 +55,14 @@ export type ServerOptions = {
   /** Whether the server accepts WebSocket connections. If not, it needs a {@link tcpPort}. Default: `true`. */
   allowWebSocket?: boolean
   /**
+   * Certificate and private key for TLS on the WebSocket {@link port}. When omitted, the server
+   * accepts WebSockets without TLS (`ws://`) there, and clients of `opc.wss://` need a TLS proxy in
+   * front of it. Use {@link OpcUaServer.setTlsCertificate} to renew the certificate.
+   */
+  tls?: TlsOptions
+  /**
    * Time after which a connection is closed if the client has not sent a Hello message, in
-   * milliseconds. Default: 10 000.
+   * milliseconds. A TLS handshake may take the same time in addition. Default: 10 000.
    */
   helloTimeoutMs?: number
   /** Hostname or IP address to bind to. Default: `'localhost'`. */
@@ -108,7 +115,7 @@ export type ServerOptions = {
   /**
    * Whether clients may send passwords in clear text, if a channel has no security and the server
    * has no RSA certificate to encrypt them for. Only allow this if the network traffic is encrypted
-   * in another way, e.g. by a TLS proxy. Default: `false`.
+   * in another way, e.g. by {@link tls} if there is no {@link tcpPort}, or by a TLS proxy. Default: `false`.
    */
   allowUnencryptedPasswords?: boolean
   /**
@@ -165,6 +172,9 @@ export class ConfigurationServer extends Configuration {
 
   /** Whether the server accepts WebSocket connections. Default: `true`. */
   public allowWebSocket = true
+
+  /** Certificate and private key for TLS on the WebSocket port. When unset, it has no TLS. */
+  public tls?: TlsOptions
 
   /** Time a client may take to send the Hello message, in milliseconds. Default: 10 000. */
   public helloTimeoutMs = 10_000
@@ -231,6 +241,7 @@ export class ConfigurationServer extends Configuration {
     if (options.port !== undefined) cfg.port = options.port
     if (options.tcpPort !== undefined) cfg.tcpPort = options.tcpPort
     if (options.allowWebSocket !== undefined) cfg.allowWebSocket = options.allowWebSocket
+    if (options.tls !== undefined) cfg.tls = options.tls
     if (options.helloTimeoutMs !== undefined) cfg.helloTimeoutMs = options.helloTimeoutMs
     if (options.hostname !== undefined) cfg.hostname = options.hostname
     if (options.endpointPath !== undefined) cfg.endpointPath = options.endpointPath

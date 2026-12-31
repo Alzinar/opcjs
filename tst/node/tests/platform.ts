@@ -51,21 +51,22 @@ const BuiltInWebSocket = globalThis.WebSocket;
 
 /**
  * `opcjs-client`'s `WebSocketFascade` always dials `wss://` (see
- * pkg/base/src/transports/ws/webSocketFascade.ts), but `opcjs-server`
- * (ref/opcjs/RefServer) only exposes an unencrypted `ws://` listener — see
- * pkg/server/src/transport/webSocketListener.ts. Installs a global
- * `WebSocket` that rewrites `wss://` to `ws://`.
+ * pkg/base/src/transports/ws/webSocketFascade.ts), but the strict server of ref/opcjs/RefServer and the
+ * relay in busyEndpoint.ts have no TLS. Installs a global `WebSocket` that rewrites `wss://` to `ws://`
+ * for the given `ports`, or for all of them.
  *
- * Only call this for tests that talk to ref/opcjs/RefServer or to the relay in busyEndpoint.ts. Vitest
+ * Vitest
  * runs each test file in its own isolated context, so it does not affect other test files. Within the
  * same file, `restoreWebSocket()` ends it.
  */
-export function downgradeWssToWs(implementation: WebSocketImplementation = 'built-in'): void {
+export function downgradeWssToWs(ports?: number[], implementation: WebSocketImplementation = 'built-in'): void {
     const BaseWebSocket = implementation === 'ws' ? WsWebSocket as unknown as typeof WebSocket : BuiltInWebSocket;
 
     globalThis.WebSocket = class TestWebSocket extends BaseWebSocket {
         constructor(address: string | URL, protocols?: string | string[]) {
-            super(address.toString().replace(/^wss:\/\//, 'ws://'), protocols);
+            const url = new URL(address);
+            if (!ports || ports.includes(Number(url.port))) url.protocol = 'ws:';
+            super(url, protocols);
         }
     };
 }
