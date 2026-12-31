@@ -124,8 +124,19 @@ const SCALAR_TYPES = (customNamespaceIndex: number): ScalarType[] => [
   },
 ];
 
-export function buildAddressSpace(): RefAddressSpace {
+/**
+ * Builds the common address space.
+ *
+ * @param precedingNamespaceUri - URI of an additional namespace, which gets the index 2 that the custom
+ *   namespace has otherwise.
+ */
+export function buildAddressSpace(precedingNamespaceUri?: string): RefAddressSpace {
   const addressSpace = new AddressSpace();
+  if (precedingNamespaceUri !== undefined) {
+    // Has the NodeId that `Integer` has otherwise, so clients notice if they use outdated indexes.
+    const decoyId = NodeId.newString(addressSpace.addNamespace(precedingNamespaceUri), 'Integer');
+    addressSpace.addVariable(decoyId, 'Integer', NodeId.newNumeric(0, 6), Variant.newFrom(uaInt32(-1)));
+  }
   const ns = addressSpace.addNamespace(CUSTOM_NAMESPACE_URI);
 
   const objectsFolder = NodeId.newNumeric(0, ObjectIds.ObjectsFolder);

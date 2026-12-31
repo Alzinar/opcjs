@@ -77,7 +77,7 @@ tests manipulate the running server. The protocol is one command line per reques
 
 `uaNet2/RefServer` knows all commands, `uaNet1/RefServer` all except `CreateUser` and `IssueToken`, and
 `opcjs/RefServer` all except `RequireTrustedClients` and `IssueToken`. Only `opcjs/RefServer` knows
-`SetLoginLockout`.
+`SetLoginLockout` and `Restart`.
 
 | Command | Effect | Reply payload |
 |---------|--------|---------------|
@@ -87,6 +87,7 @@ tests manipulate the running server. The protocol is one command line per reques
 | `ExpireSessions` | Close every session like after its timeout: the subscriptions stay until their lifetime ends | — |
 | `SessionCount` | Number of sessions currently open | the count |
 | `AddNamespace <uri>` | Append a URI to `Server/NamespaceArray` | its index |
+| `Restart <ms> [uri]` | Stop the server and start it again after this time, with a new address space. With a URI, that namespace gets index 2, and the custom one index 3 (`opcjs/RefServer` only) | — |
 | `SetMaxSessions <n>` | Limit concurrent sessions (default 100) | — |
 | `SetMaxSessionTimeout <ms>` | Upper bound the client's requested session timeout (60 s) is revised to (default 1 h) | — |
 | `WriteCount` | Number of times clients have written an attribute (`uaNet1/RefServer` and `uaNet2/RefServer`: only `Int64Array`) | the count |
@@ -146,7 +147,7 @@ no manual server setup is required.
 | request timeout | `verifyRequestTimeout`, `verifyConnectTimeout`, `verifyDeadConnectionReplaced`, `verifySubscriptionOfDeadConnectionResumed` (all through the relay `busyEndpoint.ts`), `verifySubscriptionOutlivesRequestTimeout` in `unresponsiveServer.ts` | Requests and connecting time out, dead connections are replaced, waiting for notifications does not time out |
 | connection loss | `verifyConnectionReplaced`, `verifySubscriptionResumed`, `verifyRecoveryFromLossDuringLogin`, `verifyConnectWithoutNetwork` in `connectionLoss.ts` | The client reconnects on its own, with the same session, after a reset, a close, a network that is down for a second, and a second loss at any point of the login, with and without a subscription; `connect()` fails at once. The connections lead through `connectionProxy.ts` (port 62554 for opcjs, 62555 for uaNet1, 62559 for uaNet2) |
 | connection loss | `verifyInterruptedRequestNotRepeated`, `verifyRequestSentAfterReconnect` in `recovery.ts` | `write()` and `callMethod()` are executed once if the connection is cut after the server has received the request, but before the client receives the answer, or if it was cut before; the server counts them |
-| reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported`, `verifyRejectedHelloReported` (through the relay `busyEndpoint.ts`), `verifyLostSubscriptionsRestored` in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect again from within the callback. It creates value and event subscriptions again that ended with their session |
+| reconnecting | `verifyRecoveryFromSessionLimit`, `verifyRefusedLoginReported`, `verifyRejectedHelloReported` (through the relay `busyEndpoint.ts`), `verifyLostSubscriptionsRestored`, `verifySubscriptionsAfterRestart` (opcjs only) in `recovery.ts` | The client keeps trying while the server has too many sessions; it stops if the login is refused or the Hello message is rejected 10 times, and reports that once; it can connect again from within the callback. It creates value and event subscriptions again that ended with their session, or with a restart of the server, even if its namespaces have other indexes then |
 | lost session | `verifySubscriptionLostWithSession` in `unresponsiveServer.ts` | The client gets a new session and creates its subscription again without reconnecting repeatedly |
 | forced disconnect | `verifyForcedDisconnect`, `verifyForcedDisconnectFromSilentServer`, `verifySocketClosedByForcedDisconnect` (the last two through the relay `busyEndpoint.ts`) in `unresponsiveServer.ts` | `disconnect({ force: true })` does not wait for the server and ends everything that is pending; the session stays open; connecting again |
 | transferring subscriptions | `verifyTransferRefused`, `verifySubscriptionTransferred` in `transferSubscriptions.ts` | Unknown and foreign subscriptions are refused; the client keeps its subscription if its session has expired, with and without a lost connection, and gets every value once |

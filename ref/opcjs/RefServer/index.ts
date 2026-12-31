@@ -31,7 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AddressSpace, AuthenticationError, ConfigurationServer, OpcUaServer, type SessionManager, type TlsOptions } from 'opcjs-server';
 import { CERTIFICATE_KEY_TYPES, createDefaultCertificateStore, type ICertificateStore, ServerStateEnum, StatusCode, Variant, WellKnownRoles, uaDouble, uaInt32 } from 'opcjs-base';
-import { buildAddressSpace } from './addressSpace.js';
+import { buildAddressSpace, type RefAddressSpace } from './addressSpace.js';
 
 const port = 62547;
 const tcpPort = 62560;
@@ -50,7 +50,10 @@ const maxFailedLogins = 1_000_000;
 type RefServer = {
   server: OpcUaServer;
   configuration: ConfigurationServer;
+  /** Replaced when the server restarts, like the functions that count for it. */
   addressSpace: AddressSpace;
+  integerVariable: RefAddressSpace['integerVariable'];
+  triangleVariable: RefAddressSpace['triangleVariable'];
   /** How often a client has written an attribute. */
   getWriteCount: () => number;
   /** How often a client has called the method `Add`. */
@@ -119,6 +122,12 @@ async function executeCommand(
       }
       configuration.maxFailedLogins = failures;
       configuration.loginLockoutMs = durationMs;
+      return '';
+    }
+    case 'Restart': {
+      const downtimeMs = Number(args[0]);
+      if (!(downtimeMs >= 0) || args.length > 2) throw new Error('Restart needs a duration, and optionally one URI');
+      await restart(refServer, downtimeMs, args[1]);
       return '';
     }
     case 'AddNamespace': {
@@ -247,9 +256,8 @@ export async function createServer(): Promise<RefServer> {
   configuration.minSessionTimeoutMs = minSessionTimeoutMs;
 
   const server = new OpcUaServer(configuration);
-  const { addressSpace, integerVariable, triangleVariable, getCallCount } = buildAddressSpace();
-  server.addressSpace = addressSpace;
-  const getWriteCount = countWrites(addressSpace);
+  const refServer: RefServer = { server, configuration, ...createAddressSpace(), users, areLoginsRefused: false };
+  server.addressSpace = refServer.addressSpace;
 
   // Change the Integer and Triangle variables periodically so subscribing clients observe
   // changing values, without requiring a client-initiated Write.
@@ -258,15 +266,35 @@ export async function createServer(): Promise<RefServer> {
   let triangleStep = 1;
   const changeTimer = setInterval(() => {
     counter += 1;
-    integerVariable.setValue(Variant.newFrom(uaInt32(counter)));
+    refServer.integerVariable.setValue(Variant.newFrom(uaInt32(counter)));
 
     triangle += triangleStep;
     if (triangle >= 100 || triangle <= 0) triangleStep = -triangleStep;
-    triangleVariable.setValue(Variant.newFrom(uaDouble(triangle)));
+    refServer.triangleVariable.setValue(Variant.newFrom(uaDouble(triangle)));
   }, 200);
   changeTimer.unref();
 
-  return { server, configuration, addressSpace, getWriteCount, getCallCount, users, areLoginsRefused: false };
+  return refServer;
+}
+
+/** Builds the address space, see {@link buildAddressSpace}, and counts what clients do with it. */
+function createAddressSpace(precedingNamespaceUri?: string): RefAddressSpace & Pick<RefServer, 'getWriteCount'> {
+  const refAddressSpace = buildAddressSpace(precedingNamespaceUri);
+  return { ...refAddressSpace, getWriteCount: countWrites(refAddressSpace.addressSpace) };
+}
+
+/**
+ * Stops the server and starts it again after `downtimeMs` with a new address space. For clients, it is the
+ * same as another process: the connections, sessions, subscriptions and written values are gone.
+ */
+async function restart(refServer: RefServer, downtimeMs: number, precedingNamespaceUri?: string): Promise<void> {
+  const { server } = refServer;
+  await server.stop();
+  await new Promise(resolve => setTimeout(resolve, downtimeMs));
+  Object.assign(refServer, createAddressSpace(precedingNamespaceUri));
+  server.addressSpace = refServer.addressSpace;
+  await server.start();
+  refuseLoginsOnDemand(refServer);
 }
 
 /** Counts the calls of `write()`, which the server makes once per written attribute. */

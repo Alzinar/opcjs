@@ -5,7 +5,7 @@
  *   §5.12.2). The server counts how often it did.
  * - It keeps reconnecting on its own while the server refuses it temporarily, and tells the
  *   application when it stops (OPC 10000-4 §5.7.2.3, §5.7.3.3 and §6.7, OPC 10000-6 §7.1.5).
- * - It creates subscriptions again that the server has lost (OPC 10000-4 §6.7).
+ * - It creates subscriptions again that the server has lost, also when it was restarted (OPC 10000-4 §6.7).
  */
 
 import { expect, vi } from 'vitest';
@@ -228,4 +228,61 @@ export async function verifyLostSubscriptionsRestored(endpointUrl: string, contr
         await events.delete();
         expect(failures).toEqual([]);
     });
+}
+
+/**
+ * After a restart, the server knows neither the session nor the subscriptions. The client restores both
+ * on its own. If the server has other namespaces then, the subscription continues with the same nodes,
+ * whose NodeIds have changed (OPC 10000-4 §5.7.1).
+ */
+export async function verifySubscriptionsAfterRestart(
+    endpointUrl: string,
+    control: ControlCommand,
+    { hasOtherNamespaces }: { hasOtherNamespaces: boolean },
+): Promise<void> {
+    const options = { requestedPublishingInterval: 100, samplingInterval: 100 };
+    const newNodeId = NodeId.newString(hasOtherNamespaces ? 3 : 2, 'Integer');
+    try {
+        await withClient(endpointUrl, control, () => undefined, async (client, failures) => {
+            let values: { id: string; value: unknown }[] = [];
+            const received = waitForRefreshEvents();
+            const integer = await client.subscribe([integerNodeId], (data) => {
+                values.push(...data.map(({ id, value }) => ({ id: id.toString(), value })));
+            }, options);
+            const events = await client.subscribeEvent([SERVER_OBJECT_NOTIFIER], received.callback, options);
+            const restored: Subscription[] = [];
+            client.onSubscriptionRestored = (subscription) => restored.push(subscription);
+            const sessionId = client.getSession().getSessionId();
+            await vi.waitFor(() => expect(values.length).toBeGreaterThan(1), { timeout: RECOVERY_TIMEOUT_MS });
+            expect(new Set(values.map(({ id }) => id))).toEqual(new Set([integerNodeId.toString()]));
+
+            // Long enough for several attempts to connect.
+            const restarted = control(`Restart 500${hasOtherNamespaces ? ' urn:opcjs:test:preceding' : ''}`);
+            await vi.waitFor(() => expect(restored).toHaveLength(2), { timeout: RECOVERY_TIMEOUT_MS });
+            await restarted;
+
+            expect(new Set(restored)).toEqual(new Set([integer, events]));
+            expect(integer.failedItems).toEqual([]);
+            expect(client.getSession().getSessionId()).not.toBe(sessionId);
+            values = [];
+            await vi.waitFor(() => expect(values.length).toBeGreaterThan(2), { timeout: RECOVERY_TIMEOUT_MS });
+            expect(new Set(values.map(({ id }) => id))).toEqual(new Set([newNodeId.toString()]));
+            const numbers = values.map(({ value }) => Number(value));
+            expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
+            // The node that has the old NodeId now would report -1.
+            expect(numbers[0]).toBeGreaterThanOrEqual(0);
+            await events.conditionRefresh();
+            expect(await received.result).not.toEqual([]);
+
+            // The other services work with the new session as well.
+            const [{ statusCode }] = await client.read([newNodeId]);
+            expect(statusCode).toBe(StatusCode.Good);
+            expect(await countSessions(control)).toBe(1);
+            await integer.delete();
+            await events.delete();
+            expect(failures).toEqual([]);
+        });
+    } finally {
+        if (hasOtherNamespaces) await control('Restart 0');
+    }
 }

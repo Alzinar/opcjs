@@ -16,7 +16,7 @@ import { unsecuredChannel, verifyLongPassword } from './encryptedSecrets.js';
 import { GIVE_UP_TIMEOUT_MS, verifyClientGivesUp, verifyClientGivesUpReconnecting, verifyReconnectAfterRejections, verifyUnknownEndpointUrl } from './helloRejection.js';
 import { verifyFailedItems, verifyInvalidItems, verifyItemTimestamps, verifyMonitoringModes, verifyQueueOverflow, verifyTriggering } from './monitoredItems.js';
 import { type Credentials, verifyAccessOfRoles, verifyBrowseHiddenNode, verifyEncryptionRequired, verifyGetPermissions, verifyNamespacePermissions, verifyReadAccessRestrictions, verifyPlainUserAndAdministrator, verifySubscriptionFollowsUser } from './permissions.js';
-import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsRestored, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect } from './recovery.js';
+import { countedCall, countedWrite, verifyInterruptedRequestNotRepeated, verifyLostSubscriptionsRestored, verifyRecoveryFromSessionLimit, verifyRefusedLoginReported, verifyRejectedHelloReported, verifyRequestSentAfterReconnect, verifySubscriptionsAfterRestart } from './recovery.js';
 import { allPolicies, securedChannels, verifyAutomaticEndpointSelection, verifySecuredChunks, verifySecuredRead, verifySecuredReconnect, verifySecuredUserName, verifyTokenRenewal, verifyUntrustedServerRejected } from './securedChannels.js';
 import { verifyCloseUnactivatedSession, verifyInvalidUserTokens, verifySessionClosedAfterReconnect, verifySessionClosedAfterRejectedLogin, verifySingleSessionOfOverlappingCalls } from './sessionClosing.js';
 import { verifyLoginLockout } from './loginLockout.js';
@@ -323,6 +323,13 @@ describe.each(webSocketImplementations)('with the %s WebSocket', (implementation
 
         it('creates subscriptions again that ended with their session', async () => {
             await verifyLostSubscriptionsRestored(endpointUrl, control);
+        }, 20_000);
+
+        it.each([
+            ['the same', { hasOtherNamespaces: false }],
+            ['other', { hasOtherNamespaces: true }],
+        ])('continues subscriptions after a restart of the server with %s namespaces', async (_name, options) => {
+            await verifySubscriptionsAfterRestart(endpointUrl, control, options);
         }, 20_000);
     });
 
