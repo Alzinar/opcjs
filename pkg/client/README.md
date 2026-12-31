@@ -15,7 +15,7 @@ import { Client, ConfigurationClient, UserIdentity } from 'opcjs-client'
 import { NodeId } from 'opcjs-base'
 
 const config = ConfigurationClient.getSimple('MyApp', 'MyCompany')
-const client = new Client('opc.tcp://localhost:4840', UserIdentity.newAnonymous(), config)
+const client = new Client('opc.tcp://localhost:4840', config, UserIdentity.newAnonymous())
 
 await client.connect()
 
@@ -28,15 +28,15 @@ await client.disconnect()
 
 ## API
 
-### `new Client(endpointUrl, identity, configuration)`
+### `new Client(endpointUrl, configuration, identity)`
 
 Creates a new client instance. Does not connect until `connect()` is called.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `endpointUrl` | `string` | OPC UA server endpoint, see [Transports](#transports) (e.g. `opc.tcp://host:4840`) |
-| `identity` | `UserIdentity` | Credentials used for `ActivateSession` |
 | `configuration` | `ConfigurationClient` | Application description, encoder/decoder, and security settings |
+| `identity` | `UserIdentity` | Credentials used for `ActivateSession` |
 
 ### Transports
 
@@ -482,3 +482,11 @@ await store.addTrusted(caCertDer)
 ```
 
 When `securityConfiguration.certificateStore` is not set, `Client` lazily creates and reuses a default store on first connect. If that default store has no own certificate yet, `connect()` automatically generates a self-signed `ApplicationInstanceCertificate` (subject taken from `ConfigurationClient.applicationUri` / `applicationName`) so every deployed instance has a valid default identity without any manual installation step (Security Default ApplicationInstance Certificate conformance unit). It contains an RSA key. A certificate with another kind of key is generated when an endpoint that requires it is passed to `connect()`. A certificate in the store that cannot be read is logged and only prevents the use of the policies that need it; it is never replaced automatically. A caller-supplied `certificateStore` is assumed to already be provisioned and is left untouched. `securityConfiguration.validateServerCertificate` lets you override how the server's certificate (received in `CreateSessionResponse`) is validated — e.g. for pinning or extra OCSP checks — without reimplementing the store; it defaults to delegating to `ICertificateStore.validate()`. On rejection, `connect()` throws `ServerCertificateRejectedError`.
+
+## Changes
+
+See the [changelog](https://github.com/Alzinar/opcjs/blob/main/CHANGELOG.md), which also lists the breaking changes of each version.
+
+## License
+
+MIT

@@ -404,7 +404,11 @@ const server = new OpcUaServer({
 
 ## Conformance status
 
-See the [doc/backlog/](../../doc/backlog/README.md) for the per-facet conformance breakdown. The **Core 2022 Server Facet** is fully implemented (15/15 required, 21/22 optional conformance units) — see [doc/backlog/core-2022-server-facet/README.md](../../doc/backlog/core-2022-server-facet/README.md).
+See the [doc/backlog/](https://github.com/Alzinar/opcjs/blob/main/doc/backlog/README.md) for the per-facet conformance breakdown. The **Core 2022 Server Facet** is fully implemented (15/15 required, 21/22 optional conformance units) — see [doc/backlog/core-2022-server-facet/](https://github.com/Alzinar/opcjs/tree/main/doc/backlog/core-2022-server-facet).
+
+## Changes
+
+See the [changelog](https://github.com/Alzinar/opcjs/blob/main/CHANGELOG.md), which also lists the breaking changes of each version.
 
 ## License
 
