@@ -2,7 +2,7 @@
 
 Changes of `opcjs-base`, `opcjs-client` and `opcjs-server`, which are released together.
 
-## 0.3 (unreleased)
+## 0.3 (2026-12-31)
 
 Compared with 0.2. Version 0.2 of `opcjs-base` and `opcjs-client` was never published on npm, so an update from 0.1 brings further changes that are not listed here.
 
